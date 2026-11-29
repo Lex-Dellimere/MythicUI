@@ -1,5 +1,4 @@
-// mythic_app: window + loop: wait, input, frame callback (with settle passes), layout,
-// paint, render dirty tiles, present (DECISIONS §2, §8).
+// mythic_app: window and loop: wait, input, frame callback with settle passes, layout, paint, render dirty tiles, present.
 import "std/mem";
 import "std/io";
 import "mythic_base";
@@ -36,7 +35,7 @@ export struct MythicApp {
   running: bool;
   first: bool;
   force_full: bool;
-  held: MythicEvent; has_held: bool;   // mouse-button trickle (§4)
+  held: MythicEvent; has_held: bool;   // mouse-button trickle
   cursor_sent: int32;
   fb_w: int32; fb_h: int32;
   last_dirty: int32;
@@ -50,15 +49,11 @@ export struct MythicApp {
   hidden_skipped: bool;        // a frame was not drawn while hidden: the next shown frame is drawn in full
 }
 
-// While the window is hidden (unmapped, or fully covered with no compositor) timer frames come at
-// most this often and draw nothing; input still runs a frame at once. An app that redraws every
-// 16 ms then costs neither the X server nor the GPU anything until it shows again.
+// While the window is hidden, timer frames come at most this often and draw nothing; input still runs a frame at once.
 const MYTHIC_HIDDEN_FRAME_MS: int32 = 100;
 
-// GL draws this frame (made, and its shaders are built)
 fn gl_on(app: MythicApp*) -> bool { return app->gl != 0 && app->gl_ready; }
 
-// GL is on its way: the CPU renderer draws until it is ready
 fn gl_pending(app: MythicApp*) -> bool { return app->gl_due || (app->gl != 0 && !app->gl_ready); }
 
 // MYTHIC_GL_TEST=wait=N,lost=N,fail: test hook for the GL handoff and fallback, read once
@@ -248,7 +243,7 @@ fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, sca
   ui->reduced_motion = desc.reduced_motion || env_is_1(plat, "MYTHIC_REDUCED_MOTION");
   ui->trace = env_is_1(plat, "MYTHIC_TRACE");
   ui->debug = env_is_1(plat, "MYTHIC_DEBUG");
-  // the CPU renderer also draws while GL starts (issue 18)
+  // the CPU renderer also draws while GL starts
   app->renderer = mythic_renderer_create(app->fonts, app->images);
   app->gl_asked = asked;
   app->gl_cfg = cfg;
@@ -267,7 +262,6 @@ fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, sca
   return app;
 }
 
-// runs one frame: UI passes (settle, §3), layout, paint, render dirty tiles, present
 fn run_frame(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud: rawptr, now: int64) {
   var ui: MythicUi* = app->ui;
   var plat: MythicPlatform* = app->plat;
@@ -338,7 +332,6 @@ fn run_frame(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud
   }
 }
 
-// feeds queued events; returns true when a frame is needed
 fn pump(app: MythicApp*) -> bool {
   var ui: MythicUi* = app->ui;
   var plat: MythicPlatform* = app->plat;
@@ -408,7 +401,6 @@ export fn mythic_app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, scale
   return app_create_on(desc, plat, false, scale);
 }
 
-/// Creates the native window (X11 / Win32) without running a loop.
 export fn mythic_app_create(desc: MythicAppDesc) -> MythicApp* {
   return app_create_on(desc, mythic_plat_native_create(), false, 1.0);
 }
@@ -452,7 +444,6 @@ export fn mythic_app_step(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr
 
 export fn mythic_app_platform(app: MythicApp*) -> MythicPlatform* { return app->plat; }
 export fn mythic_app_ui(app: MythicApp*) -> MythicUi* { return app->ui; }
-/// Number of frames rendered so far.
 export fn mythic_app_frames(app: MythicApp*) -> int64 { return app->frames; }
 export fn mythic_app_framebuffer(app: MythicApp*) -> MythicFramebuffer { return app->plat->framebuffer(app->plat->self); }
 export fn mythic_app_save_png(app: MythicApp*, path: string) -> bool {
@@ -478,9 +469,8 @@ export fn mythic_app_renderer(app: MythicApp*) -> int32 {
   return MYTHIC_RENDERER_CPU;
 }
 
-/// Test hook (see mythic_gl_test_hook): the next `polls` shader polls say "compiling", the
-/// `lost_after`-th GL frame from now reports a lost context, `fail` makes the shader build fail.
-/// The env var MYTHIC_GL_TEST=wait=N,lost=N,fail does the same at start-up.
+/// Test hook: the next `polls` shader polls say "compiling", the lost_after-th GL frame from now reports a lost context, fail makes the shader build fail.
+/// MYTHIC_GL_TEST=wait=N,lost=N,fail does the same at start-up.
 export fn mythic_app_gl_test(app: MythicApp*, polls: int32, lost_after: int32, fail: bool) {
   if (app->gl != 0) { mythic_gl_test_hook(app->gl, polls, lost_after, fail); }
 }

@@ -1,6 +1,4 @@
-// mythic_raster: tile damage tracking + scanline rasterizer (DECISIONS §6, Appendix D).
-// Framebuffer pixels are 0xAARRGGBB. Colors in the list are straight alpha; blending is
-// source-over in plain sRGB space onto a premultiplied (normally opaque) destination.
+// mythic_raster: tile damage tracking and scanline rasterizer; pixels are 0xAARRGGBB, source-over in sRGB onto a premultiplied destination.
 import "mythic_types";
 import "mythic_dl";
 import "mythic_ttf";
@@ -33,8 +31,6 @@ export struct MythicRenderer {
   layer: uint32*;                         // MYTHIC_TILE^2 premultiplied layer (rounded clips)
 }
 
-// ------------------------------------------------------------------ pixel helpers
-
 fn blend1(d: uint32, c: uint32, a: uint32) -> uint32 {
   var ia: uint32 = (uint32)255 - a;
   var rb: uint32 = (c & (uint32)0x00FF00FF) * a + (d & (uint32)0x00FF00FF) * ia + (uint32)0x00800080;
@@ -45,7 +41,6 @@ fn blend1(d: uint32, c: uint32, a: uint32) -> uint32 {
   return rb | (ag << (uint32)8);
 }
 
-// Blends straight color c (its own alpha ignored) with effective alpha a (0..255) over a span.
 fn span(p: uint32*, n: int32, c: uint32, a: uint32) {
   if (n <= 0 || a == (uint32)0) { return; }
   if (a >= (uint32)255) {
@@ -82,8 +77,6 @@ fn clamp01(x: float32) -> float32 {
   if (x > 1.0) { return 1.0; }
   return x;
 }
-
-// ------------------------------------------------------------------ rounded rects
 
 struct RShape { x0: float32; y0: float32; x1: float32; y1: float32; tl: float32; tr: float32; br: float32; bl: float32; }
 
@@ -156,7 +149,6 @@ fn draw_rrect(fb: MythicFramebuffer, bx0: int32, by0: int32, bx1: int32, by1: in
       }
     }
     if (mx1 < mx0) { mx0 = ox1; mx1 = ox1; }
-    // per-pixel zones: [ox0, mx0) and [mx1, ox1); constant zone [mx0, mx1)
     var x: int32 = mythic_maxi(ox0, bx0);
     var xe: int32 = mythic_mini(mx0, bx1);
     var pass: int32 = 0;
@@ -245,10 +237,8 @@ fn bilerp(a: uint32, b: uint32, f: uint32) -> uint32 {
 
 struct Shade {
   kind: int32;
-  // gradient
   gx: float32; gy: float32; gdx: float32; gdy: float32;
   c0: float32[4]; c1: float32[4];
-  // image
   img: MythicImage*; ix: float32; iy: float32; isx: float32; isy: float32; op: float32;
 }
 
@@ -266,7 +256,6 @@ fn shade_px(s: Shade*, x: int32, y: int32) -> uint32 {
     r = mythic_clampi(r, 0, a); g = mythic_clampi(g, 0, a); b = mythic_clampi(b, 0, a);
     return ((uint32)a << (uint32)24) | ((uint32)r << (uint32)16) | ((uint32)g << (uint32)8) | (uint32)b;
   }
-  // image: bilinear, edge clamped, premultiplied
   var im: MythicImage* = s->img;
   var sx: float32 = s->ix + fx * s->isx - 0.5;
   var sy: float32 = s->iy + fy * s->isy - 0.5;
@@ -283,7 +272,6 @@ fn shade_px(s: Shade*, x: int32, y: int32) -> uint32 {
   return bilerp(bilerp(ra[xa], ra[xb], wx), bilerp(rb[xa], rb[xb], wx), wy);
 }
 
-// Rounded rect with a per-pixel source (gradient or image).
 fn draw_rrect_shaded(fb: MythicFramebuffer, b: MythicRectI, o: RShape*, s: Shade*, opacity: float32) {
   var ry0: int32 = mythic_maxi(ifloor(o->y0), b.y);
   var ry1: int32 = mythic_mini(iceil(o->y1), b.h);
@@ -341,8 +329,6 @@ fn draw_image(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: Myth
   draw_rrect_shaded(fb, b, &o, &s, op);
 }
 
-// ------------------------------------------------------------------ shadows
-
 fn q4(v: float32) -> float32 { return mythic_roundf(v * 4.0) * 0.25; }
 fn fq(v: float32) -> int32 { return mythic_iround((v - mythic_floorf(v)) * 4.0) & 3; }
 fn prof_at(t: MythicShadowTab, k: int32) -> float32 {
@@ -351,9 +337,8 @@ fn prof_at(t: MythicShadowTab, k: int32) -> float32 {
   return t.a[k];
 }
 
-// Shadows are normally followed by an opaque fill of the same shape (DESIGN-SYSTEM §5): find
-// it (skipping further shadow layers of that shape) and return the box where it fully covers
-// every pixel, as rows [oy0, oy1) x cols [ox0, ox1) plus the corner-band column range.
+// Shadows are normally followed by an opaque fill of the same shape: find it and return the box where it fully covers every pixel,
+// as rows [oy0, oy1) x cols [ox0, ox1) plus the corner-band column range.
 struct Occl { y0: int32; y1: int32; x0: int32; x1: int32; ya: int32; yb: int32; xa: int32; xb: int32; }
 
 fn shadow_occluder(dl: MythicDrawList*, ci: int32, o: Occl*) -> bool {
@@ -399,7 +384,6 @@ fn draw_shadow(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: Myt
   var color: uint32 = c->color;
   var cache: MythicShadowCache* = &r->shadows;
   var M: int32 = mythic_shadow_margin(sigma);
-  // radii on the 1/4 px grid (cache keys)
   var qtl: int32 = mythic_iround(o.tl * 4.0); var qtr: int32 = mythic_iround(o.tr * 4.0);
   var qbr: int32 = mythic_iround(o.br * 4.0); var qbl: int32 = mythic_iround(o.bl * 4.0);
   var Stl: int32 = M + mythic_shadow_inner((float32)qtl * 0.25, sigma);
@@ -494,8 +478,6 @@ fn draw_shadow(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: Myt
     }
   }
 }
-
-// ------------------------------------------------------------------ paths
 
 fn draw_path_fill(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: MythicCmd*, dl: MythicDrawList*) {
   var w: int32 = b.w - b.x;
@@ -597,8 +579,6 @@ fn draw_path_stroke(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c
   }
 }
 
-// ------------------------------------------------------------------ glyphs
-
 fn draw_glyphs(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: MythicCmd*, dl: MythicDrawList*) {
   var f: MythicFonts* = r->fonts;
   if (f == 0 || f->count == 0) { return; }
@@ -651,8 +631,6 @@ fn draw_glyphs(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: Myt
     }
   }
 }
-
-// ------------------------------------------------------------------ renderer
 
 export fn mythic_renderer_create(f: MythicFonts*, im: MythicImages*) -> MythicRenderer* {
   var r: MythicRenderer* = new MythicRenderer;
@@ -810,7 +788,6 @@ fn draw_cmd(r: MythicRenderer*, fb: MythicFramebuffer, dl: MythicDrawList*, ci: 
   }
 }
 
-// pass 1: command boxes, tile hashes and bin counts; marks the dirty tiles and returns their count
 fn damage_pass(r: MythicRenderer*, dl: MythicDrawList*, fw: int32, fh: int32, force_full: bool) -> int32 {
   var force: bool = force_full;
   if (fw != r->w || fh != r->h || r->hash_a == 0) { resize(r, fw, fh); force = true; }
@@ -848,7 +825,6 @@ fn damage_pass(r: MythicRenderer*, dl: MythicDrawList*, fw: int32, fh: int32, fo
   return ndirty;
 }
 
-// swaps the tile hashes and merges dirty tiles: horizontal runs, then vertically equal runs
 fn damage_finish(r: MythicRenderer*, ndirty: int32) -> int32 {
   var T: int32 = MYTHIC_TILE;
   var tw: int32 = r->tw;
@@ -902,7 +878,6 @@ export fn mythic_renderer_render(r: MythicRenderer*, dl: MythicDrawList*, fb: My
   for i: int32 in 0..nt { r->tile_start[i + 1] += r->tile_start[i]; r->tile_fill[i] = r->tile_start[i]; }
   mythic_vec_reserve<int32>(&r->bins, (int64)r->tile_start[nt] + 1);
   r->bins.len = (int64)r->tile_start[nt];
-  // pass 2: fill bins in command order
   for ci: int32 in 0..ncmd {
     var b: MythicRectI = r->boxes.data[(int64)ci];
     if (b.x >= b.w || b.y >= b.h) { continue; }
@@ -916,7 +891,6 @@ export fn mythic_renderer_render(r: MythicRenderer*, dl: MythicDrawList*, fb: My
       }
     }
   }
-  // render dirty tiles
   for ti: int32 in 0..nt {
     if (r->dirty_tiles[ti] == (uint8)0) { continue; }
     var tb: MythicRectI;
@@ -935,9 +909,8 @@ export fn mythic_renderer_render(r: MythicRenderer*, dl: MythicDrawList*, fb: My
   return damage_finish(r, ndirty);
 }
 
-/// Damage only: computes the command boxes (mythic_renderer_box), tile hashes and dirty rects of
-/// `dl` for a w x h target without drawing anything. Returns the number of dirty rects. For
-/// renderers that draw the list another way (mythic_render_gl).
+/// Damage only: computes command boxes, tile hashes and dirty rects of dl for a w x h target without drawing. Returns the number of
+/// dirty rects. For renderers that draw the list another way (mythic_render_gl).
 export fn mythic_renderer_damage(r: MythicRenderer*, dl: MythicDrawList*, w: int32, h: int32, force_full: bool) -> int32 {
   return damage_finish(r, damage_pass(r, dl, w, h, force_full));
 }
@@ -950,7 +923,6 @@ fn ry_end(ty: int32, T: int32) -> int32 { return (ty + 1) * T; }
 
 export fn mythic_renderer_dirty(r: MythicRenderer*) -> MythicRectI* { return r->dirty.data; }
 
-/// Number of tiles re-rendered by the last mythic_renderer_render (for traces).
 export fn mythic_renderer_dirty_tiles(r: MythicRenderer*) -> int32 { return r->stat_tiles; }
 
 /// Frees the renderer and its caches (not the fonts or images it was created with).

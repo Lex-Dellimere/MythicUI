@@ -1,4 +1,4 @@
-// mythic_w_tooltip: delayed floating tooltip attached to the last item (DESIGN-SYSTEM §7.15, §6.2).
+// mythic_w_tooltip: delayed floating tooltip attached to the last item.
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -11,10 +11,8 @@ const TIP_Z: int32 = 1000000;
 const TIP_SHOWN: int32 = 1;
 const TIP_DISMISSED: int32 = 2;
 
-/// Tooltip for the last interactive item (DESIGN-SYSTEM §7.15). Call it right after the item,
-/// every frame. It shows after the hover or keyboard-focus delay (at once in warm mode), below the
-/// item and flipped above or clamped to stay in the window, and hides on pointer leave, press,
-/// key press, scroll, Escape or window deactivation. Returns true while it shows or fades out.
+/// Tooltip for the last interactive item; call it right after the item every frame. It shows after the hover or focus delay, below the item (flipped
+/// or clamped to stay in the window), and hides on leave, press, key, scroll, Escape or deactivation. Returns true while it shows or fades.
 export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
   var target: MythicResp = ui->last;
   var target_node: MythicNode* = ui->last_node;
@@ -27,7 +25,6 @@ export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
   var now: int64 = ui->time_us;
   var trig: bool = (target.hovered || (target.focused && ui->focus_visible)) && !ui->deactivated && ui->disabled_depth == 0;
   var shown: bool = (st->flags & TIP_SHOWN) != 0;
-  // input is applied on the first pass only
   var wheel: bool = false;
   if (ui->pass == 0) {
     wheel = ui->in.wheel.x != 0.0 || ui->in.wheel.y != 0.0 || ui->in.wheel_px.x != 0.0 || ui->in.wheel_px.y != 0.0;

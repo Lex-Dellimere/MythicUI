@@ -1,4 +1,4 @@
-// mythic_w_scroll: scroll view with overlay scrollbars, and the virtualized list (DESIGN-SYSTEM §7.10, §7.11).
+// mythic_w_scroll: scroll view with overlay scrollbars, and the virtualized list.
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -16,7 +16,6 @@ struct ScrollRun {
   count: int64; last: int64; ranged: bool;   // set by mythic_list_visible_range
 }
 
-// one overlay scrollbar, painted from the laid-out scroll node of this frame
 struct BarPaint {
   view: MythicNode*; ax: int32;
   alpha: float32; wide: float32; hover: float32; press: float32;
@@ -88,7 +87,6 @@ fn bar_draw(p: MythicPainter*, d: BarPaint*, track: MythicRect, thumb: MythicRec
   p->opacity = saved;
 }
 
-// input and visuals of the bar for axis `ax` (0 = horizontal bar, 1 = vertical)
 fn bar_update(ui: MythicUi*, n: MythicNode*, ov: MythicNode*, ax: int32, input: bool) {
   var t: MythicTheme* = mythic_theme(ui);
   var m: MythicMotion* = &t->motion;
@@ -188,12 +186,11 @@ fn scroll_step(ui: MythicUi*, n: MythicNode*) {
     mythic_request_frame_in(ui, 16);
   }
   st->off = o;
-  // children move by whole device px (Amendment 19)
+  // children move by whole device px
   n->scroll.x = mythic_roundf(o.x * sc) / sc;
   n->scroll.y = mythic_roundf(o.y * sc) / sc;
 }
 
-// opens the scroll node, its two bar overlays, and applies the wheel and bar input
 fn scroll_open(ui: MythicUi*, id: uint64, b: MythicBox, list: bool) -> ScrollRun* {
   var c: MythicBox = b;
   c.id = id;
@@ -229,7 +226,6 @@ fn scroll_open(ui: MythicUi*, id: uint64, b: MythicBox, list: bool) -> ScrollRun
   return run;
 }
 
-// moves the target so `r` (latest layout, plus a margin) is inside the view
 fn reveal(st: MythicScrollState*, r: MythicRect) {
   var top: float32 = r.y - st->rect.y + st->laid.y - 8.0;
   var bot: float32 = top + r.h + 16.0;
@@ -260,7 +256,7 @@ fn scroll_close(ui: MythicUi*, n: MythicNode*) {
     return;
   }
   if (st->into_view == fid) { return; }
-  // keyboard focus moved to a child: scroll it into view once (§4); a click does not scroll
+  // keyboard focus moved to a child: scroll it into view once; a click does not scroll
   if (!ui->focus_visible) { st->into_view = fid; return; }
   if (ui->focus_rect_id == fid) {
     reveal(st, ui->focus_rect);
@@ -278,23 +274,16 @@ fn scroll_close(ui: MythicUi*, n: MythicNode*) {
   }
 }
 
-/// Opens a scroll view (DESIGN-SYSTEM §7.10). `id_label` names it; zero fields of `b` keep the box
-/// defaults, and with neither b.scroll_x nor b.scroll_y it scrolls vertically. Children are laid
-/// out unconstrained on the scroll axis and clipped to the view (with b.radius). Overlay scrollbars,
-/// smoothed wheel (Shift+wheel scrolls sideways), and a child focused with the keyboard is
-/// scrolled into view. Give it a size (fixed or grow). Close with mythic_end.
+/// Opens a scroll view named by id_label; it scrolls vertically unless b.scroll_x is set. Children are unconstrained on the scroll axis and clipped to the view.
+/// Give it a size (fixed or grow). Shift+wheel scrolls sideways and a keyboard-focused child is scrolled into view. Close with mythic_end.
 export fn mythic_scroll_begin(ui: MythicUi*, id_label: string, b: MythicBox) {
   var id: uint64 = mythic_id(ui, id_label);
   scroll_open(ui, id, b, false);
   scroll_step(ui, ui->cur);
 }
 
-/// Same as mythic_end.
 export fn mythic_scroll_end(ui: MythicUi*) { mythic_end(ui); }
 
-// ---------------------------------------------------------------- list
-
-// the innermost open list
 fn list_run(ui: MythicUi*) -> MythicNode* {
   var n: MythicNode* = ui->cur;
   while (n != 0) {
@@ -309,7 +298,6 @@ fn row_height(st: MythicScrollState*) -> float32 {
   return 32.0;
 }
 
-// keeps row `a` inside the view (list padding included)
 fn reveal_row(st: MythicScrollState*, n: MythicNode*, a: int64) {
   var rh: float32 = row_height(st);
   var top: float32 = (float32)a * rh;
@@ -318,10 +306,8 @@ fn reveal_row(st: MythicScrollState*, n: MythicNode*, a: int64) {
   else if (bot > st->target.y + st->view.y) { st->target.y = bot - st->view.y; }
 }
 
-/// Opens a list (DESIGN-SYSTEM §7.11): a vertical scroll view with list padding 4 (when b.pad is
-/// zero) whose rows are mythic_list_item calls. The list is one Tab stop: Up, Down, Home, End,
-/// PageUp and PageDown move the active row, Enter and Space activate it. For long lists call
-/// mythic_list_visible_range first and declare only the rows it returns. Close with mythic_end.
+/// Opens a list: a vertical scroll view whose rows are mythic_list_item calls, with padding 4 when b.pad is zero. One Tab stop: arrows, Home, End,
+/// PageUp and PageDown move the active row, Enter and Space activate it. For long lists declare only the rows mythic_list_visible_range returns.
 export fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox) {
   var id: uint64 = mythic_id(ui, id_label);
   var c: MythicBox = b;
@@ -338,7 +324,6 @@ export fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox) {
     var a: int64 = st->active;
     var rh: float32 = row_height(st);
     if (a < 0 || a >= st->count) {
-      // entering the list: start at the selected row, else the first one in view
       a = st->sel;
       if (a < 0) { a = (int64)mythic_floorf(st->off.y / rh); }
     }
@@ -356,7 +341,6 @@ export fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox) {
     if (a >= st->count) { a = st->count - 1; }
     st->active = a;
     if (moved) { ui->focus_visible = true; }
-    // keyboard focus arriving (Tab) shows the active row once
     if (moved || ui->activate_id == id || (ui->focus_visible && st->into_view != id)) {
       // keyboard moves jump, so the active row is built this frame and Enter can reach it
       reveal_row(st, n, a);
@@ -367,7 +351,6 @@ export fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox) {
   scroll_step(ui, n);
 }
 
-/// Same as mythic_end.
 export fn mythic_list_end(ui: MythicUi*) { mythic_end(ui); }
 
 fn list_close(ui: MythicUi*, n: MythicNode*, run: ScrollRun*) {
@@ -389,10 +372,8 @@ fn list_close(ui: MythicUi*, n: MythicNode*, run: ScrollRun*) {
   st->sel_next = -1;
 }
 
-/// Rows [*first, *last) of a list of `count` rows of height `row_h` that are in view. Call it
-/// right after mythic_list_begin and declare exactly those rows: the rows above and below become
-/// spacers, so only visible rows are built and the scrollbar still reflects `count`. Offsets are
-/// float32: rows stay pixel-exact up to about 16M px of content (500k rows of 32).
+/// Rows [*first, *last) of count rows of height row_h that are in view. Call it right after mythic_list_begin and declare exactly those rows;
+/// the rest become spacers, so the scrollbar still reflects count. Offsets are float32: rows stay pixel exact up to about 16M px of content.
 export fn mythic_list_visible_range(ui: MythicUi*, row_h: float32, count: int64, first: int64*, last: int64*) {
   var n: MythicNode* = list_run(ui);
   *first = 0;
@@ -427,16 +408,14 @@ fn row_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: RowPaint* = (RowPaint*)data;
   var rad: MythicCorners = mythic_radius(d->radius);
   mythic_paint_fill(p, r, rad, d->bg);
-  // the active row of a keyboard-focused list: a 2 px ring inside the row
   if (d->focus > 0.0) {
     var a: float32 = (float32)(d->ring >> 24) * mythic_clampf(d->focus, 0.0, 1.0);
     mythic_paint_stroke(p, r, rad, 2.0, ((uint32)mythic_iround(a) << 24) | (d->ring & (uint32)0x00FFFFFF));
   }
 }
 
-/// One list row (DESIGN-SYSTEM §7.11): `label` (text after "##" is not shown) on accent.subtle when
-/// `selected`. Returns true when the row was clicked, or activated with Enter / Space while it is
-/// the list's active row. Declare it inside mythic_list_begin; push an ID per row when labels repeat.
+/// One list row: text after "##" in label is not shown; selected rows use accent.subtle. Returns true when clicked or activated with Enter or Space.
+/// Declare it inside mythic_list_begin and push an ID per row when labels repeat.
 export fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
@@ -474,7 +453,6 @@ export fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool
     var ls: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
     if (selected) { ls->sel_next = idx; }
     if (!dis && r.hovered && ui->in.mouse_pressed[1] && ui->pass == 0) {
-      // a press on a row focuses the list (no ring) and makes the row active
       ui->focus_id = run->id;
       ui->focus_visible = false;
       ui->focus_claimed = true;

@@ -1,11 +1,7 @@
-// mythic_theme: theme data mirroring DESIGN-SYSTEM tokens one to one (DECISIONS §9).
-// Field rule: token name with '.' and '-' replaced by '_'. Values transcribed from DESIGN-SYSTEM.
-// The ui-taking accessors (mythic_set_theme, mythic_theme, mythic_theme_push/pop, mythic_sp) live in
-// mythic_ctx, because MythicUi embeds a MythicTheme and imports this file.
+// mythic_theme: theme data, one field per design token (name with '.' and '-' replaced by '_').
 import "mythic_types";
 
 export struct MythicColors {
-  // §2 tokens
   bg_window: uint32; bg_surface: uint32; bg_surface_raised: uint32; bg_surface_sunken: uint32;
   bg_input: uint32; bg_tooltip: uint32; bg_hover: uint32; bg_pressed: uint32;
   control_track: uint32;
@@ -23,7 +19,7 @@ export struct MythicColors {
   selection: uint32; selection_inactive: uint32;
   scrollbar_thumb: uint32; scrollbar_thumb_hover: uint32; scrollbar_thumb_active: uint32; scrollbar_track: uint32;
   shadow_color: uint32;
-  // §5 / §7 literals promoted to named fields (0 = not drawn)
+  // literals promoted to named fields (0 = not drawn)
   highlight_accent: uint32;                 // top highlight over accent/danger fills
   highlight_secondary: uint32;              // top highlight over secondary buttons (dark only)
   elevated_border: uint32;                  // 1px border on e2+ surfaces (dark only)
@@ -47,7 +43,6 @@ export struct MythicRadii { xs: float32; sm: float32; md: float32; lg: float32; 
 export struct MythicElevLevel { count: int32; s: MythicShadow[2]; }
 export struct MythicElevation { e0: MythicElevLevel; e1: MythicElevLevel; e2: MythicElevLevel; e3: MythicElevLevel; e4: MythicElevLevel; }
 
-// τ values and durations, ms (DESIGN-SYSTEM §6.2)
 export struct MythicMotion {
   hover_in_tau: float32; hover_out_tau: float32; press_in_tau: float32; press_out_tau: float32;
   focus_tau: float32;
@@ -244,7 +239,7 @@ fn colors_dark() -> MythicColors {
   return c;
 }
 
-// DESIGN-SYSTEM §3.3 / §4 / §6.2 values shared by both themes.
+// values shared by both themes
 fn theme_common() -> MythicTheme {
   var t: MythicTheme;
   // Regular roles are Geist Serif, medium and semibold roles Geist Sans; all at tracking 0.
@@ -281,7 +276,6 @@ fn theme_common() -> MythicTheme {
   return t;
 }
 
-/// The built-in light theme (DESIGN-SYSTEM §2.1, §5).
 export fn mythic_theme_light() -> MythicTheme {
   var t: MythicTheme = theme_common();
   t.colors = colors_light();
@@ -295,7 +289,6 @@ export fn mythic_theme_light() -> MythicTheme {
   return t;
 }
 
-/// The built-in dark theme (DESIGN-SYSTEM §2.2, §5).
 export fn mythic_theme_dark() -> MythicTheme {
   var t: MythicTheme = theme_common();
   t.colors = colors_dark();

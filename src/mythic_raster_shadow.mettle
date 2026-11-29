@@ -1,17 +1,9 @@
-// mythic_raster_shadow: gaussian rounded-rect shadows (DECISIONS §6, DESIGN-SYSTEM §5).
-// Analytic form (Evan Wallace): erf along x of each shape row, gaussian integrated along y,
-// sigma = blur / 2. Results are cached as float alpha tables:
-// - kind 1: corner tile of a quarter-plane with a rounded corner (canonical top-left
-//   orientation; the renderer mirrors it), key (radius, sigma, x frac, y frac);
-// - kind 2: 1-D edge profile Phi(u / sigma) around an edge, key (sigma, frac);
-// - kind 3: whole bitmap of a small shape (too small for the nine-slice), key = its geometry.
-// Shape edges are snapped to 1/4 device px so fractional positions share entries.
+// mythic_raster_shadow: gaussian rounded rect shadows, cached as float alpha tables (corner tile, edge profile, whole small shape).
 import "mythic_types";
 
 export struct MythicShadowTab { w: int32; h: int32; a: float32*; }
 export struct MythicShadowCache { map: MythicMap<MythicShadowTab>; bytes: int64; }
 
-// Geometry of the shadow shape after offset and spread (device px, edges on 1/4 px).
 export struct MythicSShape { x0: float32; y0: float32; x1: float32; y1: float32; tl: float32; tr: float32; br: float32; bl: float32; }
 
 export const MYTHIC_SHADOW_CACHE_MAX: int64 = 48 * 1024 * 1024;
@@ -99,9 +91,8 @@ export fn mythic_shadow_profile(c: MythicShadowCache*, sigma_q: int32, frac_q: i
   return t;
 }
 
-/// Corner tile (top-left orientation): S x S with S = M + ceil(r + 3 sigma) + 1; entry (i, j)
-/// is the alpha at u = i - M + 0.5 - fx, v = j - M + 0.5 - fy from the corner of a quarter
-/// plane with corner radius r.
+/// Corner tile (top left orientation): S x S with S = M + ceil(r + 3 sigma) + 1; entry (i, j) is the alpha at
+/// u = i - M + 0.5 - fx, v = j - M + 0.5 - fy from the corner of a quarter plane with corner radius r.
 export fn mythic_shadow_corner(c: MythicShadowCache*, r_q: int32, sigma_q: int32, fx_q: int32, fy_q: int32) -> MythicShadowTab {
   var key: uint64 = key3(1, r_q, sigma_q, fx_q * 4 + fy_q);
   var hit: MythicShadowTab* = mythic_map_get<MythicShadowTab>(&c->map, key, false);
@@ -124,7 +115,6 @@ export fn mythic_shadow_corner(c: MythicShadowCache*, r_q: int32, sigma_q: int32
   return t;
 }
 
-/// Inward extent (whole px) of a corner tile.
 export fn mythic_shadow_inner(r: float32, sigma: float32) -> int32 { return (int32)mythic_ceilf(r + 3.0 * sigma) + 1; }
 
 /// Whole bitmap for a small shape; covers [floor(x0) - M, ceil(x1) + M) x [floor(y0) - M, ceil(y1) + M).

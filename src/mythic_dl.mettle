@@ -1,5 +1,4 @@
-// mythic_dl: display-list builders, device px (DECISIONS §6, Appendix A/D).
-// Clip index 0 is always the whole screen (set by mythic_dl_clear).
+// mythic_dl: display list builders in device px; clip index 0 is the whole screen (set by mythic_dl_clear).
 import "mythic_types";
 
 fn top_clip(dl: MythicDrawList*) -> int32 {
@@ -7,7 +6,6 @@ fn top_clip(dl: MythicDrawList*) -> int32 {
   return dl->clip_stack.data[dl->clip_stack.len - 1];
 }
 
-/// Appends a zeroed command of `kind` bound to the current clip and returns it.
 export fn mythic_dl_cmd(dl: MythicDrawList*, kind: int32) -> MythicCmd* {
   var c: MythicCmd;
   var p: MythicCmd* = mythic_vec_push<MythicCmd>(&dl->cmds, c);
@@ -34,12 +32,8 @@ export fn mythic_dl_clear(dl: MythicDrawList*, w: int32, h: int32) {
   mythic_vec_push<int32>(&dl->clip_stack, 0);
 }
 
-// Rounded clips. A clip entry with radius >= 0 is a "head": its rect is the hard clip (the
-// intersection with every ancestor) and its radius rounds that rect. Entries with radius < 0
-// directly before a head are "links" of that head: rounded rects (radius = -stored - 1) that
-// also mask everything drawn under the head (the requested rect when the intersection cut it,
-// and rounded ancestors whose corners reach into the head's rect). The renderer walks the
-// links backwards from the head (mythic_dl_clip_shape_count/mythic_dl_clip_shape).
+// A clip entry with radius >= 0 is a head: its rect is the hard clip. Entries with radius < 0 just before it are links, rounded rects
+// that also mask what is drawn under the head; the renderer walks them backwards (mythic_dl_clip_shape_count, mythic_dl_clip_shape).
 
 fn corner_hits(c: MythicClip, r: float32, x0: float32, y0: float32, x1: float32, y1: float32) -> bool {
   if (r <= 0.0) { return false; }
@@ -54,9 +48,7 @@ fn push_link(dl: MythicDrawList*, c: MythicClip, r: float32) {
   mythic_vec_push<MythicClip>(&dl->clips, l);
 }
 
-/// Intersects `r` with the current clip and makes it current. A `radius` > 0 rounds the clip:
-/// fills, strokes, text, images, paths and shadows inside are all masked by it (and by any
-/// rounded ancestor clip whose corners reach into it).
+/// Intersects r with the current clip and makes it current. A radius > 0 rounds the clip for everything drawn inside, rounded ancestor clips included.
 export fn mythic_dl_push_clip(dl: MythicDrawList*, r: MythicRect, radius: float32) {
   if (dl->clips.len == 0) { mythic_dl_clear(dl, dl->width, dl->height); }
   var pi: int32 = top_clip(dl);
@@ -121,7 +113,6 @@ export fn mythic_dl_fill(dl: MythicDrawList*, r: MythicRect, radii: MythicCorner
   p->color = color;
 }
 
-/// Inside stroke of the rounded rect (the border lies within `r`).
 export fn mythic_dl_stroke(dl: MythicDrawList*, r: MythicRect, radii: MythicCorners, width: float32, color: uint32) {
   if ((color >> (uint32)24) == (uint32)0 || r.w <= 0.0 || r.h <= 0.0 || width <= 0.0) { return; }
   var p: MythicCmd* = mythic_dl_cmd(dl, MYTHIC_CMD_STROKE);

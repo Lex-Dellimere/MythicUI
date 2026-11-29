@@ -1,10 +1,8 @@
-// mythic_anim: smoothed and timed tweens keyed by hash(id, slot) (DECISIONS §4, DESIGN-SYSTEM §6).
-// MythicTween lives in mythic_ctx (MythicUi owns the tween map).
+// mythic_anim: smoothed and timed tweens keyed by hash(id, slot).
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
 
-// curves for mythic_anim_timed (DESIGN-SYSTEM §6.1)
 export const MYTHIC_CURVE_OUT: int32 = 0;
 export const MYTHIC_CURVE_OUT_STRONG: int32 = 1;
 export const MYTHIC_CURVE_IN_OUT: int32 = 2;
@@ -16,7 +14,7 @@ export const MYTHIC_ANIM_COLOR: int32 = 131072;
 
 fn pow_n(x: float32, n: int32) -> float32 { var r: float32 = 1.0; for i: int32 in 0..n { r = r * x; } return r; }
 
-/// Easing curves of DESIGN-SYSTEM §6.1; t is clamped to [0,1].
+/// Easing curves; t is clamped to [0,1].
 export fn mythic_ease(curve: int32, t: float32) -> float32 {
   var u: float32 = mythic_clampf(t, 0.0, 1.0);
   if (curve == MYTHIC_CURVE_OUT) { return 1.0 - pow_n(1.0 - u, 3); }
@@ -50,8 +48,7 @@ fn keep_going(ui: MythicUi*) {
   mythic_request_frame_in(ui, 16);
 }
 
-/// Exponential approach (frame-rate independent, DESIGN-SYSTEM §6.1): tau_in_ms while the value
-/// rises, tau_out_ms while it falls; snaps when within 0.002. Requests frames until settled.
+/// Exponential approach: tau_in_ms while the value rises, tau_out_ms while it falls; snaps within 0.002 and requests frames until settled.
 /// Re-running a pass in the same frame recomputes from the frame's start value (no double step).
 export fn mythic_anim_smooth(ui: MythicUi*, id: uint64, slot: int32, target: float32, tau_in_ms: float32, tau_out_ms: float32) -> float32 {
   var snap: bool = false;
@@ -74,7 +71,7 @@ export fn mythic_anim_smooth(ui: MythicUi*, id: uint64, slot: int32, target: flo
 }
 
 /// Timed transition with `curve`; a re-target mid-flight starts from the current value with
-/// duration D·|Δ| (DESIGN-SYSTEM §6.1).
+/// duration D·|Δ|.
 export fn mythic_anim_timed(ui: MythicUi*, id: uint64, slot: int32, target: float32, duration_ms: float32, curve: int32) -> float32 {
   var snap: bool = false;
   var tw: MythicTween* = tween_get(ui, id, slot, target, false, &snap);
@@ -122,7 +119,6 @@ export fn mythic_anim_set(ui: MythicUi*, id: uint64, slot: int32, value: float32
   tw->last_frame = ui->frame;
 }
 
-// hover / press / keyboard-focus progress of one interactive widget (DESIGN-SYSTEM §6.2)
 export struct MythicStateAnim { hover: float32; press: float32; focus: float32; }
 
 /// Smoothed hover (slot 0), press (slot 1) and focus-ring (slot 2) values for the response `r`.

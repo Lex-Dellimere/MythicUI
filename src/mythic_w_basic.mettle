@@ -1,5 +1,4 @@
-// mythic_w_basic: label, heading, button, separator, card/panel, progress
-// (DESIGN-SYSTEM §7.2, §7.3, §7.9, §7.12, §7.13).
+// mythic_w_basic: label, heading, button, separator, card, panel and progress.
 import "std/io";
 import "mythic_base";
 import "mythic_types";
@@ -11,7 +10,7 @@ import "mythic_icons";
 import "mythic_dl";
 import "mythic_text";
 
-// type-scale roles (DESIGN-SYSTEM §3.3); 0 = body
+// type-scale roles; 0 = body
 export const MYTHIC_TYPE_BODY: int32 = 0;
 export const MYTHIC_TYPE_CAPTION: int32 = 1;
 export const MYTHIC_TYPE_CAPTION_STRONG: int32 = 2;
@@ -86,12 +85,10 @@ fn tone_color(t: MythicTheme*, tone: int32) -> uint32 {
   return t->colors.text_primary;
 }
 
-/// Body text in text.primary (copies `s`).
 export fn mythic_label(ui: MythicUi*, s: string) { var o: MythicLabelOpts; mythic_label_ex(ui, s, o); }
 
-/// Text with a type-scale role and tone (DESIGN-SYSTEM §7.2). Wraps at word boundaries when
-/// `o.wrap` and width-constrained; otherwise single line, ellipsized when constrained.
-/// Inside a disabled scope the text uses text.disabled (no extra alpha).
+/// Text with a type scale role and tone. Wraps at word boundaries with o.wrap, else one line, ellipsized when constrained.
+/// Inside a disabled scope it uses text.disabled.
 export fn mythic_label_ex(ui: MythicUi*, s: string, o: MythicLabelOpts) {
   var t: MythicTheme* = mythic_theme(ui);
   var c: uint32 = o.color;
@@ -139,7 +136,6 @@ export fn mythic_value_header(ui: MythicUi*, label: string, value: string) {
   mythic_end(ui);
 }
 
-/// A `heading` (20/28 SemiBold) label.
 export fn mythic_heading(ui: MythicUi*, s: string) {
   var o: MythicLabelOpts = { role: MYTHIC_TYPE_HEADING };
   mythic_label_ex(ui, s, o);
@@ -147,7 +143,6 @@ export fn mythic_heading(ui: MythicUi*, s: string) {
 
 export fn mythic_button(ui: MythicUi*, label: string) -> bool { var o: MythicButtonOpts; return mythic_button_ex(ui, label, o); }
 
-// resolved per-frame visuals of one button, handed to its paint callback (arena)
 struct BtnPaint {
   text: string; style: MythicTextStyle; text_w: float32; icon: int32; icon_size: float32; icon_gap: float32;
   bg: uint32; border: uint32; fg: uint32; highlight: uint32;
@@ -165,7 +160,7 @@ fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
     for i: int32 in 0..e.count { mythic_paint_shadow(p, r, rad, e.s[i]); }
   }
   if (d->highlight != 0 && (d->bg >> 24) == (uint32)255) {
-    // top highlight (DESIGN-SYSTEM §5): highlight-tinted shape, then the base fill inset by one
+    // top highlight: highlight-tinted shape, then the base fill inset by one
     // hairline on the top edge only
     mythic_paint_fill(p, r, rad, mythic_color_over(d->bg, d->highlight));
     var hair: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
@@ -179,7 +174,7 @@ fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   if (d->icon != 0) { cw = cw + d->icon_size + d->icon_gap; }
   var x: float32 = r.x + (r.w - cw) / 2.0;
   if (d->icon != 0) {
-    // icons center on the box, not on the text (DESIGN-SYSTEM §7.3); whole device px
+    // icons center on the box, not on the text; whole device px
     var ix: float32 = mythic_roundf(x * p->scale) / p->scale;
     var iy: float32 = mythic_roundf((r.y + (r.h - d->icon_size) / 2.0) * p->scale) / p->scale;
     var ir2: MythicRect = { x: ix, y: iy, w: d->icon_size, h: d->icon_size };
@@ -194,7 +189,7 @@ fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   p->opacity = saved;
 }
 
-/// Push button (DESIGN-SYSTEM §7.3) with animated hover and press. Returns true when clicked.
+/// Push button with animated hover and press. Returns true when clicked.
 /// The whole label is the ID; text after "##" is not shown.
 export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
@@ -268,7 +263,7 @@ export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) ->
   return r.clicked;
 }
 
-/// Hairline separator (DESIGN-SYSTEM §7.13): border.subtle, spanning the parent's content size;
+/// Hairline separator: border.subtle, spanning the parent's content size;
 /// vertical inside a row. Spacing comes from the parent's gap.
 export fn mythic_separator(ui: MythicUi*) {
   var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_BOX);
@@ -280,7 +275,7 @@ export fn mythic_separator(ui: MythicUi*) {
   n->box.bg = mythic_theme(ui)->colors.border_subtle;
 }
 
-/// Card container (DESIGN-SYSTEM §7.12): zero fields of `b` take the card defaults (bg.surface,
+/// Card container: zero fields of `b` take the card defaults (bg.surface,
 /// 1px border.subtle, radius 12, padding 16 / 12 dense / 24 roomy, column). Close with mythic_end.
 export fn mythic_card_begin_ex(ui: MythicUi*, b: MythicBox, o: MythicCardOpts) {
   var t: MythicTheme* = mythic_theme(ui);
@@ -307,7 +302,6 @@ export fn mythic_card_begin_ex(ui: MythicUi*, b: MythicBox, o: MythicCardOpts) {
   mythic_box_begin(ui, c);
 }
 
-/// Flat card (e0). Close with mythic_end.
 export fn mythic_card_begin(ui: MythicUi*, b: MythicBox) { var o: MythicCardOpts; mythic_card_begin_ex(ui, b, o); }
 
 /// Elevated panel: a card with e2 shadows (+ 1px border.default in dark). Close with mythic_end.
@@ -342,7 +336,7 @@ fn prog_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_fill_exact(p, fr, rad, d->fill);
 }
 
-/// Progress bar (DESIGN-SYSTEM §7.9). value in [0,1]; value < 0 = indeterminate. With a non-empty
+/// Progress bar. value in [0,1]; value < 0 = indeterminate. With a non-empty
 /// label a header row (label left, percentage right) sits 6 px above the bar.
 export fn mythic_progress_ex(ui: MythicUi*, label: string, value: float32, o: MythicProgressOpts) {
   var t: MythicTheme* = mythic_theme(ui);

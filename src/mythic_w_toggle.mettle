@@ -1,4 +1,4 @@
-// mythic_w_toggle: checkbox, switch, radio, slider (DESIGN-SYSTEM §7.4–§7.7, motion §6.2).
+// mythic_w_toggle: checkbox, switch, radio, slider.
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -10,14 +10,11 @@ import "mythic_w_basic";
 
 // min == max (e.g. both 0) means 0..1; step 0 = continuous (keyboard step 1% of range)
 export struct MythicSliderOpts { min: float32; max: float32; step: float32; width: MythicSize; size: int32; }
-// checkbox / switch / radio options; zero = defaults
 export struct MythicToggleOpts {
   size: int32;          // MYTHIC_CTRL_MD / MYTHIC_CTRL_SM
   mixed: bool;          // checkbox: indeterminate (dash); a click sets the value to true
   error: bool;          // checkbox: unchecked border uses `danger`
 }
-
-// ---------------------------------------------------------------- shared row (indicator + label)
 
 // opens the clickable row (hit area = whole row, min height 24) and declares the indicator leaf;
 // returns the indicator node. The caller declares nothing else and calls row_end.
@@ -53,7 +50,6 @@ fn alpha_mul(c: uint32, a: float32) -> uint32 {
   return ((uint32)mythic_iround(v) << 24) | (c & (uint32)0x00FFFFFF);
 }
 
-// rect snapped to whole device px, in logical px (rest geometry stays crisp)
 fn snap_rect(p: MythicPainter*, r: MythicRect) -> MythicRect {
   var d: MythicRect = mythic_paint_dev_rect(p, r);
   var o: MythicRect = { x: d.x / p->scale, y: d.y / p->scale, w: d.w / p->scale, h: d.h / p->scale };
@@ -64,8 +60,6 @@ fn scale_rect(r: MythicRect, s: float32) -> MythicRect {
   var o: MythicRect = { x: r.x + r.w * (1.0 - s) / 2.0, y: r.y + r.h * (1.0 - s) / 2.0, w: r.w * s, h: r.h * s };
   return o;
 }
-
-// ---------------------------------------------------------------- checkbox
 
 struct CheckPaint {
   fill: uint32; border: uint32; overlay: uint32; on_fill: uint32; mark_color: uint32; ring: uint32;
@@ -86,7 +80,6 @@ fn check_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, base, d->radius, d->ring, d->focus);
 }
 
-/// Checkbox with options (DESIGN-SYSTEM §7.4). Returns true when the user toggled it.
 export fn mythic_checkbox_ex(ui: MythicUi*, label: string, v: bool*, o: MythicToggleOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
@@ -141,13 +134,10 @@ export fn mythic_checkbox_ex(ui: MythicUi*, label: string, v: bool*, o: MythicTo
   return changed;
 }
 
-/// Checkbox bound to `v`. Returns true when the user toggled it.
 export fn mythic_checkbox(ui: MythicUi*, label: string, v: bool*) -> bool {
   var o: MythicToggleOpts;
   return mythic_checkbox_ex(ui, label, v, o);
 }
-
-// ---------------------------------------------------------------- switch
 
 struct SwitchPaint { track: uint32; knob: uint32; ring: uint32; pos: float32; stretch: float32; focus: float32;
                      knob_d: float32; inset: float32; shadow: bool; e2: MythicElevLevel; }
@@ -168,7 +158,7 @@ fn switch_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, b, tr, d->ring, d->focus);
 }
 
-/// Switch with options (DESIGN-SYSTEM §7.6). Space or a click anywhere on the row toggles.
+/// Switch with options. Space or a click anywhere on the row toggles.
 export fn mythic_switch_ex(ui: MythicUi*, label: string, v: bool*, o: MythicToggleOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
@@ -209,8 +199,6 @@ export fn mythic_switch(ui: MythicUi*, label: string, v: bool*) -> bool {
   return mythic_switch_ex(ui, label, v, o);
 }
 
-// ---------------------------------------------------------------- radio
-
 struct RadioPaint { fill: uint32; overlay: uint32; border: uint32; on_fill: uint32; dot: uint32; ring: uint32;
                     sel: float32; dot_scale: float32; focus: float32; }
 
@@ -230,8 +218,7 @@ fn radio_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, b, rr, d->ring, d->focus);
 }
 
-/// Radio button of the group bound to `current`; selected when *current == value. Arrow keys
-/// move the selection (and focus) inside the group; the group is one Tab stop (§7.5).
+/// Radio button of the group bound to current; selected when *current == value. Arrows move the selection and focus; the group is one Tab stop.
 /// Returns true when this call changed *current.
 export fn mythic_radio_ex(ui: MythicUi*, label: string, current: int32*, value: int32, o: MythicToggleOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
@@ -282,8 +269,6 @@ export fn mythic_radio(ui: MythicUi*, label: string, current: int32*, value: int
   var o: MythicToggleOpts;
   return mythic_radio_ex(ui, label, current, value, o);
 }
-
-// ---------------------------------------------------------------- slider
 
 /// Clamps `v` to [min, max] and snaps it to the step grid from min (step 0 = continuous).
 export fn mythic_slider_snap(v: float32, min: float32, max: float32, step: float32) -> float32 {
@@ -351,9 +336,7 @@ fn slider_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, th, 8.0, d->ring, d->focus);
 }
 
-/// Slider with options (DESIGN-SYSTEM §7.7): drag, click to jump, arrows/PageUp/PageDown/Home/End.
-/// A non-empty label shows a header row (label left, percentage of the range right).
-/// Returns true when the user changed *v.
+/// Slider: drag, click to jump, arrows, PageUp, PageDown, Home, End. A non-empty label shows a header row with the percentage. Returns true when *v changed.
 export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicSliderOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;

@@ -1,22 +1,4 @@
-// mythic_text: shaping, measuring, line breaking, emission (DECISIONS §7, Appendix D).
-// All units are device px. Line breaking (MYTHIC_TEXT_WRAP with max_width > 0): break after
-// spaces (spaces at a soft break hang and do not count), after '-', '/' and U+2014, hard break
-// on '\n'; an overlong word breaks between characters. MYTHIC_TEXT_ELLIPSIS with max_width > 0
-// truncates a line at the last whole glyph that fits with U+2026 (single-line text: every
-// overflowing line; wrapped text: the last line kept by max_lines). MYTHIC_TEXT_TABULAR gives
-// digits the widest digit advance, centered. align 0/1/2 = start/center/end within max_width
-// (or the layout width when max_width is 0). Layouts are cached by (text bytes, spec) and are
-// freed when unused for a frame (mythic_fonts_frame_begin).
-//
-// Conventions:
-// - glyph x is the pen position (float) relative to the layout origin; glyph y is the line
-//   baseline relative to the layout origin (a whole number).
-// - baseline of line i = round(i*lh + (lh - (ascent+descent))/2 + ascent), lh = line_height_px,
-//   or ascent+descent when line_height_px is 0. height = line_count * lh.
-// - tracking is added between glyphs (not after the last one of a line).
-// - an ellipsis glyph carries the byte offset of the first dropped character.
-// - glyphs[glyph_count] and offsets[glyph_count] are a sentinel (end of text: x = end of the
-//   last line, offset = byte length). '\n' gets a glyph entry with glyph = -1 (no ink).
+// mythic_text: shaping, measuring, line breaking and emission, in device px.
 import "mythic_types";
 import "mythic_utf8";
 import "mythic_ttf";
@@ -40,7 +22,6 @@ fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float3
   return (lh - nat) * 0.5 + asc;     // unrounded baseline offset within a line box
 }
 
-// One shaped character before line breaking.
 struct TItem { g: int32; cp: uint32; off: int32; kern: float32; adv: float32; dx: float32; x: float32; }
 
 var g_mythic_text_items: MythicVec<TItem>;
@@ -76,7 +57,6 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
   mythic_vec_reserve<int32>(&g_mythic_text_lines, (int64)n + 2);
   var it: TItem* = g_mythic_text_items.data;
   var ls: int32* = g_mythic_text_lines.data;
-  // pass 1: decode, cmap, advances, kerning
   var i: int64 = 0;
   var k: int32 = 0;
   var cp: uint32 = 0;
@@ -110,7 +90,6 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     k = k + 1;
   }
   if (word_x >= 0.0) { min_w = mythic_maxf(min_w, pen - tr - word_x); }
-  // pass 2: line breaking (sets x; ls[] = first item of each line)
   var nl: int32 = 1;
   ls[0] = 0;
   var a: int32 = 0;            // first item of the current line
@@ -142,13 +121,11 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     j = j + 1;
   }
   ls[nl] = n;
-  // max_lines
   var truncated: bool = false;
   if (spec.max_lines > 0 && nl > spec.max_lines) {
     nl = spec.max_lines;
     truncated = true;
   }
-  // output
   var ell_g: int32 = mythic_ttf_glyph_index(t, 0x2026);
   var ell_adv: float32 = (float32)mythic_ttf_advance(t, ell_g) * sc;
   var cap: int64 = (int64)n + (int64)nl + 1;
@@ -215,13 +192,11 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     if (lw > width) { width = lw; }
     lws[li] = lw;
   }
-  // sentinel
   l->glyphs[out].glyph = -1;
   l->glyphs[out].x = endx;
   l->glyphs[out].y = baseline;
   l->offsets[out] = (int32)len;
   l->line_first[nl] = out;
-  // alignment
   if (spec.align != 0) {
     var box: float32 = width;
     if (maxw > 0.0) { box = maxw; }
@@ -252,9 +227,8 @@ fn spec_key(spec: MythicTextSpec, s: uint8*, len: int64) -> uint64 {
   return h | (uint64)1;
 }
 
-/// Shapes and lays out `text` (cached by text bytes + spec). The layout stays valid this frame
-/// and the next (mythic_fonts_frame_begin frees layouts unused for a frame). The text bytes are
-/// not retained.
+/// Shapes and lays out text (cached by text bytes and spec); valid this frame and the next, and the text bytes are not retained.
+/// glyphs[glyph_count] and offsets[glyph_count] are an end sentinel; '\n' has a glyph entry with glyph = -1.
 export fn mythic_text_layout(f: MythicFonts*, spec: MythicTextSpec, text: string) -> MythicTextLayout* {  // cached; valid this frame
   var len: int64 = (int64)text.length;
   var s: uint8* = (uint8*)text.chars;
@@ -276,8 +250,7 @@ export fn mythic_text_width(f: MythicFonts*, spec: MythicTextSpec, text: string)
   return mythic_text_layout(f, spec, text)->width;
 }
 
-/// Appends one GLYPHS command. Baselines are snapped: y = round(origin.y) + line baseline.
-/// `darken` selects the small-size text gamma (the caller decides per DESIGN-SYSTEM §3.4).
+/// Appends one GLYPHS command. Baselines snap to y = round(origin.y) + line baseline; `darken` selects the small-size text gamma.
 export fn mythic_text_emit(dl: MythicDrawList*, f: MythicFonts*, l: MythicTextLayout*, spec: MythicTextSpec, origin: MythicVec2, color: uint32, darken: bool) {
   if (l == 0 || l->glyph_count == 0 || (color >> (uint32)24) == (uint32)0) { return; }
   var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);

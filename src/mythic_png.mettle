@@ -1,5 +1,4 @@
-// mythic_png: PNG writer (stored deflate, crc32, adler32) for goldens (DECISIONS §10).
-// Writes 8-bit RGBA (color type 6) from 0xAARRGGBB pixels.
+// mythic_png: PNG writer (stored deflate) for goldens; 8-bit RGBA from 0xAARRGGBB pixels.
 import "std/io";
 import "mythic_types";
 
@@ -19,7 +18,6 @@ fn crc_init() {
   g_mythic_crc_table = t;
 }
 
-/// CRC-32 (PNG / zlib polynomial) of `n` bytes.
 export fn mythic_crc32(p: uint8*, n: int64) -> uint32 {
   crc_init();
   var t: uint32* = g_mythic_crc_table;
@@ -33,7 +31,6 @@ fn put32(p: uint8*, v: uint32) {
   p[2] = (uint8)(v >> (uint32)8); p[3] = (uint8)v;
 }
 
-// Writes a chunk whose type+data already sit at buf[4..8+len); fills length and CRC.
 fn chunk(fp: cstring, buf: uint8*, len: int64) -> bool {
   put32(buf, (uint32)len);
   put32(buf + 8 + len, mythic_crc32(buf + 4, len + 4));
@@ -56,7 +53,6 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
   var zlen: int64 = 2 + nblocks * 5 + raw + 4;
   var buf: uint8* = (uint8*)malloc(zlen + 64);
   var ok: bool = true;
-  // signature + IHDR
   var sig: uint8[8] = [137, 80, 78, 71, 13, 10, 26, 10];
   ok = ok && fwrite((cstring)&sig[0], 1, 8, fp) == 8;
   var hd: uint8* = buf;
@@ -64,7 +60,6 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
   put32(hd + 8, (uint32)w); put32(hd + 12, (uint32)h);
   hd[16] = (uint8)8; hd[17] = (uint8)6; hd[18] = (uint8)0; hd[19] = (uint8)0; hd[20] = (uint8)0;
   ok = ok && chunk(fp, hd, 13);
-  // IDAT: zlib stream of stored blocks
   var d: uint8* = buf + 8;
   d[0] = (uint8)0x78; d[1] = (uint8)0x01;
   var o: int64 = 2;

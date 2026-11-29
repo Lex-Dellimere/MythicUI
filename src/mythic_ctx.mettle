@@ -1,5 +1,4 @@
-// mythic_ctx: the per-window UI context: frame lifecycle, ID stack, ID store, input,
-// interaction against previous-frame rects, focus, theme stack (DECISIONS §2, §3, §4, §9).
+// mythic_ctx: the per-window UI context: frame lifecycle, ID stack and store, input, interaction, focus and themes.
 import "std/mem";
 import "mythic_base";
 import "mythic_types";
@@ -10,7 +9,6 @@ import "mythic_text";
 import "mythic_dl";
 import "mythic_paint";
 
-// mythic_interact / mythic_focusable flags
 export const MYTHIC_FOCUS_ACTIVATE_SPACE: int32 = 1;
 export const MYTHIC_FOCUS_ACTIVATE_ENTER: int32 = 2;
 export const MYTHIC_FOCUS_WANTS_TEXT: int32 = 4;
@@ -19,20 +17,19 @@ export const MYTHIC_SENSE_HOVER: int32 = 256;
 export const MYTHIC_SENSE_CLICK: int32 = 512;
 export const MYTHIC_SENSE_DRAG: int32 = 1024;
 
-// one entry of a frame's focus order (Tab order = declaration order, §4). `group` != 0 joins a
+// one entry of a frame's focus order (Tab order = declaration order). `group` != 0 joins a
 // radio-style group that is a single Tab stop at its selected member; `value` is the member's value.
 export struct MythicFocusEnt { id: uint64; flags: int32; group: uint64; value: int64; selected: bool; }
 
-// generic per-widget scratch in the ID store (CONTRACT §4)
 export struct MythicWState { last_frame: int64; flags: int32; i: int64[2]; f: float32[4]; }
 
-// user-owned text buffer; zero value is valid; MythicUI grows it with malloc (§4)
+// user-owned text buffer; zero value is valid; MythicUI grows it with malloc
 export struct MythicTextBuf { data: uint8*; len: int64; cap: int64; max_len: int64; }
 
 // one undo snapshot of an edited buffer (malloc'd copy, 0 when empty)
 export struct MythicEditSnap { data: uint8*; len: int64; cursor: int64; anchor: int64; }
 
-// the single active text edit (§4). Undo ring: logical entries [0, undo_count) start at slot
+// the single active text edit. Undo ring: logical entries [0, undo_count) start at slot
 // undo_first; entries before undo_pos are undo states, the rest redo states.
 export struct MythicEditState { id: uint64; cursor: int64; anchor: int64; scroll_x: float32;
                               blink_t0: int64; last_input_us: int64;
@@ -53,20 +50,19 @@ export struct MythicInput {
   text: MythicVec<uint32>;
   mouse_inside: bool;
   key_downs: int32;                // key presses fed this frame, including ones a widget consumed
-  moved: bool;                     // pointer motion fed this frame (trickle, §4)
+  moved: bool;                     // pointer motion fed this frame (trickle)
 }
 
 export struct MythicResp { id: uint64; rect: MythicRect; hovered: bool; pressed: bool; clicked: bool;
                          right_clicked: bool; click_count: int32; focused: bool; changed: bool;
                          submitted: bool; drag: MythicVec2; }
 
-// node kinds
 export const MYTHIC_NODE_BOX: int32 = 0;
 export const MYTHIC_NODE_TEXT: int32 = 1;
 export const MYTHIC_NODE_SPACER: int32 = 2;
 export const MYTHIC_NODE_IMAGE: int32 = 3;
 
-// one layout node per box/leaf, allocated in the frame arena (§3)
+// one layout node per box/leaf, allocated in the frame arena
 export struct MythicNode {
   box: MythicBox;
   kind: int32;
@@ -80,7 +76,7 @@ export struct MythicNode {
   fit: MythicVec2;                   // pass 1/4 result: fit (content + padding) size
   minc: MythicVec2;                  // pass 1/4 result: min size it can shrink to (wrap / ellipsis)
   opacity: float32;                // opacity stack value at declaration (disabled alpha, fades)
-  text: string;                    // TEXT: arena copy (§5)
+  text: string;                    // TEXT: arena copy
   style: MythicTextStyle;            // TEXT
   color: uint32;                   // TEXT
   image: int32;                    // IMAGE
@@ -99,9 +95,7 @@ export struct MythicNode {
 
 export struct MythicHit { id: uint64; rect: MythicRect; }
 
-// one scroll view or list (mythic_w_scroll). content / view / rect / vis / laid come from the
-// latest completed layout. A settle pass steps the smoothing from `base` again, so it never
-// moves twice in one frame.
+// One scroll view or list; `base` is the start of a smoothing step, so a settle pass never moves the offset twice in one frame.
 export struct MythicScrollState {
   last_frame: int64;                 // first field: GC stamp (see gc_keep)
   off: MythicVec2; target: MythicVec2; base: MythicVec2; base_frame: int64;
@@ -118,7 +112,7 @@ export struct MythicTween { last_frame: int64; value: float32; from: float32; ta
 
 export struct MythicUi {
   frame: int64;
-  arenas: MythicArena[2];            // alternate per frame (§5)
+  arenas: MythicArena[2];            // alternate per frame
   arena: MythicArena*;               // this frame's arena
   plat: MythicPlatform*;
   fonts: MythicFonts*;
@@ -138,7 +132,7 @@ export struct MythicUi {
   quit: bool;
   close_requested: bool;
   close_cancelled: bool;
-  close_forced: bool;              // CLOSE with repeat = true: the platform is dead (Amendment 14)
+  close_forced: bool;              // CLOSE with repeat = true: the platform is dead
   repass: bool;
   pass: int32;                     // 0 = first UI pass of this frame
   cursor: int32;
@@ -190,15 +184,13 @@ export struct MythicUi {
   trace: bool;                     // MYTHIC_TRACE=1
   reduced_motion: bool;            // app-level reduced motion (ORed with theme.reduced_motion)
   debug: bool;                     // MYTHIC_DEBUG=1
-  floats: MythicVec<MythicNode*>;    // floating roots of this pass, declaration order (§3)
+  floats: MythicVec<MythicNode*>;    // floating roots of this pass, declaration order
   float_order: MythicNode**;       // the same, sorted by (z, declaration order) after layout
   deactivated: bool;               // window lost focus (FOCUS_OUT until FOCUS_IN)
   tip_open: uint64;                // tooltip shown in frame tip_open_frame (warm mode)
   tip_open_frame: int64;
   tip_closed_us: int64;            // when the last shown tooltip closed
 }
-
-// ---------------------------------------------------------------- lifecycle (internal, used by mythic_app)
 
 /// Creates a UI context. `plat`, `fonts`, `images`, `dl` are owned by the caller.
 export fn mythic_ctx_create(plat: MythicPlatform*, fonts: MythicFonts*, images: MythicImages*, dl: MythicDrawList*) -> MythicUi* {
@@ -239,7 +231,6 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   free((rawptr)ui);
 }
 
-/// Clears per-frame input transitions before the events of a new frame are fed.
 export fn mythic_ctx_input_begin(ui: MythicUi*) {
   for i: int32 in 0..4 { ui->in.mouse_pressed[i] = false; ui->in.mouse_released[i] = false; }
   ui->in.wheel.x = 0.0; ui->in.wheel.y = 0.0;
@@ -250,7 +241,6 @@ export fn mythic_ctx_input_begin(ui: MythicUi*) {
   ui->in.moved = false;
 }
 
-// a mouse-button transition was fed this frame
 fn button_changed(ui: MythicUi*) -> bool {
   for i: int32 in 0..4 { if (ui->in.mouse_pressed[i] || ui->in.mouse_released[i]) { return true; } }
   return false;
@@ -261,13 +251,8 @@ fn any_button_down(ui: MythicUi*) -> bool {
   return false;
 }
 
-/// Feeds one platform event. Returns false when the event must wait for the next frame; the
-/// caller keeps it. Mouse-button trickle (§4, Amendment 26): at most one transition per button per
-/// frame; pointer motion is coalesced only between transitions, so motion after a transition
-/// waits (a press hit-tests where it happened, a release is never followed by motion it did not
-/// see), and while a button is down a transition after motion waits (a drag sees the motion that
-/// came before its release with the button still down). Keys and text that would otherwise apply
-/// out of order wait too. Returns true when consumed.
+/// Feeds one platform event. Returns false when it must wait for the next frame; the caller keeps it. Button transitions come one
+/// per frame and motion waits behind them, so a press hit-tests where it happened and a drag sees the motion before its release.
 export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   var k: int32 = ev->kind;
   var s: float32 = ui->scale;
@@ -378,7 +363,7 @@ var g_gc_cut: int64 = 0;
 fn gc_keep(p: rawptr) -> bool { var lf: int64* = (int64*)p; return *lf >= g_gc_cut; }
 
 /// Starts a frame at time `now_us`: swaps the arenas and hit lists, computes dt, and hit-tests
-/// the mouse against the previous frame's hit list (§3).
+/// the mouse against the previous frame's hit list.
 export fn mythic_ctx_frame_begin(ui: MythicUi*, now_us: int64) {
   ui->frame = ui->frame + 1;
   ui->arena = &ui->arenas[ui->frame & 1];
@@ -532,7 +517,7 @@ fn drop_hidden_focus(ui: MythicUi*) {
   }
 }
 
-// the wheel goes to the topmost scroll view under the pointer that can still move that way (§3)
+// the wheel goes to the topmost scroll view under the pointer that can still move that way
 fn scroll_route(ui: MythicUi*) {
   ui->wheel_id = 0;
   ui->scroll_hover_id = 0;
@@ -559,8 +544,7 @@ fn scroll_route(ui: MythicUi*) {
   }
 }
 
-/// Ends a UI pass (after layout): rebuilds this frame's hit list, re-hit-tests, and returns
-/// true when the frame callback must run again before presenting (settle pass, §3; max 2).
+/// Ends a UI pass: rebuilds the hit list and re-hit-tests. Returns true when the frame callback must run again (settle pass, at most 2).
 export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
   mythic_vec_clear<MythicHit>(ui->hits_cur);
   mythic_vec_clear<uint64>(&ui->scroll_ids);
@@ -573,7 +557,7 @@ export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
     // input transitions are consumed by the first pass only: clicks never double-fire
     if (ui->in.mouse_pressed[1] && !ui->focus_claimed) { ui->focus_id = 0; }
     if (ui->in.mouse_released[1] || !ui->in.mouse_down[1]) { ui->active_id = 0; }
-    // Escape that no widget consumed clears focus (Amendment 17)
+    // Escape that no widget consumed clears focus
     if (mythic_key_pressed(ui, MYTHIC_KEY_ESCAPE, -1)) { ui->focus_id = 0; }
     // widgets declared before a focus change drew the old focus: settle so none is left showing it
     if (ui->focus_id != ui->pass_focus) { ui->repass = true; }
@@ -600,7 +584,6 @@ export fn mythic_ctx_frame_end(ui: MythicUi*) {
   ui->close_cancelled = false;
 }
 
-/// Appends a node of `kind` as the last child of the open container.
 export fn mythic_ctx_node_add(ui: MythicUi*, kind: int32) -> MythicNode* {
   var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
   n->kind = kind;
@@ -615,16 +598,14 @@ export fn mythic_ctx_node_add(ui: MythicUi*, kind: int32) -> MythicNode* {
   return n;
 }
 
-/// Opens a floating root (MythicBox.floating, §3) under the open container: it takes part in the
+/// Opens a floating root (MythicBox.floating) under the open container: it takes part in the
 /// ID scope and opacity of where it is declared but not in its parent's layout.
 export fn mythic_ctx_float_add(ui: MythicUi*) -> MythicNode* {
   var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
   n->opacity = ui->opacity;
   var p: MythicNode* = ui->cur;
   n->parent = p;
-  // no child index: a tooltip coming and going must not shift its siblings' anonymous IDs. An
-  // anonymous root counts only the anonymous roots of the same parent (a root with box.id gets
-  // that as its nid in mythic_box_begin)
+  // No child index: a tooltip coming and going must not shift its siblings' anonymous IDs.
   var k: int64 = 0;
   for i: int64 in 0..ui->floats.len {
     if (ui->floats.data[i]->parent == p && ui->floats.data[i]->box.id == 0) { k = k + 1; }
@@ -635,7 +616,6 @@ export fn mythic_ctx_float_add(ui: MythicUi*) -> MythicNode* {
   return n;
 }
 
-/// Appends an overlay child to the open container (see MythicNode.over).
 export fn mythic_ctx_overlay_add(ui: MythicUi*) -> MythicNode* {
   var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
   n->opacity = ui->opacity;
@@ -652,10 +632,7 @@ export fn mythic_ctx_overlay_add(ui: MythicUi*) -> MythicNode* {
   return n;
 }
 
-// ---- frame-level
-/// Asks the loop to exit after this frame.
 export fn mythic_quit(ui: MythicUi*) { ui->quit = true; }
-/// True during the frame that follows a window-close request.
 export fn mythic_close_requested(ui: MythicUi*) -> bool { return ui->close_requested; }
 /// Keeps the window open after a close request (call during the close frame).
 export fn mythic_cancel_close(ui: MythicUi*) { ui->close_cancelled = true; }
@@ -697,7 +674,6 @@ export fn mythic_clipboard_get(ui: MythicUi*) -> string {
   return out;
 }
 
-// ---- ids
 fn id_top(ui: MythicUi*) -> uint64 {
   if (ui->id_stack.len == 0) { return 0; }
   return ui->id_stack.data[ui->id_stack.len - 1];
@@ -713,9 +689,8 @@ export fn mythic_push_id_int(ui: MythicUi*, i: int64) {
 export fn mythic_pop_id(ui: MythicUi*) {
   if (ui->id_stack.len > 1) { ui->id_stack.len = ui->id_stack.len - 1; }
 }
-/// Length in bytes of the displayed part of a label: everything before "##". Returns a length,
-/// not a view: returning a view of a string parameter leaks the caller's interpolated temporary
-/// (Amendment 20). Copy the shown part with `mythic_arena_strn(arena, s, mythic_label_len(s))`.
+/// Length in bytes of the shown part of a label (before "##"). It returns a length because a view of a string parameter leaks
+/// the caller's interpolated temporary; copy the part with mythic_arena_strn.
 export fn mythic_label_len(s: string) -> int64 {
   var n: int64 = (int64)s.length;
   var i: int64 = 0;
@@ -726,9 +701,7 @@ export fn mythic_label_len(s: string) -> int64 {
   return n;
 }
 
-// ---- theme accessors (§9)
-/// Switches the base theme (instant, DESIGN-SYSTEM §6.2). A light/dark change mid-frame re-runs
-/// the frame callback so the whole frame uses one theme.
+/// Switches the base theme. A light/dark change mid-frame re-runs the frame callback so the frame uses one theme.
 export fn mythic_set_theme(ui: MythicUi*, t: MythicTheme) {
   if (t.dark != ui->theme.dark || t.reduced_motion != ui->theme.reduced_motion) { ui->repass = true; }
   ui->theme = t;
@@ -745,12 +718,11 @@ export fn mythic_theme_push(ui: MythicUi*, t: MythicTheme) {
 export fn mythic_theme_pop(ui: MythicUi*) {
   if (ui->theme_stack.len > 0) { ui->theme_stack.len = ui->theme_stack.len - 1; }
 }
-/// True when movement should snap (theme.reduced_motion or the app flag, DESIGN-SYSTEM §6.3).
+/// True when movement should snap (theme.reduced_motion or the app flag).
 export fn mythic_reduced_motion(ui: MythicUi*) -> bool { return ui->reduced_motion || mythic_theme(ui)->reduced_motion; }
 /// Spacing step n of the 4 px grid (mythic_sp(ui, 3) = 12).
 export fn mythic_sp(ui: MythicUi*, n: float32) -> float32 { return n * mythic_theme(ui)->space; }
 
-// ---- interaction, focus, state
 // rect of `id` from the latest completed layout: the previous pass of this frame on a settle
 // pass, else the previous frame
 fn prev_rect(ui: MythicUi*, id: uint64) -> MythicRect {
@@ -764,7 +736,7 @@ fn prev_rect(ui: MythicUi*, id: uint64) -> MythicRect {
 }
 
 /// Makes the node with box.id == id (the last declared node, or the open container) interactive
-/// and returns its response, computed against the previous frame's rects (§3).
+/// and returns its response, computed against the previous frame's rects.
 export fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp {
   var r: MythicResp;
   r.id = id;
@@ -796,7 +768,7 @@ export fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp
 }
 
 /// Declares `id` focusable this frame: appends it to the Tab order (declaration order) and
-/// focuses it on a mouse press (focus ring hidden until the keyboard is used, §4).
+/// focuses it on a mouse press (focus ring hidden until the keyboard is used).
 export fn mythic_focusable(ui: MythicUi*, id: uint64, flags: int32) { mythic_focusable_group(ui, id, flags, 0, 0, false); }
 
 /// mythic_focusable for a member of a group that is one Tab stop (radio group): `group` identifies
@@ -813,14 +785,12 @@ export fn mythic_focusable_group(ui: MythicUi*, id: uint64, flags: int32, group:
   if (ui->focus_id == id) { ui->focus_seen = true; }
 }
 
-/// Moves keyboard focus to `id` and shows the focus ring (arrow-key navigation inside groups).
 export fn mythic_focus_set(ui: MythicUi*, id: uint64) {
   ui->focus_id = id;
   ui->focus_visible = true;
   ui->focus_seen = true;
 }
 
-/// True while `id` has keyboard-visible focus (the focus ring target).
 export fn mythic_focus_ring_on(ui: MythicUi*, id: uint64) -> bool {
   return id != 0 && ui->focus_id == id && ui->focus_visible && ui->disabled_depth == 0;
 }
@@ -892,7 +862,7 @@ fn tab_move(ui: MythicUi*, back: bool) {
   }
 }
 
-// keyboard focus handling at frame begin against the previous frame's order (§4)
+// keyboard focus handling at frame begin against the previous frame's order
 fn focus_keys(ui: MythicUi*) {
   ui->activate_id = 0;
   for i: int64 in 0..ui->in.keys.len {
@@ -911,7 +881,7 @@ fn focus_keys(ui: MythicUi*) {
   }
 }
 
-/// Per-ID scratch state; created zeroed on first use; touching keeps it alive (GC, §4).
+/// Per-ID scratch state; created zeroed on first use; touching keeps it alive (GC).
 export fn mythic_state(ui: MythicUi*, id: uint64) -> MythicWState* {
   var w: MythicWState* = mythic_map_get<MythicWState>(&ui->states, id, true);
   if (w != 0) { w->last_frame = ui->frame; }
@@ -940,7 +910,6 @@ export fn mythic_key_consume(ui: MythicUi*, key: int32, mods: int32) -> bool {
   }
   return false;
 }
-/// Drops the active text edit and frees its undo history.
 export fn mythic_edit_clear(ui: MythicUi*) {
   for i: int32 in 0..32 {
     if (ui->edit.undo[i].data != 0) { free((rawptr)ui->edit.undo[i].data); }
@@ -982,7 +951,7 @@ fn opacity_update(ui: MythicUi*) {
   ui->opacity = b;
 }
 /// Starts a disabled scope when `disabled` (always pair with mythic_disabled_end): widgets inside
-/// are not interactive or focusable and paint at the theme's disabled alpha (§2, §6).
+/// are not interactive or focusable and paint at the theme's disabled alpha.
 export fn mythic_disabled_begin(ui: MythicUi*, disabled: bool) {
   if (ui->dis_n < 32) { ui->dis_levels[ui->dis_n] = disabled; }
   ui->dis_n = ui->dis_n + 1;
@@ -1000,7 +969,6 @@ export fn mythic_disabled_end(ui: MythicUi*) {
   if (was && ui->disabled_depth > 0) { ui->disabled_depth = ui->disabled_depth - 1; }
   opacity_update(ui);
 }
-/// True inside a disabled scope.
 export fn mythic_is_disabled(ui: MythicUi*) -> bool { return ui->disabled_depth > 0; }
 /// Multiplies the opacity of everything declared until the matching mythic_opacity_pop by `a`.
 export fn mythic_opacity_push(ui: MythicUi*, a: float32) {
@@ -1013,7 +981,6 @@ export fn mythic_opacity_pop(ui: MythicUi*) {
   opacity_update(ui);
 }
 
-// ---- resources
 export fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32 { return mythic_fonts_add(ui->fonts, data, len); }
 export fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32 { return mythic_images_add(ui->images, w, h, rgba); }
 export fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*) { mythic_images_update(ui->images, image, rgba); }

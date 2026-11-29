@@ -1,6 +1,4 @@
-// mythic_raster_path: signed-area coverage accumulation (font-rs style) for glyphs and
-// paths (DECISIONS §6). Lines and quadratics are accumulated into a float32 buffer; the prefix
-// sum per row with min(1, |acc|) gives nonzero-winding coverage.
+// mythic_raster_path: signed-area coverage accumulation (font-rs style) for glyphs and paths.
 import "mythic_types";
 
 export struct MythicAccum { w: int32; h: int32; stride: int32; acc: float32*; cap: int64; }
@@ -25,11 +23,8 @@ fn floori(x: float32) -> int32 {
   return i;
 }
 
-/// Accumulates the line (x0,y0)-(x1,y1), in buffer pixel coordinates.
-/// A line that leaves the buffer sideways is split where it crosses x = 0 and x = w, so each
-/// piece lies on one side and clamping its x is exact: a piece left of the buffer becomes a
-/// vertical edge at x = 0 (full coverage to its right), one right of it a vertical edge at
-/// x = w (no visible coverage). Clamping the endpoints of an unsplit line would bend it.
+/// Accumulates the line (x0,y0)-(x1,y1) in buffer pixel coordinates. A line leaving the buffer sideways is split at x = 0 and x = w,
+/// so clamping each piece's x is exact.
 export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) { return; }
   var maxx: float32 = (float32)a->w;
@@ -37,7 +32,6 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
     acc_piece(a, x0, y0, x1, y1);
     return;
   }
-  // the crossings with x = 0 and x = w strictly inside the line, in order along it
   var dx: float32 = x1 - x0;
   var ta: float32 = 2.0; var xa: float32 = 0.0;
   var tb: float32 = 2.0; var xb: float32 = maxx;
@@ -59,7 +53,6 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
   acc_piece(a, px, py, x1, y1);
 }
 
-// One piece of a line that does not cross x = 0 or x = w (endpoints may lie outside).
 fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) { return; }
   var dir: float32 = 1.0;
@@ -85,8 +78,7 @@ fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32
     var bot: float32 = fy + 1.0; if (by < bot) { bot = by; }
     var dy: float32 = bot - top;
     var xnext: float32 = x + dxdy * dy;
-    // both ends were clamped to [0, w]; stepping can still round to about -1e-7, which would
-    // index acc[-1] (issue 21), so clamp the stepped values too
+    // both ends were clamped to [0, w]; stepping can still round to about -1e-7 and index acc[-1], so clamp the stepped values too
     if (x < 0.0) { x = 0.0; } if (x > maxx) { x = maxx; }
     if (xnext < 0.0) { xnext = 0.0; } if (xnext > maxx) { xnext = maxx; }
     var d: float32 = dy * dir;

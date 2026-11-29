@@ -1,5 +1,4 @@
-// mythic_plat_x11: pure wire-protocol X11 backend (DECISIONS §8, Appendix B).
-// Compiled only on linux (guarded import in mythic_plat). No libX11/xcb: raw syscalls over AF_UNIX.
+// mythic_plat_x11: X11 backend over the wire protocol, with raw syscalls on AF_UNIX and no libX11 or xcb.
 import "std/mem";
 import "std/io";
 import "mythic_types";
@@ -51,7 +50,6 @@ export struct MythicX11 {
   gl_active: bool;                  // a GL context draws the window: Expose must not put the CPU framebuffer
 }
 
-// ---------- byte packing (little-endian; we send 'l') ----------
 fn rd8(b: uint8*, o: int64) -> int64 { return (int64)b[o]; }
 fn rd16(b: uint8*, o: int64) -> int64 { return (int64)b[o] | ((int64)b[o + 1] << 8); }
 fn rds16(b: uint8*, o: int64) -> int64 { var v: int64 = rd16(b, o); if (v >= 32768) { v = v - 65536; } return v; }
@@ -76,7 +74,6 @@ fn now_mono_us() -> int64 {
 
 fn err_str(msg: string) { print_err("MythicUI: "); print_err(msg); print_err("\n"); }
 
-// ---------- environment and files (no libc: /proc/self/environ, raw open/read) ----------
 fn read_file_raw(path: uint8*, plen: int64, out_len: int64*) -> uint8* {
   var cpath: uint8* = (uint8*)malloc(plen + 1);
   for i: int64 in 0..plen { cpath[i] = path[i]; }
@@ -131,7 +128,6 @@ export fn mythic_x11_getenv(name: uint8*, n: int64, out: MythicBytes*) -> bool {
 
 fn env_str(name: string, out: MythicBytes*) -> bool { return mythic_x11_getenv(name.chars, (int64)name.length, out); }
 
-// ---------- socket I/O ----------
 fn poll_out(x: MythicX11*) {
   var pfd: uint8[8];
   wr32(&pfd[0], 0, (int64)x->fd); wr16(&pfd[0], 4, 4); wr16(&pfd[0], 6, 0);   // POLLOUT
@@ -220,9 +216,8 @@ fn print_xerror(x: MythicX11*, e: uint8*) {
   print_err("MythicUI: X error code={code} seq={es} bad={rd32(e, 4)} major={rd8(e, 10)} minor={rd16(e, 8)}\n");
 }
 
-// Handles one non-reply packet read while waiting for something else: errors are reported,
-// ShmCompletion clears the pending flag, selection traffic is answered at once (so a paste from
-// another client never waits on our frame loop), everything else is parked for translation.
+// Handles one non-reply packet read while waiting: errors are reported, ShmCompletion clears the pending flag, selection traffic is
+// answered at once so a paste never waits on the frame loop, and the rest is parked for translation.
 fn park(x: MythicX11*, e: uint8*) {
   var t: int64 = rd8(e, 0) & 127;
   if (t == 0) { print_xerror(x, e); return; }
@@ -262,7 +257,6 @@ fn new_id(x: MythicX11*) -> int64 {
   return id;
 }
 
-// ---------- connection ----------
 fn try_connect(x: MythicX11*, path: uint8*, plen: int64, abstract: bool) -> bool {
   var fd: int64 = syscall(41, 1, 1 | 524288, 0);   // socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC)
   if (fd < 0) { return false; }
@@ -571,7 +565,6 @@ fn parse_float(b: uint8*, n: int64) -> float32 {
   return v;
 }
 
-// ---------- events ----------
 fn push_ev(x: MythicX11*, ev: MythicEvent) {
   var e: MythicEvent = ev;
   e.time_us = now_mono_us();
@@ -760,7 +753,6 @@ fn translate(x: MythicX11*, e: uint8*) {
   }
 }
 
-// ---------- framebuffer + present ----------
 fn shm_release(x: MythicX11*) {
   if (x->shm_addr == 0) { return; }
   var r: uint8[8];
@@ -916,7 +908,6 @@ fn x11_present(self: rawptr, rects: MythicRectI*, n: int32) {
   present_rects(x, rects, n);
 }
 
-// ---------- window ----------
 fn set_title_props(x: MythicX11*, s: uint8*, n: int64) {
   change_property(x, x->a_net_wm_name, x->a_utf8, 8, s, n);
   // WM_NAME as Latin-1 (non-Latin-1 code points become '?')
@@ -1122,11 +1113,8 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
     }
     if (x->dead || !x->opened) { break; }
     if (x->eq_tail > x->eq_head) {
-      // Something is queued: also take everything else the server has already sent, so a slow
-      // frame sees the whole backlog (motion coalesces in push_ev, buttons trickle in the ctx)
-      // instead of one event per frame, which let a drag crawl on long after the release.
-      // The queue keeps room for one more packet's events, and a stream that never pauses
-      // cannot hold the loop here: the rest stays in the socket for the next wait.
+      // Something is queued: also take what the server already sent, so a slow frame sees the whole backlog instead of one event per frame.
+      // The queue keeps room for one more packet's events, and a stream that never pauses leaves the rest in the socket for the next wait.
       if (x->eq_tail - x->eq_head >= X_EQCAP - 8 || drained >= X_RQCAP) { break; }
       if (x->rpos == x->rlen && poll_fd(x, 0) <= 0) { break; }
       drained = drained + 1;
@@ -1146,7 +1134,7 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
     park(x, &hdr[0]);
   }
   if (x->dead && x->opened) {
-    // Dead platform (Amendment 13): report once, deliver a CLOSE (repeat = true marks it forced).
+    // Dead platform: report once, deliver a CLOSE (repeat = true marks it forced).
     x->opened = false;
     x->dead_close_sent = true;
     err_str("lost connection to X server");
@@ -1224,7 +1212,6 @@ fn x11_set_cursor(self: rawptr, cursor: int32) {
   send_req(x, &w[0], 16);
 }
 
-// ---------- clipboard (ICCCM selections: CLIPBOARD, and PRIMARY on copy) ----------
 fn set_owner(x: MythicX11*, sel: int64, time: int64) {
   var r: uint8[16];
   wr8(&r[0], 0, 22); wr8(&r[0], 1, 0); wr16(&r[0], 2, 4);
@@ -1519,9 +1506,8 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   return p;
 }
 
-/// GL (mythic_app): connect to the X server before Glint's visual probe. Glint's probe is a second
-/// connection; if it were the server's only client, closing it would reset the server (Xvfb, a bare
-/// xinit) and drop our connection while it is being set up. False when `p` is not this platform.
+/// Connects to the X server before Glint's visual probe: if the probe's connection were the server's only client, closing it would reset
+/// the server (Xvfb, a bare xinit). False when p is not this platform.
 export fn mythic_plat_gl_connect(p: MythicPlatform*) -> bool {
   if (p == 0 || p->open != &x11_open) { return false; }
   return x11_connect_once((MythicX11*)p->self);
@@ -1545,18 +1531,14 @@ export fn mythic_plat_gl_handle(p: MythicPlatform*) -> int64 {
   return x->win;
 }
 
-/// True while nothing of the window can show: unmapped (iconified, another workspace) or fully
-/// covered with no compositor. mythic_app skips drawing and slows timer frames then. False when
-/// `p` is not this platform.
+/// True while nothing of the window can show: unmapped or fully covered with no compositor. False when p is not this platform.
 export fn mythic_plat_hidden(p: MythicPlatform*) -> bool {
   if (p == 0 || p->open != &x11_open) { return false; }
   var x: MythicX11* = (MythicX11*)p->self;
   return x->opened && (!x->mapped || x->obscured);
 }
 
-/// GL (mythic_app): a GL context now draws the window (on), or the CPU renderer again (off).
-/// While on, Expose leaves the window to GL instead of putting the CPU framebuffer, which holds
-/// a frame from before GL started, and that framebuffer is freed.
+/// A GL context now draws the window (on) or the CPU renderer again (off). While on, Expose leaves the window to GL and the CPU framebuffer is freed.
 export fn mythic_plat_gl_active(p: MythicPlatform*, on: bool) {
   if (p == 0 || p->open != &x11_open) { return; }
   var x: MythicX11* = (MythicX11*)p->self;

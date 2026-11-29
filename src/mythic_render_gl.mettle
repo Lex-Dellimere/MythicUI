@@ -1,12 +1,4 @@
-// mythic_render_gl: OpenGL 3.3 core renderer for the display list, on Glint (DECISIONS Amendment 25).
-// The CPU renderer's tile hashing decides what changed; when nothing did, nothing is drawn or
-// swapped. Otherwise every command overlapping the damage (widened by the buffer age) becomes one
-// instanced quad, drawn under one scissor. The shaders (assets/shaders/mythic_ui.*) repeat the
-// CPU coverage maths, so output matches the CPU goldens within a small tolerance. Glyphs come
-// from the shared atlas (R8 array texture), images are textures, paths are rasterized on the CPU
-// into an R32F sprite atlas cached by geometry (whole path, so scrolling under a clip reuses it);
-// paths too big for a sprite are rasterized per frame over their visible part only, in bands
-// streamed through a small texture. Rounded clips are a coverage product in the shader.
+// mythic_render_gl: OpenGL 3.3 core renderer for the display list, on Glint; the CPU renderer's tile hashing finds the damage.
 import "std/mem";
 import "std/io";
 import "glint/glint";
@@ -67,11 +59,9 @@ export struct MythicGLRenderer {
   clip_first: MythicVec<int32>;       // per clip index: first shape + 1 (0 = not built this frame)
   shapes: MythicVec<float32>;         // 8 floats per rounded clip shape
   tex_clips: uint32;
-  // glyph atlas mirror
   tex_glyphs: uint32; glyph_layers: int32;
   glyph_gen: int32; glyph_count: int64; glyph_all: bool;
   glyph_dirty: MythicVec<int32>;      // per page: first row, end row (end 0 = clean)
-  // path sprites
   tex_paths: uint32;
   path_map: MythicMap<GlPathEnt>;
   path_shelves: MythicVec<MythicAtlasShelf>;
@@ -100,8 +90,6 @@ fn use_ctx(g: MythicGLRenderer*) {
 
 /// Why the last mythic_gl_create (or the offscreen helper) failed.
 export fn mythic_gl_error() -> cstring { return g_mythic_gl_why; }
-
-// ------------------------------------------------------------------ CPU-side geometry
 
 fn ifloor(x: float32) -> int32 {
   var i: int32 = (int32)x;
@@ -154,8 +142,6 @@ fn fbits(f: float32) -> uint64 {
   return (uint64)*(uint32*)&v;
 }
 
-// ------------------------------------------------------------------ GL objects
-
 fn tex_new(target: uint32) -> uint32 {
   var t: uint32 = 0;
   glGenTextures(1, &t);
@@ -184,9 +170,8 @@ fn uniform_i(prog: uint32, name: cstring, v: int32) {
   if (loc >= 0) { glUniform1i(loc, v); }
 }
 
-/// Makes a renderer on the current context of `ctx` (GL 3.3 core or newer) and waits for its
-/// shaders. `readback` = the context is headless and mythic_gl_read copies results into a CPU
-/// framebuffer. Returns 0 when the shaders do not build (mythic_gl_error says why).
+/// Makes a renderer on the current context of ctx (GL 3.3 core or newer) and waits for its shaders; readback is for headless contexts (see mythic_gl_read).
+/// Returns 0 when the shaders do not build (mythic_gl_error says why).
 export fn mythic_gl_create(ctx: GlintContext*, f: MythicFonts*, im: MythicImages*, readback: bool) -> MythicGLRenderer* {
   var g: MythicGLRenderer* = mythic_gl_create_async(ctx, f, im, readback);
   if (g == 0) { return g; }
@@ -194,9 +179,7 @@ export fn mythic_gl_create(ctx: GlintContext*, f: MythicFonts*, im: MythicImages
   return g;
 }
 
-/// Like mythic_gl_create, but returns while the driver still compiles the shaders (on its own
-/// threads with GL_KHR_parallel_shader_compile). Call mythic_gl_poll until it says 1 before
-/// mythic_gl_render; draw some other way meanwhile.
+/// Like mythic_gl_create but returns while the driver still compiles the shaders; call mythic_gl_poll until it says 1 before mythic_gl_render.
 export fn mythic_gl_create_async(ctx: GlintContext*, f: MythicFonts*, im: MythicImages*, readback: bool) -> MythicGLRenderer* {
   if (glint_gl_version(ctx) < 33) { g_mythic_gl_why = "GL 3.3 not available"; return (MythicGLRenderer*)0; }
   var vs: string = g_mythic_gl_vs;
@@ -234,7 +217,6 @@ export fn mythic_gl_create_async(ctx: GlintContext*, f: MythicFonts*, im: Mythic
   return g;
 }
 
-// the program linked: look its uniforms up and set the constant ones
 fn prog_setup(g: MythicGLRenderer*) -> bool {
   var prog: uint32 = g->prog;
   glUseProgram(prog);
@@ -253,9 +235,7 @@ fn prog_setup(g: MythicGLRenderer*) -> bool {
   return glGetError() == GL_NO_ERROR;
 }
 
-/// Where the shader build stands: 1 ready (mythic_gl_render may be called), 0 still compiling,
-/// -1 failed (mythic_gl_error says why; destroy the renderer). `block` waits for the driver
-/// instead of answering 0. Cheap once it has said 1 or -1.
+/// Shader build state: 1 ready, 0 still compiling, -1 failed (mythic_gl_error says why; destroy the renderer). `block` waits instead of answering 0.
 export fn mythic_gl_poll(g: MythicGLRenderer*, block: bool) -> int32 {
   if (g == 0) { return -1; }
   if (g->prog_state != 0) { return g->prog_state; }
@@ -289,10 +269,8 @@ export fn mythic_gl_poll(g: MythicGLRenderer*, block: bool) -> int32 {
   return 1;
 }
 
-/// Draws all of `dl` into the back buffer without showing it, and waits for it. The driver
-/// compiles its code for the shaders' state on the first draw (llvmpipe: about 150 ms cold), so do
-/// this once, after a frame from another renderer is on screen, then switch with a full frame.
-/// False if GL failed (mythic_gl_error says why).
+/// Draws all of dl into the back buffer unseen and waits. The driver compiles on the first draw (llvmpipe: about 150 ms cold), so do it once
+/// while another renderer's frame is on screen. False if GL failed (mythic_gl_error says why).
 export fn mythic_gl_warm(g: MythicGLRenderer*, dl: MythicDrawList*, w: int32, h: int32) -> bool {
   g->warm = true;
   var n: int32 = mythic_gl_render(g, dl, w, h, true);
@@ -308,8 +286,6 @@ export fn mythic_gl_test_hook(g: MythicGLRenderer*, polls: int32, lost_after: in
   g->test_lost = lost_after;
   g->test_fail = fail;
 }
-
-// ------------------------------------------------------------------ glyph atlas mirror
 
 fn glyph_sync_begin(g: MythicGLRenderer*) {
   var c: MythicGlyphCache* = &g->fonts->glyphs;
@@ -364,8 +340,6 @@ fn glyph_sync_end(g: MythicGLRenderer*) {
   g->glyph_count = c->map.count;
 }
 
-// ------------------------------------------------------------------ path sprites
-
 fn path_alloc(g: MythicGLRenderer*, w: int32, h: int32, ox: int32*, oy: int32*) -> bool {
   var W: int32 = GL_PATH_ATLAS;
   if (w > W || h > W) { return false; }
@@ -419,9 +393,7 @@ fn seg_cov(buf: float32*, bw: int32, bh: int32, ax: float32, ay: float32, bx: fl
   }
 }
 
-// Coverage of path command c over the device rect at x0, y0 (w x h), with the accumulation and
-// capsule code of mythic_raster; geometry outside the rect is cut exactly. Returns rows of float
-// coverage *stride floats apart, valid until the next call.
+// Coverage of path command c over the device rect at x0, y0 (w x h), cut exactly at its edge. Returns rows of *stride floats, valid until the next call.
 fn path_cov(g: MythicGLRenderer*, dl: MythicDrawList*, c: MythicCmd*, x0: int32, y0: int32, w: int32, h: int32, stride: int32*) -> float32* {
   var fx: float32 = (float32)x0;
   var fy: float32 = (float32)y0;
@@ -430,7 +402,7 @@ fn path_cov(g: MythicGLRenderer*, dl: MythicDrawList*, c: MythicCmd*, x0: int32,
   if (c->kind == MYTHIC_CMD_PATH_FILL) {
     var a: MythicAccum* = &g->acc;
     // our own buffer with 4 floats in front: acc_piece can step x to -1e-7 on a line clipped
-    // at x = 0 and write acc[-1] (reports/issues/21); sized here so the reset never reallocates
+    // at x = 0 and write acc[-1]; sized here so the reset never reallocates
     var need: int64 = (int64)(w + 2) * (int64)(h + 1);
     if (need > a->cap) {
       if (g->acc_base != 0) { free((rawptr)g->acc_base); }
@@ -494,7 +466,6 @@ fn path_cov(g: MythicGLRenderer*, dl: MythicDrawList*, c: MythicCmd*, x0: int32,
   return buf;
 }
 
-// into the texture bound on the active unit
 fn path_upload(g: MythicGLRenderer*, x: int32, y: int32, w: int32, h: int32, data: float32*, stride: int32) {
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
@@ -506,9 +477,8 @@ fn path_upload(g: MythicGLRenderer*, x: int32, y: int32, w: int32, h: int32, dat
 // 1/4096 px steps: a whole-pixel move in float can change the last bit of a coordinate
 fn qbits(v: float32) -> uint64 { return (uint64)(uint32)(int32)mythic_roundf(v * 4096.0); }
 
-// Coverage of a whole path over its unclipped box u (x0 y0 x1 y1), cached in the sprite atlas by
-// its geometry relative to u: a path that moves by whole pixels, under a clip edge too, keeps
-// its sprite. False when the atlas has no room (path_full is set).
+// Coverage of a whole path over its unclipped box u, cached in the sprite atlas by its geometry relative to u, so a path that moves
+// by whole pixels keeps its sprite. False when the atlas is full (path_full is set).
 fn path_sprite(g: MythicGLRenderer*, dl: MythicDrawList*, c: MythicCmd*, u: MythicRectI, ox: int32*, oy: int32*) -> bool {
   var w: int32 = u.w - u.x;
   var h: int32 = u.h - u.y;
@@ -537,8 +507,6 @@ fn path_sprite(g: MythicGLRenderer*, dl: MythicDrawList*, c: MythicCmd*, u: Myth
   return true;
 }
 
-// ------------------------------------------------------------------ images
-
 fn image_tex(g: MythicGLRenderer*, id: int32, img: MythicImage*) -> uint32 {
   var e: GlImg;
   while (g->imgs.len <= (int64)id) { mythic_vec_push<GlImg>(&g->imgs, e); }
@@ -551,8 +519,6 @@ fn image_tex(g: MythicGLRenderer*, id: int32, img: MythicImage*) -> uint32 {
   s->gen = img->gen;
   return s->tex;
 }
-
-// ------------------------------------------------------------------ instances
 
 fn clip_info(g: MythicGLRenderer*, dl: MythicDrawList*, ci: int32) -> uint32 {
   var ns: int32 = mythic_dl_clip_shape_count(dl, ci);
@@ -670,9 +636,7 @@ fn emit_shadow(g: MythicGLRenderer*, c: MythicCmd*, b: MythicRectI, clip: uint32
   p->c0 = (float32)mythic_iround(sigma * 8.0) * 0.125;
 }
 
-// A path: from the sprite atlas when the whole path is small enough, else (or when the atlas is
-// full even after a reset) its visible part (box b cut to the redraw region), rasterized this
-// frame in bands of GL_BIG_BAND rows.
+// A path comes from the sprite atlas when it fits; otherwise (or when the atlas is full) its visible part is rasterized this frame in bands of GL_BIG_BAND rows.
 fn emit_path(g: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, c: MythicCmd*, b: MythicRectI, reg: MythicRectI, clip: uint32) {
   var A: float32 = (float32)GL_PATH_ATLAS;
   if (c->w + 4.0 <= A && c->h + 4.0 <= A) {
@@ -774,9 +738,6 @@ fn build(g: MythicGLRenderer*, dl: MythicDrawList*, reg: MythicRectI) {
   for ci: int32 in 0..ncmd { emit_cmd(g, dl, ci, reg); }
 }
 
-// ------------------------------------------------------------------ frame
-
-// the band texture wide enough for this frame's band pieces (grown in steps of 256 px, kept)
 fn big_tex_fit(g: MythicGLRenderer*) {
   if (g->bigs.len == 0) { return; }
   var need: int32 = 0;
@@ -801,11 +762,8 @@ fn hist_push(g: MythicGLRenderer*, r: MythicRectI) {
   g->hist_n = mythic_mini(g->hist_n + 1, 4);
 }
 
-/// Draws the parts of `dl` that changed into the context's w x h drawable and shows them
-/// (swap with damage; nothing for a headless context, see mythic_gl_read). Returns the number of
-/// dirty rects (mythic_gl_dirty; 0 = nothing changed, nothing drawn), or -1 if GL reported an error
-/// or the context is lost (mythic_gl_error says which; the caller drops GL and draws the frame
-/// another way).
+/// Draws the changed parts of dl into the w x h drawable and shows them (swap with damage; nothing for a headless context). Returns the number
+/// of dirty rects (0 = nothing drawn) or -1 on a GL error or lost context; the caller then draws the frame another way.
 export fn mythic_gl_render(g: MythicGLRenderer*, dl: MythicDrawList*, w: int32, h: int32, force_full: bool) -> int32 {
   if (g->prog_state != 1) { g_mythic_gl_why = "the shader program is not ready"; return -1; }
   if (g->lost || g->ctx->lost) { g->lost = true; g_mythic_gl_why = "the GL context was lost"; return -1; }
@@ -857,7 +815,6 @@ export fn mythic_gl_render(g: MythicGLRenderer*, dl: MythicDrawList*, w: int32, 
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(g->prog);
   glUniform2f(g->u_size, (float32)w, (float32)h);
-  // clip shapes
   var nsh: int64 = g->shapes.len / 4;            // texels
   var rows: int32 = (int32)((nsh + (int64)GL_CLIP_ROW - 1) / (int64)GL_CLIP_ROW);
   if (rows < 1) { rows = 1; }
@@ -881,7 +838,6 @@ export fn mythic_gl_render(g: MythicGLRenderer*, dl: MythicDrawList*, w: int32, 
       var bt: GlBatch = g->batches.data[bi];
       if (bt.count == 0) { continue; }
       if (bt.big != 0) {
-        // an oversized path's band: rasterize it now, into the band texture, then draw it
         var j: GlBig = g->bigs.data[(int64)(bt.big - 1)];
         var stride: int32 = 0;
         var data: float32* = path_cov(g, dl, &dl->cmds.data[(int64)j.ci], j.x0, j.y0, j.x1 - j.x0, j.y1 - j.y0, &stride);
@@ -911,7 +867,6 @@ export fn mythic_gl_render(g: MythicGLRenderer*, dl: MythicDrawList*, w: int32, 
   return n;
 }
 
-/// Dirty rects of the last mythic_gl_render.
 export fn mythic_gl_dirty(g: MythicGLRenderer*) -> MythicRectI* { return mythic_renderer_dirty(g->dmg); }
 
 /// Copies rects of the drawable into `fb` (n = 0: all of it), for headless contexts.
@@ -978,8 +933,6 @@ fn gl_free(g: MythicGLRenderer*) {
     if (g->imgs.data[i].tex != (uint32)0) { glDeleteTextures(1, &g->imgs.data[i].tex); }
   }
 }
-
-// ------------------------------------------------------------------ offscreen
 
 var g_mythic_gl_off_ctx: GlintContext* = 0;
 var g_mythic_gl_off: MythicGLRenderer* = 0;

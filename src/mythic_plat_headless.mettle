@@ -1,6 +1,4 @@
-// mythic_plat_headless: in-memory platform with a virtual clock for tests (DECISIONS §8).
-// Deterministic: wait never blocks, time moves only through mythic_headless_advance_us, getenv
-// always reports "unset". Tests may inspect the recorded state through (MythicHeadless*)p->self.
+// mythic_plat_headless: in-memory platform with a virtual clock for tests: wait never blocks, time moves through mythic_headless_advance_us, getenv reports unset.
 import "std/mem";
 import "mythic_types";
 
@@ -168,13 +166,11 @@ export fn mythic_headless_push(p: MythicPlatform*, ev: MythicEvent) {
   hl_push(hl, ev);
 }
 
-/// Advances the virtual clock.
 export fn mythic_headless_advance_us(p: MythicPlatform*, us: int64) {
   var hl: MythicHeadless* = (MythicHeadless*)p->self;
   hl->now_us = hl->now_us + us;
 }
 
-/// Returns the last cursor shape set through set_cursor (MYTHIC_CURSOR_*).
 export fn mythic_headless_cursor(p: MythicPlatform*) -> int32 {
   var hl: MythicHeadless* = (MythicHeadless*)p->self;
   return hl->cursor;

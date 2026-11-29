@@ -1,5 +1,4 @@
-// MythicUI: the library lives in src/ and is imported as "mythic/mythic".
-// `mbuild build` builds the showcase; Windows builds use scripts/mythic-build --windows.
+// MythicUI: the library lives in src/ and is imported as "mythic/mythic"; `mbuild build` builds the showcase.
 import "mbuild/api";
 
 fn project() {

@@ -1,11 +1,9 @@
-// mythic_fonts: font registry; embeds the shipped faces (DECISIONS §7, Appendix D).
-// Also owns the glyph cache and the per-frame text arenas used by mythic_text.
+// mythic_fonts: font registry that embeds the shipped faces and owns the glyph cache and the per-frame text arenas.
 import "mythic_types";
 import "mythic_ttf";
 import "mythic_glyph";
 
-// Second built-in monospace: IBM Plex Mono, embedded renamed as "Mythic Mono Alt" (OFL §3,
-// Reserved Font Name "Plex"). Pick it with `theme.type.mono.font = MYTHIC_FONT_MONO_ALT`.
+// IBM Plex Mono, embedded renamed "Mythic Mono Alt" (Reserved Font Name "Plex"). Pick it with theme.type.mono.font = MYTHIC_FONT_MONO_ALT.
 export const MYTHIC_FONT_MONO_ALT: int32 = 4;
 
 // Geist Serif ships one weight, so the medium and semibold roles (labels, buttons, titles) use
@@ -16,7 +14,6 @@ var g_mythic_font_semibold: string = import_str "../assets/fonts/Geist-SemiBold.
 var g_mythic_font_mono: string = import_str "../assets/fonts/JetBrainsMono-Regular.ttf";
 var g_mythic_font_mono_alt: string = import_str "../assets/fonts/MythicMonoAlt-Regular.ttf";
 
-// Opaque outside the text modules.
 export struct MythicFonts {
   count: int32; frame: int64;
   ttfs: MythicVec<MythicTtf>;
@@ -110,7 +107,6 @@ export fn mythic_fonts_frame_begin(f: MythicFonts*, frame: int64) {             
   if (f->layouts.count > 0) { mythic_map_sweep<MythicTextCacheEnt>(&f->layouts, &text_cache_keep); }
 }
 
-/// Tabular figure advance of `font` in font units (the widest digit).
 export fn mythic_fonts_tnum(f: MythicFonts*, font: int32) -> int32 {
   var i: int32 = font;
   if (i < 0 || i >= f->count) { i = 0; }

@@ -1,11 +1,8 @@
-// mythic_image: image store (premultiplied), ids for IMAGE commands (Appendix D).
-// Pixels are kept as premultiplied 0xAARRGGBB. `gen` bumps on update (part of the damage hash
-// from M2, when IMAGE rendering lands).
+// mythic_image: image store of premultiplied 0xAARRGGBB pixels with ids for IMAGE commands; `gen` bumps on update.
 import "mythic_types";
 
 export struct MythicImage { w: int32; h: int32; gen: int32; px: uint32*; }
 
-// Opaque outside the renderer modules.
 export struct MythicImages { count: int32; list: MythicVec<MythicImage>; }
 
 export fn mythic_images_create() -> MythicImages* {
@@ -48,7 +45,6 @@ export fn mythic_images_get(im: MythicImages*, id: int32) -> MythicImage* {
   return &im->list.data[(int64)id];
 }
 
-/// Frees every image and the store.
 export fn mythic_images_destroy(im: MythicImages*) {
   if (im == 0) { return; }
   for i: int64 in 0..im->list.len {

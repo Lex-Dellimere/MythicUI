@@ -1,6 +1,4 @@
-// mythic_utf8: UTF-8 decode/encode helpers.
-// Invalid input (bad lead byte, bad continuation, overlong form, surrogate, > U+10FFFF,
-// truncated sequence) decodes to U+FFFD and consumes exactly one byte.
+// mythic_utf8: UTF-8 decode and encode; invalid input decodes to U+FFFD and consumes one byte.
 import "mythic_types";
 
 export const MYTHIC_UTF8_REPLACEMENT: uint32 = 0xFFFD;

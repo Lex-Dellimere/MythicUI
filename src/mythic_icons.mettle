@@ -1,5 +1,4 @@
-// mythic_icons: built-in stroke icons on the 16x16 geometry of DESIGN-SYSTEM §7.1, drawn with
-// PATH_STROKE / PATH_FILL (stroke 1.5, round caps and joins; the check and dash use stroke 2).
+// mythic_icons: built-in stroke icons on a 16x16 grid, drawn with PATH_STROKE and PATH_FILL (stroke 1.5, round caps and joins; check and dash use 2).
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -23,10 +22,9 @@ export const MYTHIC_ICON_ARROW_RIGHT: int32 = 13;
 export const MYTHIC_ICON_MENU: int32 = 14;
 export const MYTHIC_ICON_COUNT: int32 = 15;
 
-/// Path length of the checkbox check in the 16-box (DESIGN-SYSTEM §7.1).
+/// Path length of the checkbox check in the 16-box.
 export const MYTHIC_ICON_CHECK_LEN: float32 = 11.86;
 
-// a polyline in icon space being mapped into the destination rect
 struct IconPen { p: MythicPainter*; ox: float32; oy: float32; k: float32; color: uint32; width: float32; pts: MythicVec2[40]; n: int32; }
 
 fn pt(g: IconPen*, x: float32, y: float32) {
@@ -64,7 +62,6 @@ fn dot(g: IconPen*, cx: float32, cy: float32, r: float32) {
   g->n = 0;
 }
 
-// chevron (4,6)->(8,10)->(12,6) rotated about (8,8) by `quarter` quarter turns
 fn chevron(g: IconPen*, quarter: int32) {
   var xs: float32[3] = [4.0, 8.0, 12.0];
   var ys: float32[3] = [6.0, 10.0, 6.0];

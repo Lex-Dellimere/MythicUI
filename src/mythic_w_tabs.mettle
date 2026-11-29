@@ -1,4 +1,4 @@
-// mythic_w_tabs: underline tabs with a sliding indicator (DESIGN-SYSTEM §7.14, motion §6.2).
+// mythic_w_tabs: underline tabs with a sliding indicator.
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -9,16 +9,13 @@ import "mythic_dl";
 import "mythic_text";
 import "mythic_w_basic";
 
-// zero = defaults
 export struct MythicTabsOpts {
   size: int32;          // MYTHIC_CTRL_MD (height 36) / MYTHIC_CTRL_SM (32)
   disabled: uint64;     // bit i disables tab i: text.disabled, not clickable, skipped by arrow keys
 }
 
-// one tab label (arena)
 struct TabPaint { text: string; style: MythicTextStyle; color: uint32; }
 
-// the tab list: baseline, indicator and focus ring, drawn under the labels (arena)
 struct TabsPaint {
   items: MythicNode**; focus: float32*; n: int32;
   sel: int32; from_x: float32; from_w: float32; k: float32;   // indicator: from (relative x, w) toward sel
@@ -81,10 +78,8 @@ fn tab_step(o: MythicTabsOpts, n: int32, from: int32, dir: int32) -> int32 {
   return -1;
 }
 
-/// Tab list with options (DESIGN-SYSTEM §7.14). `labels` are the tab titles (text after "##" is not
-/// shown); `selected` is the active index. The list fills its parent's width and clips tabs that
-/// don't fit. It is one Tab stop at the active tab; Left/Right (wrapping), Home and End move and
-/// select. Returns true when the selection changed.
+/// Tab list: labels are the titles (text after "##" is not shown), selected is the active index. Fills the parent's width and clips tabs that
+/// do not fit; one Tab stop at the active tab, Left and Right (wrapping), Home and End select. Returns true when the selection changed.
 export fn mythic_tabs_ex(ui: MythicUi*, id_label: string, labels: string[], selected: int32*, o: MythicTabsOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
@@ -181,7 +176,7 @@ export fn mythic_tabs_ex(ui: MythicUi*, id_label: string, labels: string[], sele
   // labels declared before a click drew the old selection
   if (changed) { mythic_request_repass(ui); }
   // indicator: from the rect shown when the selection last changed toward the selected tab,
-  // timed `out-strong` (§6.2); f[0..1] = from (x, w), f[2..3] = the target it was heading to
+  // timed `out-strong`; f[0..1] = from (x, w), f[2..3] = the target it was heading to
   var sel: int32 = *selected;
   d->sel = sel;
   d->k = 1.0;
@@ -233,7 +228,6 @@ export fn mythic_tabs_ex(ui: MythicUi*, id_label: string, labels: string[], sele
   return changed;
 }
 
-/// Underline tabs with default options; see mythic_tabs_ex.
 export fn mythic_tabs(ui: MythicUi*, id_label: string, labels: string[], selected: int32*) -> bool {
   var o: MythicTabsOpts;
   return mythic_tabs_ex(ui, id_label, labels, selected, o);

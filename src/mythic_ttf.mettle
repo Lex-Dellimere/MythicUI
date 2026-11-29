@@ -1,5 +1,4 @@
-// mythic_ttf: TrueType parser (head, hhea, hmtx, maxp, cmap 4/12, loca, glyf, kern, OS/2).
-// All values are in font units. The font bytes are borrowed and must outlive the MythicTtf.
+// mythic_ttf: TrueType parser (head, hhea, hmtx, maxp, cmap 4/12, loca, glyf, kern, OS/2); values are font units and the font bytes are borrowed.
 import "mythic_types";
 
 export struct MythicTtf {
@@ -14,7 +13,6 @@ export struct MythicTtf {
   kern_pairs: int64; kern_count: int32;                       // format-0 pair array
 }
 
-// One outline point in font units (composite transforms applied). on = 1 for on-curve.
 export struct MythicTtfPt { x: float32; y: float32; on: int32; }
 export struct MythicTtfOutline { pts: MythicVec<MythicTtfPt>; ends: MythicVec<int32>; }  // ends = last point index per contour
 
@@ -168,7 +166,6 @@ export fn mythic_ttf_glyph_index(t: MythicTtf*, cp: uint32) -> int32 {
   return (int32)((g + delta) & (uint32)0xFFFF);
 }
 
-/// Advance width in font units.
 export fn mythic_ttf_advance(t: MythicTtf*, g: int32) -> int32 {
   if (g < 0 || g >= t->num_glyphs) { return 0; }
   var i: int32 = g;
@@ -176,7 +173,6 @@ export fn mythic_ttf_advance(t: MythicTtf*, g: int32) -> int32 {
   return (int32)rd16(t, t->hmtx + (int64)i * 4);
 }
 
-/// Left side bearing in font units.
 export fn mythic_ttf_lsb(t: MythicTtf*, g: int32) -> int32 {
   if (g < 0 || g >= t->num_glyphs) { return 0; }
   if (g < t->num_hmetrics) { return rds16(t, t->hmtx + (int64)g * 4 + 2); }
@@ -227,7 +223,6 @@ export fn mythic_ttf_glyph_box(t: MythicTtf*, g: int32, x0: int32*, y0: int32*, 
   return true;
 }
 
-/// True when glyph `g` is a composite glyph.
 export fn mythic_ttf_is_composite(t: MythicTtf*, g: int32) -> bool {
   var ln: int64 = 0;
   var o: int64 = glyph_range(t, g, &ln);
@@ -243,7 +238,6 @@ fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicTtfOutline*) -> b
   var fp: int64 = endp + nc * 2 + 2 + ilen;
   var lim: int64 = o + ln;
   var base: int64 = out->pts.len;
-  // flags
   var fl: uint8* = new uint8[npts].data;
   var i: int64 = 0;
   while (i < npts) {
@@ -261,7 +255,6 @@ fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicTtfOutline*) -> b
     var p: MythicTtfPt* = mythic_vec_push<MythicTtfPt>(&out->pts, zero);
     p->on = (int32)(fl[k] & (uint8)1);
   }
-  // x coordinates
   var v: int32 = 0;
   for k: int64 in 0..npts {
     var f: uint8 = fl[k];

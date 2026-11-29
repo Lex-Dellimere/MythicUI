@@ -1,5 +1,4 @@
-// mythic_plat_win32: user32/gdi32/kernel32 backend (DECISIONS §8, Appendix B).
-// Compiled only on windows (guarded import in mythic_plat). Externs are never exported and use aliases.
+// mythic_plat_win32: user32, gdi32 and kernel32 backend, compiled only on Windows; its externs use aliases and are never exported.
 import "std/mem";
 import "std/io";
 import "mythic_types";
@@ -113,7 +112,6 @@ fn qpc_us(w: MythicW32*) -> int64 {
   return (c / f) * 1000000 + ((c % f) * 1000000) / f;
 }
 
-// UTF-8 (n bytes) -> malloc'd nul-terminated UTF-16.
 fn utf8_to_w(s: uint8*, n: int64) -> uint16* {
   var dst: uint16* = (uint16*)malloc((n + 1) * 2 + 4);
   var i: int64 = 0;
@@ -777,7 +775,6 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   return p;
 }
 
-/// GL (mythic_app): nothing to do before open on Win32 (X11 connects early here).
 export fn mythic_plat_gl_connect(p: MythicPlatform*) -> bool { return p != 0 && p->open == &w32_open; }
 
 /// GL (mythic_app): give the window class CS_OWNDC. Call before open. False when `p` is not
@@ -805,9 +802,7 @@ export fn mythic_plat_hidden(p: MythicPlatform*) -> bool {
   return w->opened && mythic_w32_IsIconic(w->hwnd) != 0;
 }
 
-/// GL (mythic_app): a GL context now draws the window (on), or the CPU renderer again (off).
-/// While on, WM_PAINT leaves the window to GL instead of putting the CPU framebuffer, which
-/// holds a frame from before GL started.
+/// A GL context now draws the window (on) or the CPU renderer again (off). While on, WM_PAINT leaves the window to GL.
 export fn mythic_plat_gl_active(p: MythicPlatform*, on: bool) {
   if (p == 0 || p->open != &w32_open) { return; }
   var w: MythicW32* = (MythicW32*)p->self;

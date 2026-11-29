@@ -1,8 +1,6 @@
-// mythic_types: shared plain types + constants. CONTRACT (DECISIONS Appendix A and B), frozen:
-// additions need orchestrator approval and only append.
+// mythic_types: shared plain types and constants; additions only append.
 import "mythic_base";
 
-// ---- Appendix A ----
 export struct MythicVec2 { x: float32; y: float32; }
 export struct MythicRect { x: float32; y: float32; w: float32; h: float32; }
 export struct MythicRectI { x: int32; y: int32; w: int32; h: int32; }
@@ -38,7 +36,6 @@ export const MYTHIC_TEXT_WRAP: int32 = 1; export const MYTHIC_TEXT_ELLIPSIS: int
 export const MYTHIC_FONT_REGULAR: int32 = 0; export const MYTHIC_FONT_MEDIUM: int32 = 1;
 export const MYTHIC_FONT_SEMIBOLD: int32 = 2; export const MYTHIC_FONT_MONO: int32 = 3;
 
-// ---- display list (device px) ----
 export struct MythicCmd {           // 20 x 4 = 80 bytes, no padding; hashed as raw bytes; zero-init before fill
   kind: int32; clip: int32;
   x: float32; y: float32; w: float32; h: float32;
@@ -66,7 +63,6 @@ export struct MythicDrawList {      // owned by caller, reused across frames (cl
   glyphs: MythicVec<MythicGlyphPos>; points: MythicVec<MythicVec2>; width: int32; height: int32;
 }
 
-// ---- Appendix B ----
 export struct MythicEvent {
   kind: int32; x: float32; y: float32;          // pointer pos, device px
   wheel_x: float32; wheel_y: float32;           // notches (+y = scroll up / away from user)
@@ -120,9 +116,3 @@ export struct MythicPlatform {
   refresh: fn(rawptr) -> void;                       // set by app; may be 0
   refresh_ud: rawptr;
 }
-// constructors:
-//   export fn mythic_plat_native_create() -> MythicPlatform*                    (x11 / win32 file)
-//   export fn mythic_plat_headless_create(w: int32, h: int32, scale: float32) -> MythicPlatform*
-//   export fn mythic_headless_push(p: MythicPlatform*, ev: MythicEvent)
-//   export fn mythic_headless_advance_us(p: MythicPlatform*, us: int64)
-//   export fn mythic_headless_cursor(p: MythicPlatform*) -> int32
