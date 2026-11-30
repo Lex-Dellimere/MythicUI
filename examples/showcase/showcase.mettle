@@ -1,4 +1,4 @@
-// A small tour of what MythicUI can do today: layout, cards, buttons, toggles,
+// A small tour of what MythicUI: layout, cards, buttons, toggles,
 // sliders, progress, text inputs, the clipboard, scroll views, a 100,000 row list,
 // tabs, tooltips, icons, keyboard focus (press Tab) and light/dark themes. The header shows
 // which renderer draws the window (OpenGL, or the CPU fallback) and the last frame's time.
