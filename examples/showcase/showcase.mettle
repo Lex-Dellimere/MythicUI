@@ -65,7 +65,11 @@ fn renderer_badge(ui: MythicUi*) {
   var name: string = "CPU";
   if (mythic_renderer(ui) == MYTHIC_RENDERER_GL) { name = "OpenGL"; }
   var tenths: int32 = mythic_iround(mythic_frame_ms(ui) * 10.0);
-  mythic_label_ex(ui, "{name} · {tenths / 10}.{tenths % 10} ms", { role: MYTHIC_TYPE_CAPTION, tone: MYTHIC_TONE_SECONDARY });
+  mythic_label_ex(
+    ui,
+    "{name} · {tenths / 10}.{tenths % 10} ms",
+    { role: MYTHIC_TYPE_CAPTION, tone: MYTHIC_TONE_SECONDARY }
+  );
   mythic_tooltip(ui, "Which renderer draws this window, and how long the last frame took");
 }
 
@@ -73,19 +77,31 @@ fn header(ui: MythicUi*, app: App*) {
   mythic_row_begin(ui, { width: mythic_grow(), align_y: MYTHIC_ALIGN_CENTER, gap: 12 });
     mythic_column_begin(ui, { gap: 2 });
       mythic_label_ex(ui, "MythicUI", { role: MYTHIC_TYPE_HEADING });
-      mythic_label_ex(ui, "Immediate-mode GUI for Mettle. Press Tab to move around.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "Immediate-mode GUI for Mettle. Press Tab to move around.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     mythic_end(ui);
     mythic_spacer(ui);
     renderer_badge(ui);
     if (mythic_switch(ui, "Dark mode", &app->dark)) {
-      if (app->dark) { mythic_set_theme(ui, mythic_theme_dark()); } else { mythic_set_theme(ui, mythic_theme_light()); }
+      if (app->dark) {
+        mythic_set_theme(ui, mythic_theme_dark());
+      } else {
+        mythic_set_theme(ui, mythic_theme_light());
+      }
     }
     mythic_tooltip(ui, "Switch between the light and dark theme");
   mythic_end(ui);
 }
 
 fn build_card(ui: MythicUi*, app: App*) {
-  mythic_card_begin_ex(ui, { width: mythic_fixed(340), pad: mythic_pad(20), gap: 14 }, { elevation: 1 });
+  mythic_card_begin_ex(
+    ui,
+    { width: mythic_fixed(340), pad: mythic_pad(20), gap: 14 },
+    { elevation: 1 }
+  );
     mythic_label_ex(ui, "Build", { role: MYTHIC_TYPE_TITLE });
     mythic_label_ex(ui, "Profile", { role: MYTHIC_TYPE_LABEL, tone: MYTHIC_TONE_SECONDARY });
     mythic_row_begin(ui, { gap: 16 });
@@ -100,19 +116,33 @@ fn build_card(ui: MythicUi*, app: App*) {
     if (app->building) {
       mythic_progress_ex(ui, "Compiling", app->progress, { width: mythic_grow() });
     } else if (app->builds > 0) {
-      mythic_progress_ex(ui, "Build finished", 1.0, { width: mythic_grow(), color: mythic_theme(ui)->colors.success });
+      mythic_progress_ex(
+        ui,
+        "Build finished",
+        1.0,
+        { width: mythic_grow(), color: mythic_theme(ui)->colors.success }
+      );
     } else {
       mythic_progress_ex(ui, "Ready", 0.0, { width: mythic_grow() });
     }
     mythic_row_begin(ui, { gap: 8 });
       mythic_disabled_begin(ui, app->building);
-        if (mythic_button_ex(ui, "Build", { variant: MYTHIC_BTN_PRIMARY, icon: MYTHIC_ICON_ARROW_RIGHT })) {
+        if (
+          mythic_button_ex(
+            ui,
+            "Build",
+            { variant: MYTHIC_BTN_PRIMARY, icon: MYTHIC_ICON_ARROW_RIGHT }
+          )
+        ) {
           app->building = true;
           app->progress = 0.0;
         }
         mythic_tooltip(ui, "Compile the project with the profile above");
       mythic_disabled_end(ui);
-      if (mythic_button(ui, "Clean")) { app->builds = 0; app->progress = 0.0; }
+      if (mythic_button(ui, "Clean")) {
+        app->builds = 0;
+        app->progress = 0.0;
+      }
       mythic_tooltip(ui, "Clear the build and its log");
       mythic_button_ex(ui, "Logs", { variant: MYTHIC_BTN_GHOST });
       mythic_tooltip(ui, "The log is in the Log card below");
@@ -121,18 +151,35 @@ fn build_card(ui: MythicUi*, app: App*) {
 }
 
 fn settings_card(ui: MythicUi*, app: App*) {
-  mythic_card_begin_ex(ui, { width: mythic_grow(), pad: mythic_pad(20), gap: 14 }, { elevation: 1 });
+  mythic_card_begin_ex(
+    ui,
+    { width: mythic_grow(), pad: mythic_pad(20), gap: 14 },
+    { elevation: 1 }
+  );
     mythic_label_ex(ui, "Settings", { role: MYTHIC_TYPE_TITLE });
     var pages: string[3] = ["General", "Notifications", "About"];
     mythic_tabs(ui, "settings", pages, &app->settings_page);
     if (app->settings_page == 0) {
-      mythic_slider_ex(ui, "CPU budget", &app->threads, { min: 0.0, max: 1.0, step: 0.05, width: mythic_grow() });
+      mythic_slider_ex(
+        ui,
+        "CPU budget",
+        &app->threads,
+        { min: 0.0, max: 1.0, step: 0.05, width: mythic_grow() }
+      );
       mythic_switch(ui, "Save on build", &app->autosave);
     } else if (app->settings_page == 1) {
       mythic_switch(ui, "Desktop notifications", &app->notify);
-      mythic_label_ex(ui, "Tells you when a build finishes or fails.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "Tells you when a build finishes or fails.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     } else {
-      mythic_label_ex(ui, "Everything here is drawn by MythicUI itself on the CPU: rounded corners, soft shadows, icons and Geist Serif text, with no toolkit underneath.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY, wrap: true, width: mythic_grow() });
+      mythic_label_ex(
+        ui,
+        "Everything here is drawn by MythicUI itself on the CPU: rounded corners, soft shadows, icons and Geist Serif text, with no toolkit underneath.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY, wrap: true, width: mythic_grow() }
+      );
       mythic_row_begin(ui, { gap: 10, align_y: MYTHIC_ALIGN_CENTER });
         var c: uint32 = mythic_theme(ui)->colors.text_secondary;
         mythic_icon(ui, MYTHIC_ICON_CHECK, 16.0, c);
@@ -148,19 +195,40 @@ fn settings_card(ui: MythicUi*, app: App*) {
 }
 
 fn project_card(ui: MythicUi*, app: App*) {
-  mythic_card_begin_ex(ui, { width: mythic_grow(), pad: mythic_pad(20), gap: 14 }, { elevation: 1 });
+  mythic_card_begin_ex(
+    ui,
+    { width: mythic_grow(), pad: mythic_pad(20), gap: 14 },
+    { elevation: 1 }
+  );
     mythic_label_ex(ui, "Project", { role: MYTHIC_TYPE_TITLE });
     mythic_row_begin(ui, { width: mythic_grow(), gap: 16 });
-      if (mythic_text_input_ex(ui, "Name", &app->name, { placeholder: "my-app", width: mythic_grow() })) {
+      if (
+        mythic_text_input_ex(
+          ui,
+          "Name",
+          &app->name,
+          { placeholder: "my-app", width: mythic_grow() }
+        )
+      ) {
         update_output(app);
         app->status = 0;
       }
       if (mythic_last(ui).submitted) { app->status = 1; }
       var bad: bool = !version_ok(&app->version);
-      mythic_text_input_ex(ui, "Version", &app->version, { placeholder: "1.0.0", width: mythic_fixed(160), error: bad });
+      mythic_text_input_ex(
+        ui,
+        "Version",
+        &app->version,
+        { placeholder: "1.0.0", width: mythic_fixed(160), error: bad }
+      );
     mythic_end(ui);
     mythic_row_begin(ui, { width: mythic_grow(), gap: 8, align_y: MYTHIC_ALIGN_END });
-      mythic_text_input_ex(ui, "Output", &app->output, { icon: MYTHIC_ICON_ARROW_RIGHT, width: mythic_grow(), read_only: true });
+      mythic_text_input_ex(
+        ui,
+        "Output",
+        &app->output,
+        { icon: MYTHIC_ICON_ARROW_RIGHT, width: mythic_grow(), read_only: true }
+      );
       if (mythic_button(ui, "Copy path")) {
         mythic_clipboard_set(ui, mythic_textbuf_str(&app->output));
         app->status = 2;
@@ -170,15 +238,27 @@ fn project_card(ui: MythicUi*, app: App*) {
     if (app->status == 1) {
       mythic_label_ex(ui, "Saved.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
     } else if (app->status == 2) {
-      mythic_label_ex(ui, "Output path copied. Paste it anywhere, or into the name field with Ctrl+V.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "Output path copied. Paste it anywhere, or into the name field with Ctrl+V.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     } else {
-      mythic_label_ex(ui, "Enter saves the name. Ctrl+Z undoes, and copy and paste work with other apps.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "Enter saves the name. Ctrl+Z undoes, and copy and paste work with other apps.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     }
   mythic_end(ui);
 }
 
 fn files_card(ui: MythicUi*, app: App*) {
-  mythic_card_begin_ex(ui, { width: mythic_grow(), pad: mythic_pad(20), gap: 14 }, { elevation: 1 });
+  mythic_card_begin_ex(
+    ui,
+    { width: mythic_grow(), pad: mythic_pad(20), gap: 14 },
+    { elevation: 1 }
+  );
     mythic_label_ex(ui, "Files", { role: MYTHIC_TYPE_TITLE });
     mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_fixed(260) });
       mythic_list_visible_range(ui, 32, FILE_COUNT, &app->first, &app->last);
@@ -189,26 +269,46 @@ fn files_card(ui: MythicUi*, app: App*) {
       }
     mythic_end(ui);
     if (app->file < 0) {
-      mythic_label_ex(ui, "100,000 rows, and only the ones on screen get built.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "100,000 rows, and only the ones on screen get built.",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     } else {
-      mythic_label_ex(ui, "Selected src/module_{app->file}.mettle", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+      mythic_label_ex(
+        ui,
+        "Selected src/module_{app->file}.mettle",
+        { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+      );
     }
   mythic_end(ui);
 }
 
 fn log_card(ui: MythicUi*, app: App*) {
-  mythic_card_begin_ex(ui, { width: mythic_grow(), pad: mythic_pad(20), gap: 14 }, { elevation: 1 });
+  mythic_card_begin_ex(
+    ui,
+    { width: mythic_grow(), pad: mythic_pad(20), gap: 14 },
+    { elevation: 1 }
+  );
     mythic_label_ex(ui, "Log", { role: MYTHIC_TYPE_TITLE });
     mythic_scroll_begin(ui, "log", { width: mythic_grow(), height: mythic_fixed(260), gap: 4 });
       var n: int32 = log_lines(app);
       if (n == 0) {
-        mythic_label_ex(ui, "Press Build to fill the log.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+        mythic_label_ex(
+          ui,
+          "Press Build to fill the log.",
+          { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+        );
       }
       for i: int32 in 0..n {
         mythic_label_ex(ui, "compiling src/module_{i}.mettle", { role: MYTHIC_TYPE_MONO });
       }
     mythic_end(ui);
-    mythic_label_ex(ui, "{log_lines(app)} lines", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
+    mythic_label_ex(
+      ui,
+      "{log_lines(app)} lines",
+      { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
+    );
   mythic_end(ui);
 }
 
@@ -218,10 +318,17 @@ fn frame(ui: MythicUi*, ud: rawptr) {
   mythic_theme(ui)->type.mono.font = MYTHIC_FONT_MONO_ALT;
   if (app->building) {
     app->progress = app->progress + mythic_dt(ui) * 0.35;
-    if (app->progress >= 1.0) { app->building = false; app->builds = app->builds + 1; }
+    if (app->progress >= 1.0) {
+      app->building = false;
+      app->builds = app->builds + 1;
+    }
     mythic_request_frame_in(ui, 16);
   }
-  mythic_scroll_begin(ui, "page", { width: mythic_grow(), height: mythic_grow(), pad: mythic_pad(32), gap: 24 });
+  mythic_scroll_begin(
+    ui,
+    "page",
+    { width: mythic_grow(), height: mythic_grow(), pad: mythic_pad(32), gap: 24 }
+  );
     header(ui, app);
     mythic_row_begin(ui, { width: mythic_grow(), gap: 20 });
       build_card(ui, app);
@@ -246,7 +353,11 @@ fn main() -> int32 {
   mythic_textbuf_set(&app.name, "mythic-demo");
   mythic_textbuf_set(&app.version, "0.3.0");
   update_output(&app);
-  var rc: int32 = mythic_run({ title: "MythicUI showcase", width: 860, height: 760 }, &frame, (rawptr)&app);
+  var rc: int32 = mythic_run(
+    { title: "MythicUI showcase", width: 860, height: 760 },
+    &frame,
+    (rawptr)&app
+  );
   mythic_textbuf_free(&app.name);
   mythic_textbuf_free(&app.version);
   mythic_textbuf_free(&app.output);

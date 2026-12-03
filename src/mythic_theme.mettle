@@ -1,68 +1,161 @@
-// mythic_theme: theme data, one field per design token (name with '.' and '-' replaced by '_').
+// theme data, one field per design token, with '.' and '-' in names spelled '_'
 import "mythic_types";
 
 export struct MythicColors {
-  bg_window: uint32; bg_surface: uint32; bg_surface_raised: uint32; bg_surface_sunken: uint32;
-  bg_input: uint32; bg_tooltip: uint32; bg_hover: uint32; bg_pressed: uint32;
+  bg_window: uint32;
+  bg_surface: uint32;
+  bg_surface_raised: uint32;
+  bg_surface_sunken: uint32;
+  bg_input: uint32;
+  bg_tooltip: uint32;
+  bg_hover: uint32;
+  bg_pressed: uint32;
   control_track: uint32;
-  border_subtle: uint32; border_default: uint32; border_strong: uint32;
-  border_control: uint32; border_control_hover: uint32;
-  text_primary: uint32; text_secondary: uint32; text_tertiary: uint32; text_disabled: uint32;
-  text_on_accent: uint32; text_tooltip: uint32;
-  accent: uint32; accent_hover: uint32; accent_pressed: uint32; accent_subtle: uint32;
-  accent_subtle_hover: uint32; accent_text: uint32; accent_subtle_text: uint32;
-  focus_ring: uint32; focus_glow: uint32;
-  success: uint32; success_subtle: uint32;
-  warning: uint32; warning_solid: uint32; warning_subtle: uint32;
-  danger: uint32; danger_hover: uint32; danger_pressed: uint32; danger_text: uint32;
-  danger_subtle: uint32; danger_glow: uint32;
-  selection: uint32; selection_inactive: uint32;
-  scrollbar_thumb: uint32; scrollbar_thumb_hover: uint32; scrollbar_thumb_active: uint32; scrollbar_track: uint32;
+  border_subtle: uint32;
+  border_default: uint32;
+  border_strong: uint32;
+  border_control: uint32;
+  border_control_hover: uint32;
+  text_primary: uint32;
+  text_secondary: uint32;
+  text_tertiary: uint32;
+  text_disabled: uint32;
+  text_on_accent: uint32;
+  text_tooltip: uint32;
+  accent: uint32;
+  accent_hover: uint32;
+  accent_pressed: uint32;
+  accent_subtle: uint32;
+  accent_subtle_hover: uint32;
+  accent_text: uint32;
+  accent_subtle_text: uint32;
+  focus_ring: uint32;
+  focus_glow: uint32;
+  success: uint32;
+  success_subtle: uint32;
+  warning: uint32;
+  warning_solid: uint32;
+  warning_subtle: uint32;
+  danger: uint32;
+  danger_hover: uint32;
+  danger_pressed: uint32;
+  danger_text: uint32;
+  danger_subtle: uint32;
+  danger_glow: uint32;
+  selection: uint32;
+  selection_inactive: uint32;
+  scrollbar_thumb: uint32;
+  scrollbar_thumb_hover: uint32;
+  scrollbar_thumb_active: uint32;
+  scrollbar_track: uint32;
   shadow_color: uint32;
-  // literals promoted to named fields (0 = not drawn)
+  // 0 means not drawn
   highlight_accent: uint32;                 // top highlight over accent/danger fills
   highlight_secondary: uint32;              // top highlight over secondary buttons (dark only)
   elevated_border: uint32;                  // 1px border on e2+ surfaces (dark only)
-  btn_secondary_bg: uint32; btn_secondary_bg_hover: uint32; btn_secondary_bg_pressed: uint32;
-  btn_secondary_border: uint32; btn_secondary_border_hover: uint32; btn_secondary_border_pressed: uint32;
+  btn_secondary_bg: uint32;
+  btn_secondary_bg_hover: uint32;
+  btn_secondary_bg_pressed: uint32;
+  btn_secondary_border: uint32;
+  btn_secondary_border_hover: uint32;
+  btn_secondary_border_pressed: uint32;
   radio_dot: uint32;
-  switch_track_off_hover: uint32; switch_knob_off: uint32; switch_knob_on: uint32;
-  slider_thumb: uint32; slider_thumb_border: uint32; slider_halo_hover: uint32; slider_halo_pressed: uint32;
-  input_border_focus: uint32; caret: uint32;
-  tooltip_border: uint32; tooltip_shortcut: uint32;
+  switch_track_off_hover: uint32;
+  switch_knob_off: uint32;
+  switch_knob_on: uint32;
+  slider_thumb: uint32;
+  slider_thumb_border: uint32;
+  slider_halo_hover: uint32;
+  slider_halo_pressed: uint32;
+  input_border_focus: uint32;
+  caret: uint32;
+  tooltip_border: uint32;
+  tooltip_shortcut: uint32;
 }
 
 export struct MythicTypeScale {
-  caption: MythicTextStyle; caption_strong: MythicTextStyle; body: MythicTextStyle; body_strong: MythicTextStyle;
-  label: MythicTextStyle; label_sm: MythicTextStyle; title: MythicTextStyle; heading: MythicTextStyle;
-  display: MythicTextStyle; mono: MythicTextStyle;
+  caption: MythicTextStyle;
+  caption_strong: MythicTextStyle;
+  body: MythicTextStyle;
+  body_strong: MythicTextStyle;
+  label: MythicTextStyle;
+  label_sm: MythicTextStyle;
+  title: MythicTextStyle;
+  heading: MythicTextStyle;
+  display: MythicTextStyle;
+  mono: MythicTextStyle;
 }
 
-export struct MythicRadii { xs: float32; sm: float32; md: float32; lg: float32; xl: float32; }   // full = height/2
+// full = height/2
+export struct MythicRadii {
+  xs: float32;
+  sm: float32;
+  md: float32;
+  lg: float32;
+  xl: float32;
+}
 
-export struct MythicElevLevel { count: int32; s: MythicShadow[2]; }
-export struct MythicElevation { e0: MythicElevLevel; e1: MythicElevLevel; e2: MythicElevLevel; e3: MythicElevLevel; e4: MythicElevLevel; }
+export struct MythicElevLevel {
+  count: int32;
+  s: MythicShadow[2];
+}
+export struct MythicElevation {
+  e0: MythicElevLevel;
+  e1: MythicElevLevel;
+  e2: MythicElevLevel;
+  e3: MythicElevLevel;
+  e4: MythicElevLevel;
+}
 
 export struct MythicMotion {
-  hover_in_tau: float32; hover_out_tau: float32; press_in_tau: float32; press_out_tau: float32;
+  hover_in_tau: float32;
+  hover_out_tau: float32;
+  press_in_tau: float32;
+  press_out_tau: float32;
   focus_tau: float32;
-  check_ms: float32; check_fill_ms: float32; check_draw_start_ms: float32; uncheck_ms: float32;
+  check_ms: float32;
+  check_fill_ms: float32;
+  check_draw_start_ms: float32;
+  uncheck_ms: float32;
   press_scale: float32;
-  radio_ms: float32; switch_ms: float32; switch_press_tau: float32;
-  slider_halo_tau: float32; slider_key_ms: float32;
-  progress_ms: float32; progress_loop_ms: float32;
+  radio_ms: float32;
+  switch_ms: float32;
+  switch_press_tau: float32;
+  slider_halo_tau: float32;
+  slider_key_ms: float32;
+  progress_ms: float32;
+  progress_loop_ms: float32;
   tab_ms: float32;
-  tooltip_in_ms: float32; tooltip_out_ms: float32; tooltip_delay_ms: float32; tooltip_warm_ms: float32;
+  tooltip_in_ms: float32;
+  tooltip_out_ms: float32;
+  tooltip_delay_ms: float32;
+  tooltip_warm_ms: float32;
   tooltip_shift: float32;
-  scrollbar_show_ms: float32; scrollbar_hide_delay_ms: float32; scrollbar_fade_ms: float32;
-  scrollbar_width_tau: float32; scroll_tau: float32;
-  caret_solid_ms: float32; caret_on_ms: float32; caret_fade_ms: float32; caret_idle_ms: float32;
+  scrollbar_show_ms: float32;
+  scrollbar_hide_delay_ms: float32;
+  scrollbar_fade_ms: float32;
+  scrollbar_width_tau: float32;
+  scroll_tau: float32;
+  caret_solid_ms: float32;
+  caret_on_ms: float32;
+  caret_fade_ms: float32;
+  caret_idle_ms: float32;
   reduced_color_cap_ms: float32;
 }
 
-export struct MythicControlSize { height: float32; pad_x_button: float32; pad_x_input: float32; icon: float32;
-                                radius: float32; text: MythicTextStyle; }
-export struct MythicControlSizes { sm: MythicControlSize; md: MythicControlSize; lg: MythicControlSize; }
+export struct MythicControlSize {
+  height: float32;
+  pad_x_button: float32;
+  pad_x_input: float32;
+  icon: float32;
+                                radius: float32;
+                                text: MythicTextStyle;
+                                }
+export struct MythicControlSizes {
+  sm: MythicControlSize;
+  md: MythicControlSize;
+  lg: MythicControlSize;
+}
 
 export struct MythicTheme {
   colors: MythicColors;
@@ -71,7 +164,7 @@ export struct MythicTheme {
   elevation: MythicElevation;
   motion: MythicMotion;
   ctrl: MythicControlSizes;
-  space: float32;              // spacing grid unit (4); mythic_sp(ui, n) = n * space
+  space: float32;              // spacing grid unit, 4. mythic_sp(ui, n) = n * space
   reduced_motion: bool;
   disabled_alpha: float32;
   dark: bool;
@@ -85,10 +178,34 @@ fn sh(dy: float32, blur: float32, spread: float32, color: uint32) -> MythicShado
   var s: MythicShadow = { dx: 0.0, dy: dy, blur: blur, spread: spread, color: color };
   return s;
 }
-fn lvl1(a: MythicShadow) -> MythicElevLevel { var l: MythicElevLevel; l.count = 1; l.s[0] = a; return l; }
-fn lvl2(a: MythicShadow, b: MythicShadow) -> MythicElevLevel { var l: MythicElevLevel; l.count = 2; l.s[0] = a; l.s[1] = b; return l; }
-fn ctl(h: float32, pxb: float32, pxi: float32, icon: float32, r: float32, t: MythicTextStyle) -> MythicControlSize {
-  var c: MythicControlSize = { height: h, pad_x_button: pxb, pad_x_input: pxi, icon: icon, radius: r };
+fn lvl1(a: MythicShadow) -> MythicElevLevel {
+  var l: MythicElevLevel;
+  l.count = 1;
+  l.s[0] = a;
+  return l;
+}
+fn lvl2(a: MythicShadow, b: MythicShadow) -> MythicElevLevel {
+  var l: MythicElevLevel;
+  l.count = 2;
+  l.s[0] = a;
+  l.s[1] = b;
+  return l;
+}
+fn ctl(
+  h: float32,
+  pxb: float32,
+  pxi: float32,
+  icon: float32,
+  r: float32,
+  t: MythicTextStyle
+) -> MythicControlSize {
+  var c: MythicControlSize = {
+    height: h,
+    pad_x_button: pxb,
+    pad_x_input: pxi,
+    icon: icon,
+    radius: r
+  };
   c.text = t;
   return c;
 }
@@ -242,7 +359,7 @@ fn colors_dark() -> MythicColors {
 // values shared by both themes
 fn theme_common() -> MythicTheme {
   var t: MythicTheme;
-  // Regular roles are Geist Serif, medium and semibold roles Geist Sans; all at tracking 0.
+  // regular roles use Geist Serif, medium and semibold roles Geist Sans, all at tracking 0
   t.type.caption = ts(MYTHIC_FONT_REGULAR, 12.0, 16.0, 0.0);
   t.type.caption_strong = ts(MYTHIC_FONT_MEDIUM, 12.0, 16.0, 0.0);
   t.type.body = ts(MYTHIC_FONT_REGULAR, 14.0, 20.0, 0.0);
@@ -252,22 +369,45 @@ fn theme_common() -> MythicTheme {
   t.type.title = ts(MYTHIC_FONT_SEMIBOLD, 16.0, 24.0, 0.0);
   t.type.heading = ts(MYTHIC_FONT_SEMIBOLD, 20.0, 28.0, 0.0);
   t.type.display = ts(MYTHIC_FONT_SEMIBOLD, 28.0, 36.0, 0.0);
-  t.type.mono = ts(MYTHIC_FONT_MONO, 13.0, 20.0, 0.0);      // or MYTHIC_FONT_MONO_ALT (IBM Plex Mono)
-  t.radius.xs = 2.0; t.radius.sm = 4.0; t.radius.md = 6.0; t.radius.lg = 8.0; t.radius.xl = 12.0;
+  t.type.mono = ts(MYTHIC_FONT_MONO, 13.0, 20.0, 0.0);  // or MYTHIC_FONT_MONO_ALT (IBM Plex Mono)
+  t.radius.xs = 2.0;
+  t.radius.sm = 4.0;
+  t.radius.md = 6.0;
+  t.radius.lg = 8.0;
+  t.radius.xl = 12.0;
   var m: MythicMotion* = &t.motion;
-  m->hover_in_tau = 25.0; m->hover_out_tau = 50.0; m->press_in_tau = 15.0; m->press_out_tau = 40.0;
+  m->hover_in_tau = 25.0;
+  m->hover_out_tau = 50.0;
+  m->press_in_tau = 15.0;
+  m->press_out_tau = 40.0;
   m->focus_tau = 30.0;
-  m->check_ms = 180.0; m->check_fill_ms = 100.0; m->check_draw_start_ms = 40.0; m->uncheck_ms = 120.0;
+  m->check_ms = 180.0;
+  m->check_fill_ms = 100.0;
+  m->check_draw_start_ms = 40.0;
+  m->uncheck_ms = 120.0;
   m->press_scale = 0.92;
-  m->radio_ms = 160.0; m->switch_ms = 200.0; m->switch_press_tau = 40.0;
-  m->slider_halo_tau = 40.0; m->slider_key_ms = 120.0;
-  m->progress_ms = 280.0; m->progress_loop_ms = 1500.0;
+  m->radio_ms = 160.0;
+  m->switch_ms = 200.0;
+  m->switch_press_tau = 40.0;
+  m->slider_halo_tau = 40.0;
+  m->slider_key_ms = 120.0;
+  m->progress_ms = 280.0;
+  m->progress_loop_ms = 1500.0;
   m->tab_ms = 240.0;
-  m->tooltip_in_ms = 120.0; m->tooltip_out_ms = 80.0; m->tooltip_delay_ms = 500.0; m->tooltip_warm_ms = 400.0;
+  m->tooltip_in_ms = 120.0;
+  m->tooltip_out_ms = 80.0;
+  m->tooltip_delay_ms = 500.0;
+  m->tooltip_warm_ms = 400.0;
   m->tooltip_shift = 4.0;
-  m->scrollbar_show_ms = 100.0; m->scrollbar_hide_delay_ms = 800.0; m->scrollbar_fade_ms = 300.0;
-  m->scrollbar_width_tau = 40.0; m->scroll_tau = 50.0;
-  m->caret_solid_ms = 500.0; m->caret_on_ms = 530.0; m->caret_fade_ms = 100.0; m->caret_idle_ms = 10000.0;
+  m->scrollbar_show_ms = 100.0;
+  m->scrollbar_hide_delay_ms = 800.0;
+  m->scrollbar_fade_ms = 300.0;
+  m->scrollbar_width_tau = 40.0;
+  m->scroll_tau = 50.0;
+  m->caret_solid_ms = 500.0;
+  m->caret_on_ms = 530.0;
+  m->caret_fade_ms = 100.0;
+  m->caret_idle_ms = 10000.0;
   m->reduced_color_cap_ms = 80.0;
   t.ctrl.sm = ctl(28.0, 10.0, 8.0, 14.0, 6.0, t.type.label_sm);
   t.ctrl.md = ctl(32.0, 12.0, 10.0, 16.0, 6.0, t.type.label);

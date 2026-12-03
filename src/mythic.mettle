@@ -1,4 +1,4 @@
-// mythic: umbrella module that imports every module; apps put `mythic=/path/to/mythic/src` in mettle.deps and import "mythic/mythic".
+// imports every module. Apps put mythic=path/to/src in mettle.deps and import "mythic/mythic".
 import "mythic_base";
 import "mythic_types";
 import "mythic_utf8";

@@ -1,4 +1,4 @@
-// mythic_w_text_input: single-line text input and the MythicTextBuf helpers.
+// single-line text input and the MythicTextBuf helpers
 import "std/mem";
 import "mythic_base";
 import "mythic_types";
@@ -13,11 +13,11 @@ import "mythic_dl";
 import "mythic_icons";
 import "mythic_w_basic";
 
-// zero value = default (md, grow width, no placeholder, no icon)
+// zero means md, grow width, no placeholder and no icon
 export struct MythicInputOpts {
   placeholder: string;  // copied each frame, never stored
   size: int32;          // MYTHIC_CTRL_*
-  icon: int32;          // leading MYTHIC_ICON_*; 0 = none
+  icon: int32;          // leading MYTHIC_ICON_*, 0 = none
   width: MythicSize;
   error: bool;
   read_only: bool;
@@ -65,7 +65,10 @@ fn buf_replace(buf: MythicTextBuf*, lo: int64, hi: int64, s: uint8*, n: int64) -
 
 fn buf_view(buf: MythicTextBuf*) -> string {
   var s: string = "";
-  if (buf->data != 0 && buf->len > 0) { s.chars = (cstring)buf->data; s.length = (uint64)buf->len; }
+  if (buf->data != 0 && buf->len > 0) {
+    s.chars = (cstring)buf->data;
+    s.length = (uint64)buf->len;
+  }
   return s;
 }
 
@@ -81,17 +84,17 @@ fn fit_bytes(s: uint8*, n: int64, room: int64) -> int64 {
   return j;
 }
 
-/// Replaces the contents with a copy of `s` (truncated to max_len at a code point boundary).
+/// copies s, cut to max_len at a code point boundary
 export fn mythic_textbuf_set(buf: MythicTextBuf*, s: string) {
   var n: int64 = (int64)s.length;
   if (buf->max_len > 0) { n = fit_bytes((uint8*)s.chars, n, buf->max_len); }
   buf_assign(buf, (uint8*)s.chars, n);
 }
 
-/// A view of the contents (valid until the buffer changes); "" when empty.
+/// valid until the buffer changes, "" when empty
 export fn mythic_textbuf_str(buf: MythicTextBuf*) -> string { return buf_view(buf); }
 
-/// Frees the bytes; the buffer is empty and reusable afterwards (max_len is kept).
+/// the buffer stays usable and keeps max_len
 export fn mythic_textbuf_free(buf: MythicTextBuf*) {
   if (buf->data != 0) { free((rawptr)buf->data); }
   buf->data = (uint8*)0;
@@ -117,8 +120,13 @@ fn snap_off(buf: MythicTextBuf*, i: int64) -> int64 {
 
 // 0 space, 1 word, 2 punctuation
 fn char_class(cp: uint32) -> int32 {
-  if (cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0 || cp == (uint32)0x3000) { return 0; }
-  if ((cp >= (uint32)48 && cp <= (uint32)57) || (cp >= (uint32)65 && cp <= (uint32)90) || (cp >= (uint32)97 && cp <= (uint32)122)) { return 1; }
+  if (cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0 || cp == (uint32)0x3000) {
+    return 0;
+  }
+  if ((cp >= (uint32)48 && cp <= (uint32)57) || (cp >= (uint32)65 && cp <= (uint32)90)
+      || (cp >= (uint32)97 && cp <= (uint32)122)) {
+    return 1;
+  }
   if (cp == (uint32)95 || cp >= (uint32)0x80) { return 1; }
   return 2;
 }
@@ -129,7 +137,9 @@ fn class_at(buf: MythicTextBuf*, i: int64) -> int32 {
   return char_class(cp);
 }
 
-fn class_before(buf: MythicTextBuf*, i: int64) -> int32 { return class_at(buf, mythic_utf8_prev(buf->data, buf->len, i)); }
+fn class_before(buf: MythicTextBuf*, i: int64) -> int32 {
+  return class_at(buf, mythic_utf8_prev(buf->data, buf->len, i));
+}
 
 // Ctrl+Left: start of the previous word (spaces before it are skipped)
 fn word_left(buf: MythicTextBuf*, i: int64) -> int64 {
@@ -152,15 +162,21 @@ fn word_right(buf: MythicTextBuf*, i: int64) -> int64 {
 }
 
 fn word_at(buf: MythicTextBuf*, i: int64, a: int64*, b: int64*) {
-  *a = i; *b = i;
+  *a = i;
+  *b = i;
   if (buf->len == 0) { return; }
   var c: int32 = 0;
-  if (i < buf->len) { c = class_at(buf, i); } else { c = class_before(buf, i); }
+  if (i < buf->len) {
+    c = class_at(buf, i);
+  } else {
+    c = class_before(buf, i);
+  }
   var j: int64 = i;
   while (j > 0 && class_before(buf, j) == c) { j = mythic_utf8_prev(buf->data, buf->len, j); }
   var k: int64 = i;
   while (k < buf->len && class_at(buf, k) == c) { k = mythic_utf8_next(buf->data, buf->len, k); }
-  *a = j; *b = k;
+  *a = j;
+  *b = k;
 }
 
 fn snap_take(buf: MythicTextBuf*, e: MythicEditState*) -> MythicEditSnap {
@@ -169,7 +185,10 @@ fn snap_take(buf: MythicTextBuf*, e: MythicEditState*) -> MythicEditSnap {
   s.anchor = e->anchor;
   if (buf->len > 0) {
     s.data = (uint8*)malloc(buf->len);
-    if (s.data != 0) { memcpy((rawptr)s.data, (rawptr)buf->data, buf->len); s.len = buf->len; }
+    if (s.data != 0) {
+      memcpy((rawptr)s.data, (rawptr)buf->data, buf->len);
+      s.len = buf->len;
+    }
   }
   return s;
 }
@@ -180,7 +199,9 @@ fn snap_free(s: MythicEditSnap*) {
   s->len = 0;
 }
 
-fn undo_slot(e: MythicEditState*, i: int32) -> MythicEditSnap* { return &e->undo[(e->undo_first + i) % 32]; }
+fn undo_slot(e: MythicEditState*, i: int32) -> MythicEditSnap* {
+  return &e->undo[(e->undo_first + i) % 32];
+}
 
 fn undo_push(e: MythicEditState*, buf: MythicTextBuf*) {
   for i: int32 in e->undo_pos..e->undo_count { snap_free(undo_slot(e, i)); }
@@ -195,8 +216,7 @@ fn undo_push(e: MythicEditState*, buf: MythicTextBuf*) {
   e->undo_pos = e->undo_count;
 }
 
-// Undo and redo swap the live text with one slot: the slot then holds the state to go back to,
-// so one ring serves both directions.
+// undo and redo swap the live text with one slot, so one ring serves both directions
 fn undo_swap(e: MythicEditState*, buf: MythicTextBuf*, i: int32) {
   var cur: MythicEditSnap = snap_take(buf, e);
   var s: MythicEditSnap* = undo_slot(e, i);
@@ -207,11 +227,12 @@ fn undo_swap(e: MythicEditState*, buf: MythicTextBuf*, i: int32) {
   *s = cur;
 }
 
-// Starts an edit of `kind`. A step joins the previous one while the kind repeats with the caret
-// unmoved (any move resets run_kind) and less than a second apart; `fresh` forces a new step.
+// an edit joins the last step while its kind repeats, the caret has not moved and less than
+// a second has passed. fresh forces a new step.
 fn edit_begin(ui: MythicUi*, buf: MythicTextBuf*, kind: int32, fresh: bool) {
   var e: MythicEditState* = &ui->edit;
-  var join: bool = !fresh && kind != RUN_NONE && kind == e->run_kind && ui->time_us - e->run_us < RUN_GAP_US;
+  var join: bool = !fresh && kind != RUN_NONE && kind == e->run_kind && ui->time_us
+      - e->run_us < RUN_GAP_US;
   if (!join) { undo_push(e, buf); }
   e->run_kind = kind;
   e->run_us = ui->time_us;
@@ -222,10 +243,20 @@ fn touch(ui: MythicUi*) {
   ui->edit.last_input_us = ui->time_us;
 }
 
-fn sel_lo(e: MythicEditState*) -> int64 { if (e->cursor < e->anchor) { return e->cursor; } return e->anchor; }
-fn sel_hi(e: MythicEditState*) -> int64 { if (e->cursor > e->anchor) { return e->cursor; } return e->anchor; }
+fn sel_lo(e: MythicEditState*) -> int64 {
+  if (e->cursor < e->anchor) {
+    return e->cursor;
+  }
+  return e->anchor;
+}
+fn sel_hi(e: MythicEditState*) -> int64 {
+  if (e->cursor > e->anchor) {
+    return e->cursor;
+  }
+  return e->anchor;
+}
 
-// valid UTF-8 without control characters (single line: newlines and tabs are dropped); arena
+// valid UTF-8 without control characters (newlines and tabs are dropped), in the arena
 fn clean_text(ui: MythicUi*, s: string) -> string {
   var n: int64 = (int64)s.length;
   var p: uint8* = (uint8*)mythic_arena_alloc(ui->arena, n * 3 + 1);
@@ -258,7 +289,10 @@ fn edit_insert(ui: MythicUi*, buf: MythicTextBuf*, s: string, kind: int32) -> bo
   if (n == 0 && lo == hi) { return false; }
   // typing starts a new step at each word start, so undo removes a word at a time
   var fresh: bool = lo != hi;
-  if (kind == RUN_TYPE && n > 0 && lo > 0 && class_before(buf, lo) == 0 && char_class((uint32)t.chars[0]) != 0) { fresh = true; }
+  if (kind == RUN_TYPE && n > 0 && lo > 0 && class_before(buf, lo) == 0
+      && char_class((uint32)t.chars[0]) != 0) {
+    fresh = true;
+  }
   edit_begin(ui, buf, kind, fresh);
   if (!buf_replace(buf, lo, hi, (uint8*)t.chars, n)) { return false; }
   e->cursor = lo + n;
@@ -292,7 +326,14 @@ fn move_to(e: MythicEditState*, pos: int64, extend: bool) {
   e->run_kind = RUN_NONE;
 }
 
-fn edit_key(ui: MythicUi*, buf: MythicTextBuf*, k: MythicKeyEvent, ro: bool, changed: bool*, submitted: bool*) -> bool {
+fn edit_key(
+  ui: MythicUi*,
+  buf: MythicTextBuf*,
+  k: MythicKeyEvent,
+  ro: bool,
+  changed: bool*,
+  submitted: bool*
+) -> bool {
   var e: MythicEditState* = &ui->edit;
   var ctrl: bool = (k.mods & MYTHIC_MOD_CTRL) != 0;
   var shift: bool = (k.mods & MYTHIC_MOD_SHIFT) != 0;
@@ -336,7 +377,10 @@ fn edit_key(ui: MythicUi*, buf: MythicTextBuf*, k: MythicKeyEvent, ro: bool, cha
     copy_sel(ui, buf);
     if (!ro) { ch = edit_delete(ui, buf, lo, hi, RUN_NONE); }
   } else if (ctrl && key == 86) {          // V
-    if (!ro) { ch = edit_insert(ui, buf, mythic_clipboard_get(ui), RUN_NONE); e->run_kind = RUN_NONE; }
+    if (!ro) {
+      ch = edit_insert(ui, buf, mythic_clipboard_get(ui), RUN_NONE);
+      e->run_kind = RUN_NONE;
+    }
   } else if (ctrl && ((key == 90 && shift) || key == 89)) {   // Shift+Z, Y: redo
     if (!ro && e->undo_pos < e->undo_count) {
       undo_swap(e, buf, e->undo_pos);
@@ -360,10 +404,27 @@ fn edit_key(ui: MythicUi*, buf: MythicTextBuf*, k: MythicKeyEvent, ro: bool, cha
 }
 
 struct InputPaint {
-  text: string; placeholder: string; style: MythicTextStyle;
-  bg: uint32; border: uint32; halo: uint32; fg: uint32; ph: uint32; icon_color: uint32; sel: uint32; caret: uint32;
-  radius: float32; pad_l: float32; pad_r: float32; icon: int32; icon_size: float32;
-  scroll: float32; caret_a: float32; cursor: int64; sel_lo: int64; sel_hi: int64;
+  text: string;
+  placeholder: string;
+  style: MythicTextStyle;
+  bg: uint32;
+  border: uint32;
+  halo: uint32;
+  fg: uint32;
+  ph: uint32;
+  icon_color: uint32;
+  sel: uint32;
+  caret: uint32;
+  radius: float32;
+  pad_l: float32;
+  pad_r: float32;
+  icon: int32;
+  icon_size: float32;
+  scroll: float32;
+  caret_a: float32;
+  cursor: int64;
+  sel_lo: int64;
+  sel_hi: int64;
 }
 
 fn alpha_mul(c: uint32, a: float32) -> uint32 {
@@ -417,13 +478,18 @@ fn input_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   }
   if (d->caret_a > 0.0) {
     var cc: uint32 = mythic_paint_color(p, alpha_mul(d->caret, d->caret_a));
-    var cr: MythicRect = { x: mythic_roundf(cx), y: y0, w: mythic_paint_line_w(p, 1.0), h: y1 - y0 };
+    var cr: MythicRect = {
+      x: mythic_roundf(cx),
+      y: y0,
+      w: mythic_paint_line_w(p, 1.0),
+      h: y1 - y0
+    };
     if ((cc >> 24) != (uint32)0) { mythic_dl_fill(p->dl, cr, z, cc); }
   }
   mythic_dl_pop_clip(p->dl);
 }
 
-// Caret alpha; schedules the next blink frame. After caret_idle_ms without input the caret stays solid and no frames are requested.
+// caret alpha, scheduling the next blink. After caret_idle_ms without input it stays solid.
 fn caret_alpha(ui: MythicUi*) -> float32 {
   if (mythic_reduced_motion(ui)) { return 1.0; }
   var m: MythicMotion* = &mythic_theme(ui)->motion;
@@ -442,9 +508,18 @@ fn caret_alpha(ui: MythicUi*) -> float32 {
     var x: float32 = el - m->caret_solid_ms;
     var ph: float32 = x - per * mythic_floorf(x / per);
     if (ph < on - fade) { wait = mythic_minf(wait, on - fade - ph); }
-    else if (ph < on) { a = (on - ph) / fade; wait = mythic_minf(wait, 16.0); }
-    else if (ph < per - fade) { a = 0.0; wait = mythic_minf(wait, per - fade - ph); }
-    else { a = (ph - (per - fade)) / fade; wait = mythic_minf(wait, 16.0); }
+    else if (ph < on) {
+      a = (on - ph) / fade;
+      wait = mythic_minf(wait, 16.0);
+    }
+    else if (ph < per - fade) {
+      a = 0.0;
+      wait = mythic_minf(wait, per - fade - ph);
+    }
+    else {
+      a = (ph - (per - fade)) / fade;
+      wait = mythic_minf(wait, 16.0);
+    }
   }
   var ms: int32 = (int32)mythic_ceilf(wait);
   if (ms < 1) { ms = 1; }
@@ -457,15 +532,27 @@ export fn mythic_text_input(ui: MythicUi*, label: string, buf: MythicTextBuf*) -
   return mythic_text_input_ex(ui, label, buf, o);
 }
 
-/// Single-line text input. Text before "##" in `label` is shown above the
-/// box. Returns true when the user changed the text; mythic_last(ui).submitted is set on Enter.
-export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*, o: MythicInputOpts) -> bool {
+/// label text before "##" shows above the box. True when the user changed the text. Enter sets
+/// mythic_last(ui).submitted.
+export fn mythic_text_input_ex(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  o: MythicInputOpts
+) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
   var cs: MythicControlSize = t->ctrl.md;
-  if (o.size == MYTHIC_CTRL_SM) { cs = t->ctrl.sm; } else if (o.size == MYTHIC_CTRL_LG) { cs = t->ctrl.lg; }
+  if (o.size == MYTHIC_CTRL_SM) {
+    cs = t->ctrl.sm;
+  } else if (o.size == MYTHIC_CTRL_LG) {
+    cs = t->ctrl.lg;
+  }
   var st: MythicTextStyle = t->type.body;
-  if (o.size == MYTHIC_CTRL_SM) { st = t->type.label_sm; st.font = MYTHIC_FONT_REGULAR; }
+  if (o.size == MYTHIC_CTRL_SM) {
+    st = t->type.label_sm;
+    st.font = MYTHIC_FONT_REGULAR;
+  }
   var id: uint64 = mythic_id(ui, label);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var has_w: bool = o.width.mode != MYTHIC_FIT || o.width.value != 0.0;
@@ -518,7 +605,9 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
   var ws: MythicWState* = mythic_state(ui, id);
   var cx0: float32 = r.rect.x + pad_l;
   var cw: float32 = r.rect.w - pad_l - cs.pad_x_input;
-  if (!dis && (r.hovered || (ui->active_id == id && ui->in.mouse_down[1]))) { mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM); }
+  if (!dis && (r.hovered || (ui->active_id == id && ui->in.mouse_down[1]))) {
+    mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM);
+  }
   if (focused && own && ui->fonts != 0) {
     var org: float32 = mythic_roundf((cx0 - ws->f[0]) * sc);
     var pressed: bool = r.hovered && ui->in.mouse_pressed[1];
@@ -533,10 +622,13 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
         var n: int32 = (ui->click_count - 1) % 3 + 1;
         if (n == 2) {
           word_at(buf, off, &wa, &wb);
-          e->word_a = wa; e->word_b = wb;
-          e->anchor = wa; e->cursor = wb;
+          e->word_a = wa;
+          e->word_b = wb;
+          e->anchor = wa;
+          e->cursor = wb;
         } else if (n == 3) {
-          e->anchor = 0; e->cursor = buf->len;
+          e->anchor = 0;
+          e->cursor = buf->len;
         } else {
           e->cursor = off;
           if ((ui->in.mods & MYTHIC_MOD_SHIFT) == 0) { e->anchor = off; }
@@ -550,14 +642,20 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
           e->cursor = off;
         } else if (e->drag_mode == 2) {
           word_at(buf, off, &wa, &wb);
-          if (wa < e->word_a) { e->anchor = e->word_b; e->cursor = wa; }
+          if (wa < e->word_a) {
+            e->anchor = e->word_b;
+            e->cursor = wa;
+          }
           else {
             e->anchor = e->word_a;
             e->cursor = e->word_b;
             if (wb > e->word_b) { e->cursor = wb; }
           }
         }
-        if (e->cursor != old) { e->run_kind = RUN_NONE; touch(ui); }
+        if (e->cursor != old) {
+          e->run_kind = RUN_NONE;
+          touch(ui);
+        }
       }
     }
     var typed: string = mythic_take_text(ui);
@@ -569,7 +667,10 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
     var kept: int64 = 0;
     for i: int64 in 0..keys->len {
       var k: MythicKeyEvent = keys->data[i];
-      if (!edit_key(ui, buf, k, o.read_only, &changed, &submitted)) { keys->data[kept] = k; kept = kept + 1; }
+      if (!edit_key(ui, buf, k, o.read_only, &changed, &submitted)) {
+        keys->data[kept] = k;
+        kept = kept + 1;
+      }
     }
     keys->len = kept;
   }
@@ -578,7 +679,10 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
     var l2: MythicTextLayout* = mythic_text_layout(ui->fonts, sp, buf_view(buf));
     var cx: float32 = 0.0;
     var tw: float32 = 0.0;
-    if (buf->len > 0) { cx = mythic_text_caret_pos(l2, e->cursor).x / sc; tw = l2->width / sc; }
+    if (buf->len > 0) {
+      cx = mythic_text_caret_pos(l2, e->cursor).x / sc;
+      tw = l2->width / sc;
+    }
     var s: float32 = ws->f[0];
     if (cx - s < 2.0) { s = cx - 2.0; }
     if (cx - s > cw - 2.0) { s = cx - cw + 2.0; }
@@ -593,8 +697,10 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
   if (r.hovered) { ht = 1.0; }
   var ft: float32 = 0.0;
   if (focused) { ft = 1.0; }
-  var h: float32 = mythic_anim_smooth(ui, id, 0 | MYTHIC_ANIM_COLOR, ht, m->hover_in_tau, m->hover_out_tau);
-  var f: float32 = mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ft, m->focus_tau, m->focus_tau);
+  var h: float32 =
+      mythic_anim_smooth(ui, id, 0 | MYTHIC_ANIM_COLOR, ht, m->hover_in_tau, m->hover_out_tau);
+  var f: float32 =
+      mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ft, m->focus_tau, m->focus_tau);
   var d: InputPaint* = (InputPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(InputPaint));
   d->text = mythic_arena_str(ui->arena, buf_view(buf));
   d->placeholder = mythic_arena_str(ui->arena, o.placeholder);
@@ -610,7 +716,11 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
   var fb: uint32 = c->input_border_focus;
   var glow: uint32 = c->focus_glow;
   d->border = mythic_color_lerp(c->border_default, c->border_strong, h);
-  if (o.error) { d->border = c->danger; fb = c->danger; glow = c->danger_glow; }
+  if (o.error) {
+    d->border = c->danger;
+    fb = c->danger;
+    glow = c->danger_glow;
+  }
   d->border = mythic_color_lerp(d->border, fb, f);
   d->halo = alpha_mul(glow, f);
   d->fg = c->text_primary;
@@ -630,7 +740,10 @@ export fn mythic_text_input_ex(ui: MythicUi*, label: string, buf: MythicTextBuf*
     d->sel_hi = sel_hi(e);
     d->sel = c->selection_inactive;
     if (focused) { d->sel = c->selection; }
-    if (dis) { d->sel_lo = 0; d->sel_hi = 0; }
+    if (dis) {
+      d->sel_lo = 0;
+      d->sel_hi = 0;
+    }
   }
   d->caret = c->caret;
   if (focused && own && !o.read_only) { d->caret_a = caret_alpha(ui); }

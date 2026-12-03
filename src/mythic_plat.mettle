@@ -1,4 +1,4 @@
-// mythic_plat: selects the native platform at compile time; headless is always compiled.
+// picks the native platform at compile time, and always builds headless
 import "mythic_types";
 import "mythic_plat_x11.mettle" if linux;
 import "mythic_plat_win32.mettle" if windows;

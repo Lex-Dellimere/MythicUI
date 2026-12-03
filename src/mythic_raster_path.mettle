@@ -1,11 +1,19 @@
-// mythic_raster_path: signed-area coverage accumulation (font-rs style) for glyphs and paths.
+// signed area coverage accumulation, in the font-rs style, for glyphs and paths
 import "mythic_types";
 
-export struct MythicAccum { w: int32; h: int32; stride: int32; acc: float32*; cap: int64; }
+export struct MythicAccum {
+  w: int32;
+  h: int32;
+  stride: int32;
+  acc: float32*;
+  cap: int64;
+}
 
-/// Prepares a zeroed w x h accumulation buffer (capacity is kept between uses).
+/// zeroes a w x h buffer and keeps its capacity
 export fn mythic_r_acc_reset(a: MythicAccum*, w: int32, h: int32) {
-  a->w = w; a->h = h; a->stride = w + 2;
+  a->w = w;
+  a->h = h;
+  a->stride = w + 2;
   var need: int64 = (int64)a->stride * (int64)(h + 1);
   if (need > a->cap) {
     if (a->acc != 0) { free((rawptr)a->acc); }
@@ -23,7 +31,7 @@ fn floori(x: float32) -> int32 {
   return i;
 }
 
-/// Accumulates the line (x0,y0)-(x1,y1) in buffer pixel coordinates. A line leaving the buffer sideways is split at x = 0 and x = w,
+/// in buffer pixels. A line leaving the buffer sideways is split at x = 0 and x = w,
 /// so clamping each piece's x is exact.
 export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) { return; }
@@ -33,22 +41,33 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
     return;
   }
   var dx: float32 = x1 - x0;
-  var ta: float32 = 2.0; var xa: float32 = 0.0;
-  var tb: float32 = 2.0; var xb: float32 = maxx;
+  var ta: float32 = 2.0;
+  var xa: float32 = 0.0;
+  var tb: float32 = 2.0;
+  var xb: float32 = maxx;
   if ((x0 < 0.0 && x1 > 0.0) || (x0 > 0.0 && x1 < 0.0)) { ta = (0.0 - x0) / dx; }
   if ((x0 < maxx && x1 > maxx) || (x0 > maxx && x1 < maxx)) { tb = (maxx - x0) / dx; }
-  if (tb < ta) { var tt: float32 = ta; ta = tb; tb = tt; xa = maxx; xb = 0.0; }
+  if (tb < ta) {
+    var tt: float32 = ta;
+    ta = tb;
+    tb = tt;
+    xa = maxx;
+    xb = 0.0;
+  }
   var dy: float32 = y1 - y0;
-  var px: float32 = x0; var py: float32 = y0;
+  var px: float32 = x0;
+  var py: float32 = y0;
   if (ta < 1.0) {
     var qy: float32 = y0 + ta * dy;
     acc_piece(a, px, py, xa, qy);
-    px = xa; py = qy;
+    px = xa;
+    py = qy;
   }
   if (tb < 1.0) {
     var ry: float32 = y0 + tb * dy;
     acc_piece(a, px, py, xb, ry);
-    px = xb; py = ry;
+    px = xb;
+    py = ry;
   }
   acc_piece(a, px, py, x1, y1);
 }
@@ -56,15 +75,37 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
 fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) { return; }
   var dir: float32 = 1.0;
-  var ax: float32 = x0; var ay: float32 = y0; var bx: float32 = x1; var by: float32 = y1;
-  if (y0 > y1) { dir = -1.0; ax = x1; ay = y1; bx = x0; by = y0; }
+  var ax: float32 = x0;
+  var ay: float32 = y0;
+  var bx: float32 = x1;
+  var by: float32 = y1;
+  if (y0 > y1) {
+    dir = -1.0;
+    ax = x1;
+    ay = y1;
+    bx = x0;
+    by = y0;
+  }
   var maxx: float32 = (float32)a->w;
-  if (ax < 0.0) { ax = 0.0; } if (bx < 0.0) { bx = 0.0; }
-  if (ax > maxx) { ax = maxx; } if (bx > maxx) { bx = maxx; }
+  if (ax < 0.0) {
+    ax = 0.0;
+  }
+  if (bx < 0.0) {
+    bx = 0.0;
+  }
+  if (ax > maxx) {
+    ax = maxx;
+  }
+  if (bx > maxx) {
+    bx = maxx;
+  }
   var dxdy: float32 = (bx - ax) / (by - ay);
   var x: float32 = ax;
   var ystart: int32 = floori(ay);
-  if (ay < 0.0) { x = x - ay * dxdy; ystart = 0; }
+  if (ay < 0.0) {
+    x = x - ay * dxdy;
+    ystart = 0;
+  }
   var yend: int32 = floori(by);
   if ((float32)yend < by) { yend = yend + 1; }
   if (yend > a->h) { yend = a->h; }
@@ -74,16 +115,36 @@ fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32
   while (y < yend) {
     var ls: int64 = (int64)y * (int64)stride;
     var fy: float32 = (float32)y;
-    var top: float32 = fy; if (ay > top) { top = ay; }
-    var bot: float32 = fy + 1.0; if (by < bot) { bot = by; }
+    var top: float32 = fy;
+    if (ay > top) {
+      top = ay;
+    }
+    var bot: float32 = fy + 1.0;
+    if (by < bot) {
+      bot = by;
+    }
     var dy: float32 = bot - top;
     var xnext: float32 = x + dxdy * dy;
-    // both ends were clamped to [0, w]; stepping can still round to about -1e-7 and index acc[-1], so clamp the stepped values too
-    if (x < 0.0) { x = 0.0; } if (x > maxx) { x = maxx; }
-    if (xnext < 0.0) { xnext = 0.0; } if (xnext > maxx) { xnext = maxx; }
+    // the ends are in [0, w], but a step can round to about -1e-7 and index acc[-1]
+    if (x < 0.0) {
+      x = 0.0;
+    }
+    if (x > maxx) {
+      x = maxx;
+    }
+    if (xnext < 0.0) {
+      xnext = 0.0;
+    }
+    if (xnext > maxx) {
+      xnext = maxx;
+    }
     var d: float32 = dy * dir;
-    var xa: float32 = x; var xb: float32 = xnext;
-    if (xa > xb) { xa = xnext; xb = x; }
+    var xa: float32 = x;
+    var xb: float32 = xnext;
+    if (xa > xb) {
+      xa = xnext;
+      xb = x;
+    }
     var xaf: float32 = (float32)floori(xa);
     var xai: int32 = (int32)xaf;
     var xbi: int32 = floori(xb);
@@ -106,7 +167,10 @@ fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32
         var a1: float32 = s * (1.5 - x0f);
         acc[ls + (int64)xai + 1] += d * (a1 - a0);
         var xi: int32 = xai + 2;
-        while (xi < xbi - 1) { acc[ls + (int64)xi] += d * s; xi = xi + 1; }
+        while (xi < xbi - 1) {
+          acc[ls + (int64)xi] += d * s;
+          xi = xi + 1;
+        }
         var a2: float32 = a1 + (float32)(xbi - xai - 3) * s;
         acc[ls + (int64)xbi - 1] += d * (1.0 - a2 - am);
       }
@@ -117,14 +181,26 @@ fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32
   }
 }
 
-/// Accumulates a quadratic bezier, flattened adaptively (font-rs tolerance rule).
-export fn mythic_r_acc_quad(a: MythicAccum*, x0: float32, y0: float32, cx: float32, cy: float32, x1: float32, y1: float32) {
+/// flattened adaptively with the font-rs tolerance rule
+export fn mythic_r_acc_quad(
+  a: MythicAccum*,
+  x0: float32,
+  y0: float32,
+  cx: float32,
+  cy: float32,
+  x1: float32,
+  y1: float32
+) {
   var ddx: float32 = x0 - 2.0 * cx + x1;
   var ddy: float32 = y0 - 2.0 * cy + y1;
   var devsq: float32 = ddx * ddx + ddy * ddy;
-  if (devsq < 0.333) { mythic_r_acc_line(a, x0, y0, x1, y1); return; }
+  if (devsq < 0.333) {
+    mythic_r_acc_line(a, x0, y0, x1, y1);
+    return;
+  }
   var n: int32 = 1 + (int32)mythic_sqrtf(mythic_sqrtf(3.0 * devsq));
-  var px: float32 = x0; var py: float32 = y0;
+  var px: float32 = x0;
+  var py: float32 = y0;
   var inv: float32 = 1.0 / (float32)n;
   for i: int32 in 1..n {
     var t: float32 = (float32)i * inv;
@@ -132,12 +208,13 @@ export fn mythic_r_acc_quad(a: MythicAccum*, x0: float32, y0: float32, cx: float
     var qx: float32 = mt * mt * x0 + 2.0 * mt * t * cx + t * t * x1;
     var qy: float32 = mt * mt * y0 + 2.0 * mt * t * cy + t * t * y1;
     mythic_r_acc_line(a, px, py, qx, qy);
-    px = qx; py = qy;
+    px = qx;
+    py = qy;
   }
   mythic_r_acc_line(a, px, py, x1, y1);
 }
 
-/// Prefix-sums each row and writes 8-bit coverage (nonzero rule) into out[y*out_stride + x].
+/// nonzero rule, 8-bit coverage into out[y * out_stride + x]
 export fn mythic_r_acc_to_a8(a: MythicAccum*, out: uint8*, out_stride: int32) {
   for y: int32 in 0..a->h {
     var s: float32 = 0.0;

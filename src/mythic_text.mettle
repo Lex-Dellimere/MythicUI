@@ -1,4 +1,4 @@
-// mythic_text: shaping, measuring, line breaking and emission, in device px.
+// shaping, measuring, line breaking and emission, in device px
 import "mythic_types";
 import "mythic_utf8";
 import "mythic_ttf";
@@ -6,11 +6,30 @@ import "mythic_fonts";
 import "mythic_glyph";
 import "mythic_dl";
 
-export struct MythicTextSpec { font: int32; size_px: float32; line_height_px: float32; tracking_px: float32;
-                             flags: int32; max_width: float32; max_lines: int32; align: int32; }  // max_width 0 = none
-export struct MythicTextLayout { width: float32; height: float32; min_width: float32; line_count: int32;
-                               glyph_count: int32; glyphs: MythicGlyphPos*; offsets: int32*;   // byte offset per glyph
-                               line_first: int32*; line_baseline: float32*; }                // relative to layout origin
+export struct MythicTextSpec {
+  font: int32;
+  size_px: float32;
+  line_height_px: float32;
+  tracking_px: float32;
+                             // max_width 0 = none
+                             flags: int32;
+                             max_width: float32;
+                             max_lines: int32;
+                             align: int32;
+                             }
+export struct MythicTextLayout {
+  width: float32;
+  height: float32;
+  min_width: float32;
+  line_count: int32;
+                               // byte offset per glyph
+                               glyph_count: int32;
+                               glyphs: MythicGlyphPos*;
+                               offsets: int32*;
+                               // relative to layout origin
+                               line_first: int32*;
+                               line_baseline: float32*;
+                               }
 
 fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float32 {
   var s: float32 = spec.size_px / (float32)t->upem;
@@ -22,18 +41,28 @@ fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float3
   return (lh - nat) * 0.5 + asc;     // unrounded baseline offset within a line box
 }
 
-struct TItem { g: int32; cp: uint32; off: int32; kern: float32; adv: float32; dx: float32; x: float32; }
+struct TItem {
+  g: int32;
+  cp: uint32;
+  off: int32;
+  kern: float32;
+  adv: float32;
+  dx: float32;
+  x: float32;
+}
 
 var g_mythic_text_items: MythicVec<TItem>;
 var g_mythic_text_lines: MythicVec<int32>;
 var g_mythic_text_lw: MythicVec<float32>;
 
-fn is_space(cp: uint32) -> bool { return cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0; }
+fn is_space(cp: uint32) -> bool {
+  return cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0;
+}
 fn is_break_after(cp: uint32) -> bool {
   return is_space(cp) || cp == (uint32)45 || cp == (uint32)47 || cp == (uint32)0x2014;
 }
 
-// Right edge of line [a, e) (items have x set), excluding '\n' and, when `hang`, trailing spaces.
+// right edge of line [a, e), without '\n' and, with hang, trailing spaces
 fn line_right(it: TItem*, a: int32, e: int32, hang: bool) -> float32 {
   var k: int32 = e - 1;
   while (k >= a && (it[k].g < 0 || (hang && is_space(it[k].cp)))) { k = k - 1; }
@@ -68,10 +97,19 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     var at: int64 = i;
     i = mythic_utf8_decode(s, len, i, &cp);
     var e: TItem* = &it[k];
-    e->cp = cp; e->off = (int32)at; e->kern = 0.0; e->dx = 0.0; e->x = 0.0;
+    e->cp = cp;
+    e->off = (int32)at;
+    e->kern = 0.0;
+    e->dx = 0.0;
+    e->x = 0.0;
     if (cp == (uint32)10) {
-      e->g = -1; e->adv = 0.0; prev = -1;
-      if (word_x >= 0.0) { min_w = mythic_maxf(min_w, pen - tr - word_x); word_x = -1.0; }
+      e->g = -1;
+      e->adv = 0.0;
+      prev = -1;
+      if (word_x >= 0.0) {
+        min_w = mythic_maxf(min_w, pen - tr - word_x);
+        word_x = -1.0;
+      }
       pen = 0.0;
       k = k + 1;
       continue;
@@ -79,11 +117,18 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     var g: int32 = mythic_ttf_glyph_index(t, cp);
     if (prev >= 0) { e->kern = (float32)mythic_ttf_kern(t, prev, g) * sc; }
     var adv: float32 = (float32)mythic_ttf_advance(t, g) * sc;
-    if (tabular && cp >= (uint32)48 && cp <= (uint32)57) { e->dx = (fig_adv - adv) * 0.5; adv = fig_adv; }
-    e->g = g; e->adv = adv;
+    if (tabular && cp >= (uint32)48 && cp <= (uint32)57) {
+      e->dx = (fig_adv - adv) * 0.5;
+      adv = fig_adv;
+    }
+    e->g = g;
+    e->adv = adv;
     pen = pen + e->kern;
     if (is_space(cp)) {
-      if (word_x >= 0.0) { min_w = mythic_maxf(min_w, pen - tr - word_x); word_x = -1.0; }
+      if (word_x >= 0.0) {
+        min_w = mythic_maxf(min_w, pen - tr - word_x);
+        word_x = -1.0;
+      }
     } else if (word_x < 0.0) { word_x = pen; }
     pen = pen + adv + tr;
     prev = g;
@@ -99,9 +144,15 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
   while (j < n) {
     var e2: TItem* = &it[j];
     if (e2->g < 0) {
-      e2->x = x - tr; if (j == a) { e2->x = 0.0; }
-      a = j + 1; brk = -1; x = 0.0;
-      ls[nl] = a; nl = nl + 1;
+      e2->x = x - tr;
+      if (j == a) {
+        e2->x = 0.0;
+      }
+      a = j + 1;
+      brk = -1;
+      x = 0.0;
+      ls[nl] = a;
+      nl = nl + 1;
       j = j + 1;
       continue;
     }
@@ -110,8 +161,11 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     if (wrap && j > a && !is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
       var na: int32 = j;
       if (brk > a && brk <= j) { na = brk; }
-      a = na; brk = -1; x = 0.0;
-      ls[nl] = a; nl = nl + 1;
+      a = na;
+      brk = -1;
+      x = 0.0;
+      ls[nl] = a;
+      nl = nl + 1;
       j = a;
       continue;
     }
@@ -227,9 +281,13 @@ fn spec_key(spec: MythicTextSpec, s: uint8*, len: int64) -> uint64 {
   return h | (uint64)1;
 }
 
-/// Shapes and lays out text (cached by text bytes and spec); valid this frame and the next, and the text bytes are not retained.
-/// glyphs[glyph_count] and offsets[glyph_count] are an end sentinel; '\n' has a glyph entry with glyph = -1.
-export fn mythic_text_layout(f: MythicFonts*, spec: MythicTextSpec, text: string) -> MythicTextLayout* {  // cached; valid this frame
+/// cached by text bytes and spec, valid this frame and the next. The text is not kept. The
+/// arrays end at glyphs[glyph_count] and offsets[glyph_count], and '\n' has glyph -1.
+export fn mythic_text_layout(
+  f: MythicFonts*,
+  spec: MythicTextSpec,
+  text: string
+) -> MythicTextLayout* {
   var len: int64 = (int64)text.length;
   var s: uint8* = (uint8*)text.chars;
   var key: uint64 = spec_key(spec, s, len);
@@ -245,27 +303,40 @@ export fn mythic_text_layout(f: MythicFonts*, spec: MythicTextSpec, text: string
   return l;
 }
 
-/// Width of the widest line of `text` (device px). Uses the layout cache.
+/// device px, through the layout cache
 export fn mythic_text_width(f: MythicFonts*, spec: MythicTextSpec, text: string) -> float32 {
   return mythic_text_layout(f, spec, text)->width;
 }
 
-/// Appends one GLYPHS command. Baselines snap to y = round(origin.y) + line baseline; `darken` selects the small-size text gamma.
-export fn mythic_text_emit(dl: MythicDrawList*, f: MythicFonts*, l: MythicTextLayout*, spec: MythicTextSpec, origin: MythicVec2, color: uint32, darken: bool) {
+/// baselines snap to round(origin.y) plus the line baseline. darken picks the small text gamma.
+export fn mythic_text_emit(
+  dl: MythicDrawList*,
+  f: MythicFonts*,
+  l: MythicTextLayout*,
+  spec: MythicTextSpec,
+  origin: MythicVec2,
+  color: uint32,
+  darken: bool
+) {
   if (l == 0 || l->glyph_count == 0 || (color >> (uint32)24) == (uint32)0) { return; }
   var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
   var sc: float32 = spec.size_px / (float32)t->upem;
   var oy: float32 = mythic_roundf(origin.y);
   var first: int32 = (int32)dl->glyphs.len;
-  var x0: float32 = 1.0e9; var x1: float32 = -1.0e9; var b0: float32 = 1.0e9; var b1: float32 = -1.0e9;
+  var x0: float32 = 1.0e9;
+  var x1: float32 = -1.0e9;
+  var b0: float32 = 1.0e9;
+  var b1: float32 = -1.0e9;
   for i: int32 in 0..l->glyph_count {
     var gp: MythicGlyphPos = l->glyphs[i];
     if (gp.glyph < 0) { continue; }
     gp.x = gp.x + origin.x;
     gp.y = gp.y + oy;
     mythic_vec_push<MythicGlyphPos>(&dl->glyphs, gp);
-    x0 = mythic_minf(x0, gp.x); x1 = mythic_maxf(x1, gp.x);
-    b0 = mythic_minf(b0, gp.y); b1 = mythic_maxf(b1, gp.y);
+    x0 = mythic_minf(x0, gp.x);
+    x1 = mythic_maxf(x1, gp.x);
+    b0 = mythic_minf(b0, gp.y);
+    b1 = mythic_maxf(b1, gp.y);
   }
   var count: int32 = (int32)dl->glyphs.len - first;
   if (count == 0) { return; }
@@ -274,7 +345,10 @@ export fn mythic_text_emit(dl: MythicDrawList*, f: MythicFonts*, l: MythicTextLa
   var bx1: float32 = mythic_ceilf(x1 + (float32)t->x_max * sc) + 2.0;
   var by0: float32 = mythic_floorf(b0 - (float32)t->y_max * sc) - 1.0;
   var by1: float32 = mythic_ceilf(b1 - (float32)t->y_min * sc) + 1.0;
-  p->x = bx0; p->y = by0; p->w = bx1 - bx0; p->h = by1 - by0;
+  p->x = bx0;
+  p->y = by0;
+  p->w = bx1 - bx0;
+  p->h = by1 - by0;
   p->color = color;
   p->a = spec.size_px;
   if (darken) { p->b = 1.0; }
@@ -283,15 +357,16 @@ export fn mythic_text_emit(dl: MythicDrawList*, f: MythicFonts*, l: MythicTextLa
   p->count = count;
 }
 
-/// Byte offset of the caret position nearest to `p` (layout-relative device px).
+/// p is in layout-relative device px
 export fn mythic_text_offset_at(l: MythicTextLayout*, p: MythicVec2) -> int64 {
   if (l == 0 || l->line_count == 0) { return 0; }
   var line: int32 = 0;
-  while (line + 1 < l->line_count && p.y >= (l->line_baseline[line] + l->line_baseline[line + 1]) * 0.5 + 0.0) {
+  while (line + 1 < l->line_count
+      && p.y >= (l->line_baseline[line] + l->line_baseline[line + 1]) * 0.5 + 0.0) {
     line = line + 1;
   }
   var a: int32 = l->line_first[line];
-  var b: int32 = l->line_first[line + 1];   // exclusive; for the last line this is the sentinel
+  var b: int32 = l->line_first[line + 1];   // exclusive, the sentinel on the last line
   var i: int32 = a;
   while (i < b) {
     var nx: float32 = l->glyphs[i + 1].x;
@@ -302,8 +377,8 @@ export fn mythic_text_offset_at(l: MythicTextLayout*, p: MythicVec2) -> int64 {
   return (int64)l->offsets[b];
 }
 
-/// Caret position (x, baseline) for a byte offset (layout-relative device px).
-export fn mythic_text_caret_pos(l: MythicTextLayout*, offset: int64) -> MythicVec2 {   // x, baseline
+/// x and baseline in layout-relative device px
+export fn mythic_text_caret_pos(l: MythicTextLayout*, offset: int64) -> MythicVec2 {  // x, baseline
   var v: MythicVec2;
   if (l == 0) { return v; }
   var i: int32 = 0;

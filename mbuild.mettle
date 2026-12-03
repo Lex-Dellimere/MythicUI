@@ -1,4 +1,4 @@
-// MythicUI: the library lives in src/ and is imported as "mythic/mythic"; `mbuild build` builds the showcase.
+// apps import the library in src/ as "mythic/mythic". mbuild build builds the showcase.
 import "mbuild/api";
 
 fn project() {
@@ -10,7 +10,7 @@ fn project() {
   mb_agents(false);
   mb_bin("showcase", "examples/showcase/showcase.mettle");
   mb_on("linux");
-  mb_link_libs("c");          // dlopen: Glint loads libEGL / libGL at run time
+  mb_link_libs("c");          // Glint loads libEGL and libGL with dlopen at run time
   mb_on("");
 }
 

@@ -1,4 +1,4 @@
-// mythic_png: PNG writer (stored deflate) for goldens; 8-bit RGBA from 0xAARRGGBB pixels.
+// PNG writer with stored deflate, 8-bit RGBA from 0xAARRGGBB pixels
 import "std/io";
 import "mythic_types";
 
@@ -27,8 +27,10 @@ export fn mythic_crc32(p: uint8*, n: int64) -> uint32 {
 }
 
 fn put32(p: uint8*, v: uint32) {
-  p[0] = (uint8)(v >> (uint32)24); p[1] = (uint8)(v >> (uint32)16);
-  p[2] = (uint8)(v >> (uint32)8); p[3] = (uint8)v;
+  p[0] = (uint8)(v >> (uint32)24);
+  p[1] = (uint8)(v >> (uint32)16);
+  p[2] = (uint8)(v >> (uint32)8);
+  p[3] = (uint8)v;
 }
 
 fn chunk(fp: cstring, buf: uint8*, len: int64) -> bool {
@@ -39,7 +41,7 @@ fn chunk(fp: cstring, buf: uint8*, len: int64) -> bool {
 
 export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride: int32) -> bool {
   if (w <= 0 || h <= 0) { return false; }
-  // nul-terminated copy of the path (the caller's string is not retained)
+  // nul-terminated copy, since the caller's string is not kept
   var pl: int64 = (int64)path.length;
   var cpath: uint8* = (uint8*)malloc(pl + 1);
   memcpy((rawptr)cpath, (rawptr)path.chars, pl);
@@ -56,16 +58,29 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
   var sig: uint8[8] = [137, 80, 78, 71, 13, 10, 26, 10];
   ok = ok && fwrite((cstring)&sig[0], 1, 8, fp) == 8;
   var hd: uint8* = buf;
-  hd[4] = (uint8)73; hd[5] = (uint8)72; hd[6] = (uint8)68; hd[7] = (uint8)82;   // IHDR
-  put32(hd + 8, (uint32)w); put32(hd + 12, (uint32)h);
-  hd[16] = (uint8)8; hd[17] = (uint8)6; hd[18] = (uint8)0; hd[19] = (uint8)0; hd[20] = (uint8)0;
+  // IHDR
+  hd[4] = (uint8)73;
+  hd[5] = (uint8)72;
+  hd[6] = (uint8)68;
+  hd[7] = (uint8)82;
+  put32(hd + 8, (uint32)w);
+  put32(hd + 12, (uint32)h);
+  hd[16] = (uint8)8;
+  hd[17] = (uint8)6;
+  hd[18] = (uint8)0;
+  hd[19] = (uint8)0;
+  hd[20] = (uint8)0;
   ok = ok && chunk(fp, hd, 13);
   var d: uint8* = buf + 8;
-  d[0] = (uint8)0x78; d[1] = (uint8)0x01;
+  d[0] = (uint8)0x78;
+  d[1] = (uint8)0x01;
   var o: int64 = 2;
-  var a1: uint32 = 1; var a2: uint32 = 0;
+  var a1: uint32 = 1;
+  var a2: uint32 = 0;
   var remaining: int64 = raw;
-  var y: int32 = 0; var col: int64 = 0;   // position in the raw (filtered) stream
+  // position in the filtered stream
+  var y: int32 = 0;
+  var col: int64 = 0;
   while (remaining > 0) {
     var n: int64 = remaining;
     if (n > 65535) { n = 65535; }
@@ -73,8 +88,10 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
     var last: uint8 = 0;
     if (remaining == 0) { last = 1; }
     d[o] = last;
-    d[o + 1] = (uint8)(n & 255); d[o + 2] = (uint8)(n >> 8);
-    d[o + 3] = (uint8)(~n & 255); d[o + 4] = (uint8)((~n >> 8) & 255);
+    d[o + 1] = (uint8)(n & 255);
+    d[o + 2] = (uint8)(n >> 8);
+    d[o + 3] = (uint8)(~n & 255);
+    d[o + 4] = (uint8)((~n >> 8) & 255);
     o = o + 5;
     var k: int64 = 0;
     while (k < n) {
@@ -93,15 +110,26 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
       a2 = (a2 + a1) % (uint32)65521;
       o = o + 1;
       col = col + 1;
-      if (col == rowlen) { col = 0; y = y + 1; }
+      if (col == rowlen) {
+        col = 0;
+        y = y + 1;
+      }
       k = k + 1;
     }
   }
   put32(d + o, (a2 << (uint32)16) | a1);
   o = o + 4;
-  buf[4] = (uint8)73; buf[5] = (uint8)68; buf[6] = (uint8)65; buf[7] = (uint8)84;   // IDAT
+  // IDAT
+  buf[4] = (uint8)73;
+  buf[5] = (uint8)68;
+  buf[6] = (uint8)65;
+  buf[7] = (uint8)84;
   ok = ok && chunk(fp, buf, o);
-  buf[4] = (uint8)73; buf[5] = (uint8)69; buf[6] = (uint8)78; buf[7] = (uint8)68;   // IEND
+  // IEND
+  buf[4] = (uint8)73;
+  buf[5] = (uint8)69;
+  buf[6] = (uint8)78;
+  buf[7] = (uint8)68;
   ok = ok && chunk(fp, buf, 0);
   free((rawptr)buf);
   fclose(fp);

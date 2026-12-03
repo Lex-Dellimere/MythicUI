@@ -1,4 +1,4 @@
-// mythic_app: window and loop: wait, input, frame callback with settle passes, layout, paint, render dirty tiles, present.
+// window and main loop
 import "std/mem";
 import "std/io";
 import "mythic_base";
@@ -16,47 +16,66 @@ import "mythic_paint";
 import "mythic_render_gl";
 import "glint/glint";
 
-export struct MythicAppDesc { title: string; width: float32; height: float32; min_width: float32;
-                            min_height: float32; dark: bool;   // 0 sizes => 960x640, min 480x360
-                            reduced_motion: bool;               // movement snaps, color fades <= 80 ms
-                            renderer: int32; }                  // MYTHIC_RENDERER_*; env MYTHIC_RENDERER=cpu|gl wins
+export struct MythicAppDesc {
+  title: string;
+  // 0 means 960x640
+  width: float32;
+  height: float32;
+  // 0 means 480x360
+  min_width: float32;
+  min_height: float32;
+  dark: bool;
+  reduced_motion: bool;                     // movement snaps, fades take at most 80 ms
+  renderer: int32;                          // MYTHIC_RENDERER_*, env MYTHIC_RENDERER=cpu|gl wins
+}
 
-// AUTO: OpenGL on native windows when it works, else the CPU renderer; headless apps use the CPU
-// renderer unless GL is asked for. A GL request that fails also falls back to the CPU.
+// AUTO uses GL on native windows and the CPU when headless. Failed GL falls back to the CPU.
 export const MYTHIC_RENDERER_AUTO: int32 = 0;
 export const MYTHIC_RENDERER_CPU: int32 = 1;
 export const MYTHIC_RENDERER_GL: int32 = 2;
 
 export struct MythicApp {
-  plat: MythicPlatform*; ui: MythicUi*; renderer: MythicRenderer*; dl: MythicDrawList; headless: bool;
-  fonts: MythicFonts*; images: MythicImages*;
-  frame_fn: fn(MythicUi*, rawptr) -> void; ud: rawptr;   // for the platform refresh hook
-  frames: int64;               // rendered frames
+  plat: MythicPlatform*;
+  ui: MythicUi*;
+  renderer: MythicRenderer*;
+  dl: MythicDrawList;
+  headless: bool;
+  fonts: MythicFonts*;
+  images: MythicImages*;
+  // for the platform refresh hook
+  frame_fn: fn(MythicUi*, rawptr) -> void;
+  ud: rawptr;
+  frames: int64;
   running: bool;
   first: bool;
   force_full: bool;
-  held: MythicEvent; has_held: bool;   // mouse-button trickle
+  // button event held for the next frame
+  held: MythicEvent;
+  has_held: bool;
   cursor_sent: int32;
-  fb_w: int32; fb_h: int32;
+  fb_w: int32;
+  fb_h: int32;
   last_dirty: int32;
   exit_code: int32;
-  gl: MythicGLRenderer*; glctx: GlintContext*;   // 0 = CPU renderer
-  gl_ready: bool;              // the GL program has linked: GL draws (until then the CPU renderer does)
-  gl_asked: bool;              // GL was asked for explicitly (say why on stderr if it goes)
-  gl_due: bool;                // native window: open the GL context once the first CPU frame is up
+  // 0 = CPU renderer
+  gl: MythicGLRenderer*;
+  glctx: GlintContext*;
+  gl_ready: bool;        // the CPU draws until the shaders link
+  gl_asked: bool;        // asked for explicitly, so a failure is reported on stderr
+  gl_due: bool;          // open GL once the first CPU frame is up
   gl_cfg: GlintConfig;
-  hidden: bool;                // nothing of the window shows (mythic_plat_hidden): frames skip drawing
-  hidden_skipped: bool;        // a frame was not drawn while hidden: the next shown frame is drawn in full
+  hidden: bool;          // frames skip drawing while the window is not visible
+  hidden_skipped: bool;  // a frame was skipped, so the next visible one draws in full
 }
 
-// While the window is hidden, timer frames come at most this often and draw nothing; input still runs a frame at once.
+// while hidden, timer frames come at most this often and draw nothing. Input still runs a frame.
 const MYTHIC_HIDDEN_FRAME_MS: int32 = 100;
 
 fn gl_on(app: MythicApp*) -> bool { return app->gl != 0 && app->gl_ready; }
 
 fn gl_pending(app: MythicApp*) -> bool { return app->gl_due || (app->gl != 0 && !app->gl_ready); }
 
-// MYTHIC_GL_TEST=wait=N,lost=N,fail: test hook for the GL handoff and fallback, read once
+// test hook for the GL handoff and fallback: MYTHIC_GL_TEST=wait=N,lost=N,fail
 fn env_int(b: MythicBytes, key: string) -> int32 {
   var k: int64 = (int64)key.length;
   var i: int64 = 0;
@@ -69,7 +88,10 @@ fn env_int(b: MythicBytes, key: string) -> int32 {
       var p: int64 = i + k;
       if (p < b.len && b.data[p] == (uint8)61) {                    // '='
         p = p + 1;
-        while (p < b.len && b.data[p] >= (uint8)48 && b.data[p] <= (uint8)57) { v = v * 10 + (int32)(b.data[p] - (uint8)48); p = p + 1; }
+        while (p < b.len && b.data[p] >= (uint8)48 && b.data[p] <= (uint8)57) {
+          v = v * 10 + (int32)(b.data[p] - (uint8)48);
+          p = p + 1;
+        }
         return v;
       }
       return 1;
@@ -133,7 +155,11 @@ fn renderer_line(app: MythicApp*, why: cstring, asked: bool) {
     fwrite(why, 1, n, get_stderr());
     print_err("\n");
   }
-  if (ui->trace) { print("trace: renderer cpu ("); trace_cstr(why); println(")"); }
+  if (ui->trace) {
+    print("trace: renderer cpu (");
+    trace_cstr(why);
+    println(")");
+  }
 }
 
 fn gl_drop(app: MythicApp*) {
@@ -146,8 +172,7 @@ fn gl_drop(app: MythicApp*) {
   app->force_full = true;
 }
 
-// opens the context and starts the shader build (headless: at creation; a window: after its
-// first frame, so the ~100 ms of driver start-up is not spent on a blank window)
+// A window opens GL after its first frame, so the ~100 ms driver start is not a blank window.
 fn gl_open(app: MythicApp*) {
   var why: cstring = "";
   var ui: MythicUi* = app->ui;
@@ -156,14 +181,18 @@ fn gl_open(app: MythicApp*) {
   if (app->glctx == 0) { why = glint_error(); }
   else {
     app->gl = mythic_gl_create_async(app->glctx, app->fonts, app->images, app->headless);
-    if (app->gl == 0) { why = mythic_gl_error(); glint_close(app->glctx); app->glctx = (GlintContext*)0; }
+    if (app->gl == 0) {
+      why = mythic_gl_error();
+      glint_close(app->glctx);
+      app->glctx = (GlintContext*)0;
+    }
     else { gl_test_env(app); }
   }
   renderer_line(app, why, app->gl_asked);
   if (app->gl != 0 && ui->trace) { println("trace: gl program compiling"); }
 }
 
-// while GL starts the CPU renderer draws; true when that just ended (a full frame is due)
+// true when GL just took over from the CPU renderer, so a full frame is due
 fn gl_poll(app: MythicApp*) -> bool {
   if (app->gl_due) {
     if (app->frames == 0) { return false; }
@@ -171,21 +200,26 @@ fn gl_poll(app: MythicApp*) -> bool {
     gl_open(app);
   }
   if (app->gl == 0 || app->gl_ready) { return false; }
-  var st: int32 = mythic_gl_poll(app->gl, app->headless);     // headless: no window to keep alive, wait
+  // headless has no window to keep alive, so wait
+  var st: int32 = mythic_gl_poll(app->gl, app->headless);
   if (st == 0) { return false; }
   if (st > 0) {
     var warm_ms: float32 = 0.0;
     if (!app->headless) {
-      // the driver compiles its code on the first draw (llvmpipe: ~150 ms cold): put a CPU frame
-      // on screen first, then draw one GL frame unseen, then switch
+      // the driver compiles on the first draw (llvmpipe ~150 ms), so show a CPU frame,
+      // draw one GL frame unseen, then switch
       if (app->frames == 0) { return false; }
       var t0: int64 = app->plat->now_us(app->plat->self);
-      if (!mythic_gl_warm(app->gl, &app->dl, app->fb_w, app->fb_h)) { gl_fail(app); return true; }
+      if (!mythic_gl_warm(app->gl, &app->dl, app->fb_w, app->fb_h)) {
+        gl_fail(app);
+        return true;
+      }
       warm_ms = (float32)(app->plat->now_us(app->plat->self) - t0) / 1000.0;
     }
     app->gl_ready = true;
     app->force_full = true;                 // the back buffer holds nothing yet: draw it all
-    if (!app->headless) { mythic_plat_gl_active(app->plat, true); }   // Expose: the CPU frame is stale now
+    // the CPU frame under Expose is stale
+    if (!app->headless) { mythic_plat_gl_active(app->plat, true); }
     mythic_renderer_destroy(app->renderer);
     app->renderer = (MythicRenderer*)0;
     if (app->ui->trace) { println("trace: gl program ready after {app->frames} cpu frames (warm-up {warm_ms} ms)"); }
@@ -197,18 +231,31 @@ fn gl_poll(app: MythicApp*) -> bool {
   return true;
 }
 
-fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, scale: float32) -> MythicApp* {
+fn app_create_on(
+  desc: MythicAppDesc,
+  plat: MythicPlatform*,
+  headless: bool,
+  scale: float32
+) -> MythicApp* {
   if (plat == 0) { return 0; }
-  var w: float32 = desc.width; var h: float32 = desc.height;
+  var w: float32 = desc.width;
+  var h: float32 = desc.height;
   if (w <= 0.0) { w = 960.0; }
   if (h <= 0.0) { h = 640.0; }
-  var mw: float32 = desc.min_width; var mh: float32 = desc.min_height;
+  var mw: float32 = desc.min_width;
+  var mh: float32 = desc.min_height;
   if (mw <= 0.0) { mw = mythic_minf(480.0, w); }
   if (mh <= 0.0) { mh = mythic_minf(360.0, h); }
-  var wd: MythicWindowDesc = { title: (uint8*)desc.title.chars, title_len: (int64)desc.title.length,
-                             width: mythic_iround(w), height: mythic_iround(h),
-                             min_width: mythic_iround(mw), min_height: mythic_iround(mh), resizable: true };
-  // renderer choice: the env var wins over the desc; AUTO means GL except on headless
+  var wd: MythicWindowDesc = {
+    title: (uint8*)desc.title.chars,
+    title_len: (int64)desc.title.length,
+    width: mythic_iround(w),
+    height: mythic_iround(h),
+    min_width: mythic_iround(mw),
+    min_height: mythic_iround(mh),
+    resizable: true
+  };
+  // the env var wins over the desc
   var mode: int32 = desc.renderer;
   if (env_eq("MYTHIC_RENDERER", "cpu")) { mode = MYTHIC_RENDERER_CPU; }
   else if (env_eq("MYTHIC_RENDERER", "gl")) { mode = MYTHIC_RENDERER_GL; }
@@ -220,8 +267,8 @@ fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, sca
   if (want_gl && !headless) {
     var vid: int64 = 0;
     var depth: int32 = 0;
-    mythic_plat_gl_connect(plat);               // X11: be a client of the server before Glint's probe
-    glint_x11_visual(&cfg, &vid, &depth);       // Linux only; Windows needs no visual
+    mythic_plat_gl_connect(plat);               // X11 must connect before Glint's probe
+    glint_x11_visual(&cfg, &vid, &depth);       // Windows needs no visual
     if (!mythic_plat_gl_prepare(plat, vid, depth)) {
       want_gl = false;
       why = glint_error();
@@ -237,8 +284,10 @@ fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, sca
   var ui: MythicUi* = mythic_ctx_create(plat, app->fonts, app->images, &app->dl);
   app->ui = ui;
   ui->scale = scale;
-  ui->dev_w = mythic_iround(w * scale); ui->dev_h = mythic_iround(h * scale);
-  ui->size.x = (float32)ui->dev_w / scale; ui->size.y = (float32)ui->dev_h / scale;
+  ui->dev_w = mythic_iround(w * scale);
+  ui->dev_h = mythic_iround(h * scale);
+  ui->size.x = (float32)ui->dev_w / scale;
+  ui->size.y = (float32)ui->dev_h / scale;
   if (desc.dark) { ui->theme = mythic_theme_dark(); }
   ui->reduced_motion = desc.reduced_motion || env_is_1(plat, "MYTHIC_REDUCED_MOTION");
   ui->trace = env_is_1(plat, "MYTHIC_TRACE");
@@ -262,12 +311,21 @@ fn app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, headless: bool, sca
   return app;
 }
 
-fn run_frame(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud: rawptr, now: int64) {
+fn run_frame(
+  app: MythicApp*,
+  mythic_frame_cb: fn(MythicUi*, rawptr) -> void,
+  ud: rawptr,
+  now: int64
+) {
   var ui: MythicUi* = app->ui;
   var plat: MythicPlatform* = app->plat;
   mythic_ctx_frame_begin(ui, now);
   mythic_fonts_frame_begin(app->fonts, ui->frame);
-  if (gl_on(app)) { ui->renderer = MYTHIC_RENDERER_GL; } else { ui->renderer = MYTHIC_RENDERER_CPU; }
+  if (gl_on(app)) {
+    ui->renderer = MYTHIC_RENDERER_GL;
+  } else {
+    ui->renderer = MYTHIC_RENDERER_CPU;
+  }
   while (true) {
     mythic_ctx_pass_begin(ui);
     if (mythic_frame_cb != 0) { mythic_frame_cb(ui, ud); }
@@ -279,20 +337,34 @@ fn run_frame(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud
   if (ui->quit) { app->running = false; }
   mythic_ctx_frame_end(ui);
 
-  // a GL window draws straight to its surface; CPU and headless GL go through the framebuffer
+  // a GL window draws to its surface, CPU and headless GL go through the framebuffer
   var fb: MythicFramebuffer;
   if (gl_on(app) && !app->headless) {
-    fb.w = mythic_maxi(ui->dev_w, 1); fb.h = mythic_maxi(ui->dev_h, 1);
+    fb.w = mythic_maxi(ui->dev_w, 1);
+    fb.h = mythic_maxi(ui->dev_h, 1);
   } else {
     fb = plat->framebuffer(plat->self);
   }
-  if (fb.w != app->fb_w || fb.h != app->fb_h) { app->force_full = true; app->fb_w = fb.w; app->fb_h = fb.h; }
-  if (fb.w > 0) { ui->dev_w = fb.w; ui->dev_h = fb.h; }
+  if (fb.w != app->fb_w || fb.h != app->fb_h) {
+    app->force_full = true;
+    app->fb_w = fb.w;
+    app->fb_h = fb.h;
+  }
+  if (fb.w > 0) {
+    ui->dev_w = fb.w;
+    ui->dev_h = fb.h;
+  }
   mythic_dl_clear(&app->dl, fb.w, fb.h);
-  var painter: MythicPainter = { dl: &app->dl, fonts: app->fonts, scale: ui->scale, opacity: 1.0, arena: ui->arena };
+  var painter: MythicPainter = {
+    dl: &app->dl,
+    fonts: app->fonts,
+    scale: ui->scale,
+    opacity: 1.0,
+    arena: ui->arena
+  };
   mythic_lay_paint(ui, &painter);
   var n: int32 = 0;
-  var skip: bool = app->hidden;               // nothing shows: draw nothing, draw it all once it does
+  var skip: bool = app->hidden;               // draw nothing, then all of it once visible
   app->hidden_skipped = skip;
   if (gl_on(app) && !skip) {
     n = mythic_gl_render(app->gl, &app->dl, fb.w, fb.h, app->force_full);
@@ -339,31 +411,41 @@ fn pump(app: MythicApp*) -> bool {
   var expose: bool = false;
   mythic_ctx_input_begin(ui);
   if (app->has_held) {
-    if (mythic_ctx_feed(ui, &app->held)) { app->has_held = false; need = true; }
+    if (mythic_ctx_feed(ui, &app->held)) {
+      app->has_held = false;
+      need = true;
+    }
   }
   while (!app->has_held) {
     var ev: MythicEvent;
     if (!plat->next_event(plat->self, &ev)) { break; }
-    if (ev.kind == MYTHIC_EV_EXPOSE) { expose = true; continue; }
+    if (ev.kind == MYTHIC_EV_EXPOSE) {
+      expose = true;
+      continue;
+    }
     if (ev.kind == MYTHIC_EV_RESIZE || ev.kind == MYTHIC_EV_SCALE) { app->force_full = true; }
-    if (!mythic_ctx_feed(ui, &ev)) { app->held = ev; app->has_held = true; }
+    if (!mythic_ctx_feed(ui, &ev)) {
+      app->held = ev;
+      app->has_held = true;
+    }
     need = true;
   }
   var now: int64 = plat->now_us(plat->self);
   if (ui->next_frame_us > 0 && now >= ui->next_frame_us) { need = true; }
-  if (expose && app->hidden_skipped) { need = true; }   // the last frames were not drawn: draw one now
-  // GL presents only the damage: a frame due anyway draws it all (the CPU path re-puts its framebuffer
-  // on Expose in the platform, and after hidden frames force_full is still set)
+  if (expose && app->hidden_skipped) { need = true; }   // frames were skipped while hidden
+  // GL presents only damage, so a frame due on Expose draws it all
   if (expose && need && gl_on(app)) { app->force_full = true; }
   if (!need && expose) {
     if (!gl_on(app) || app->headless) { plat->present(plat->self, (MythicRectI*)0, 0); }
-    else if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) < 0) { gl_fail(app); need = true; }
+    else if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) < 0) {
+      gl_fail(app);
+      need = true;
+    }
   }
   return need;
 }
 
-// a GL frame failed (a GL error, or the context was lost: failed swap, GPU reset, X server gone):
-// go on with the CPU renderer on the same window, for good
+// after a GL error or a lost context, the CPU renderer draws this window for good
 fn gl_fail(app: MythicApp*) {
   var why: cstring = mythic_gl_error();
   print_err("MythicUI: an OpenGL frame failed (");
@@ -371,7 +453,11 @@ fn gl_fail(app: MythicApp*) {
   while (why[n] != (uint8)0 && n < 300) { n = n + 1; }
   fwrite(why, 1, n, get_stderr());
   print_err("), using the CPU renderer\n");
-  if (app->ui->trace) { print("trace: renderer cpu (a GL frame failed: "); trace_cstr(why); println(")"); }
+  if (app->ui->trace) {
+    print("trace: renderer cpu (a GL frame failed: ");
+    trace_cstr(why);
+    println(")");
+  }
   gl_drop(app);
   if (app->renderer == 0) { app->renderer = mythic_renderer_create(app->fonts, app->images); }
 }
@@ -385,8 +471,12 @@ fn app_refresh(p: rawptr) {
   run_frame(app, app->frame_fn, app->ud, app->plat->now_us(app->plat->self));
 }
 
-/// Opens a window and runs `frame` every frame until the window closes. Returns the exit code.
-export fn mythic_run(desc: MythicAppDesc, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud: rawptr) -> int32 {
+/// runs until the window closes and returns the exit code
+export fn mythic_run(
+  desc: MythicAppDesc,
+  mythic_frame_cb: fn(MythicUi*, rawptr) -> void,
+  ud: rawptr
+) -> int32 {
   var app: MythicApp* = mythic_app_create(desc);
   if (app == 0) { return 1; }
   while (mythic_app_step(app, mythic_frame_cb, ud, true)) { }
@@ -395,9 +485,12 @@ export fn mythic_run(desc: MythicAppDesc, mythic_frame_cb: fn(MythicUi*, rawptr)
   return code;
 }
 
-/// Creates an app on a caller-supplied platform (custom backends, tests). `scale` is the initial
-/// device px per logical px until the platform's SCALE event arrives.
-export fn mythic_app_create_on(desc: MythicAppDesc, plat: MythicPlatform*, scale: float32) -> MythicApp* {
+/// for custom platforms and tests. scale is device px per logical px until a SCALE event.
+export fn mythic_app_create_on(
+  desc: MythicAppDesc,
+  plat: MythicPlatform*,
+  scale: float32
+) -> MythicApp* {
   return app_create_on(desc, plat, false, scale);
 }
 
@@ -405,19 +498,29 @@ export fn mythic_app_create(desc: MythicAppDesc) -> MythicApp* {
   return app_create_on(desc, mythic_plat_native_create(), false, 1.0);
 }
 
-/// Creates an app on the headless platform (virtual clock; `scale` device px per logical px).
+/// virtual clock, with scale in device px per logical px
 export fn mythic_app_create_headless(desc: MythicAppDesc, scale: float32) -> MythicApp* {
   var s: float32 = scale;
   if (s <= 0.0) { s = 1.0; }
-  var w: float32 = desc.width; var h: float32 = desc.height;
+  var w: float32 = desc.width;
+  var h: float32 = desc.height;
   if (w <= 0.0) { w = 960.0; }
   if (h <= 0.0) { h = 640.0; }
-  return app_create_on(desc, mythic_plat_headless_create(mythic_iround(w * s), mythic_iround(h * s), s), true, s);
+  return app_create_on(
+    desc,
+    mythic_plat_headless_create(mythic_iround(w * s), mythic_iround(h * s), s),
+    true,
+    s
+  );
 }
 
-/// One loop iteration: wait (blocks while idle when `wait`; times out for animations and timers),
-/// feed input, and run a frame if anything changed. Returns false once the app should exit.
-export fn mythic_app_step(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr) -> void, ud: rawptr, wait: bool) -> bool {
+/// one loop iteration. With wait it blocks while idle. Returns false once the app should exit.
+export fn mythic_app_step(
+  app: MythicApp*,
+  mythic_frame_cb: fn(MythicUi*, rawptr) -> void,
+  ud: rawptr,
+  wait: bool
+) -> bool {
   if (app == 0 || !app->running) { return false; }
   var ui: MythicUi* = app->ui;
   var plat: MythicPlatform* = app->plat;
@@ -427,17 +530,27 @@ export fn mythic_app_step(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr
   if (!wait || app->has_held || app->first) { timeout = 0; }
   else if (ui->next_frame_us > 0) {
     var dt: int64 = ui->next_frame_us - plat->now_us(plat->self);
-    if (dt <= 0) { timeout = 0; } else { timeout = (int32)((dt + 999) / 1000); }
+    if (dt <= 0) {
+      timeout = 0;
+    } else {
+      timeout = (int32)((dt + 999) / 1000);
+    }
   }
-  if (gl_pending(app) && (timeout < 0 || timeout > 4)) { timeout = 4; }   // shaders compiling: look again soon
-  // hidden: timer frames slow down (input, a held button or the first frame still go at once)
-  if (app->hidden && timeout >= 0 && timeout < MYTHIC_HIDDEN_FRAME_MS && !app->has_held && !app->first) {
+  // poll the shader build again soon
+  if (gl_pending(app) && (timeout < 0 || timeout > 4)) { timeout = 4; }
+  // while hidden, timer frames slow down but input and the first frame go at once
+  if (app->hidden && timeout >= 0 && timeout < MYTHIC_HIDDEN_FRAME_MS && !app->has_held
+      && !app->first) {
     timeout = MYTHIC_HIDDEN_FRAME_MS;
   }
   plat->wait(plat->self, timeout);
   app->hidden = !app->headless && mythic_plat_hidden(plat);
   var switched: bool = gl_poll(app);
-  if (app->hidden_skipped && !app->hidden) { switched = true; app->force_full = true; }   // shown again
+  // shown again
+  if (app->hidden_skipped && !app->hidden) {
+    switched = true;
+    app->force_full = true;
+  }
   if (pump(app) || switched) { run_frame(app, mythic_frame_cb, ud, plat->now_us(plat->self)); }
   return app->running;
 }
@@ -445,10 +558,13 @@ export fn mythic_app_step(app: MythicApp*, mythic_frame_cb: fn(MythicUi*, rawptr
 export fn mythic_app_platform(app: MythicApp*) -> MythicPlatform* { return app->plat; }
 export fn mythic_app_ui(app: MythicApp*) -> MythicUi* { return app->ui; }
 export fn mythic_app_frames(app: MythicApp*) -> int64 { return app->frames; }
-export fn mythic_app_framebuffer(app: MythicApp*) -> MythicFramebuffer { return app->plat->framebuffer(app->plat->self); }
+export fn mythic_app_framebuffer(app: MythicApp*) -> MythicFramebuffer {
+  return app->plat->framebuffer(app->plat->self);
+}
 export fn mythic_app_save_png(app: MythicApp*, path: string) -> bool {
   if (gl_on(app) && !app->headless) {
-    var w: int32 = app->fb_w; var h: int32 = app->fb_h;
+    var w: int32 = app->fb_w;
+    var h: int32 = app->fb_h;
     if (w <= 0 || h <= 0) { return false; }
     var px: uint32* = (uint32*)malloc((int64)w * (int64)h * 4);
     var shot: MythicFramebuffer = { px: px, w: w, h: h, stride: w };
@@ -462,21 +578,20 @@ export fn mythic_app_save_png(app: MythicApp*, path: string) -> bool {
   return mythic_png_write(path, fb.px, fb.w, fb.h, fb.stride);
 }
 
-/// The renderer in use: MYTHIC_RENDERER_GL or MYTHIC_RENDERER_CPU.
-/// While GL shaders still compile at start-up the CPU renderer draws, and this says CPU.
+/// CPU while GL shaders still compile at start-up.
 export fn mythic_app_renderer(app: MythicApp*) -> int32 {
   if (gl_on(app)) { return MYTHIC_RENDERER_GL; }
   return MYTHIC_RENDERER_CPU;
 }
 
-/// Test hook: the next `polls` shader polls say "compiling", the lost_after-th GL frame from now reports a lost context, fail makes the shader build fail.
-/// MYTHIC_GL_TEST=wait=N,lost=N,fail does the same at start-up.
+/// test hook: polls says "compiling" that many times, lost_after loses the context on that frame,
+/// fail fails the shader build.
 export fn mythic_app_gl_test(app: MythicApp*, polls: int32, lost_after: int32, fail: bool) {
   if (app->gl != 0) { mythic_gl_test_hook(app->gl, polls, lost_after, fail); }
 }
 export fn mythic_app_destroy(app: MythicApp*) {
   if (app == 0) { return; }
-  // before the window goes (Glint survives a dead X server now, and frees only what it can)
+  // before the window goes, since Glint frees only part of it after the X server dies
   if (app->gl != 0) { gl_drop(app); }
   app->plat->close(app->plat->self);
   mythic_ctx_destroy(app->ui);

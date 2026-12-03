@@ -1,4 +1,4 @@
-// mythic_w_toggle: checkbox, switch, radio, slider.
+// checkbox, switch, radio and slider
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
@@ -8,16 +8,22 @@ import "mythic_layout";
 import "mythic_icons";
 import "mythic_w_basic";
 
-// min == max (e.g. both 0) means 0..1; step 0 = continuous (keyboard step 1% of range)
-export struct MythicSliderOpts { min: float32; max: float32; step: float32; width: MythicSize; size: int32; }
+// min == max means 0..1. A step of 0 is continuous, with 1% keyboard steps.
+export struct MythicSliderOpts {
+  min: float32;
+  max: float32;
+  step: float32;
+  width: MythicSize;
+  size: int32;
+}
 export struct MythicToggleOpts {
-  size: int32;          // MYTHIC_CTRL_MD / MYTHIC_CTRL_SM
-  mixed: bool;          // checkbox: indeterminate (dash); a click sets the value to true
-  error: bool;          // checkbox: unchecked border uses `danger`
+  size: int32;          // MYTHIC_CTRL_MD or MYTHIC_CTRL_SM
+  mixed: bool;          // checkbox shows a dash, and a click sets the value to true
+  error: bool;          // checkbox border uses danger while unchecked
 }
 
-// opens the clickable row (hit area = whole row, min height 24) and declares the indicator leaf;
-// returns the indicator node. The caller declares nothing else and calls row_end.
+// opens the clickable row (min height 24) and returns its indicator leaf. The caller declares
+// nothing else and calls row_end.
 fn row_begin(ui: MythicUi*, id: uint64, ind_w: float32, ind_h: float32) -> MythicNode* {
   var b: MythicBox;
   b.id = id;
@@ -32,7 +38,13 @@ fn row_begin(ui: MythicUi*, id: uint64, ind_w: float32, ind_h: float32) -> Mythi
   return n;
 }
 
-fn row_end(ui: MythicUi*, label: string, ind: MythicNode*, mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void, data: rawptr) {
+fn row_end(
+  ui: MythicUi*,
+  label: string,
+  ind: MythicNode*,
+  mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void,
+  data: rawptr
+) {
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   if (shown.length > (uint64)0) {
     var t: MythicTheme* = mythic_theme(ui);
@@ -52,18 +64,38 @@ fn alpha_mul(c: uint32, a: float32) -> uint32 {
 
 fn snap_rect(p: MythicPainter*, r: MythicRect) -> MythicRect {
   var d: MythicRect = mythic_paint_dev_rect(p, r);
-  var o: MythicRect = { x: d.x / p->scale, y: d.y / p->scale, w: d.w / p->scale, h: d.h / p->scale };
+  var o: MythicRect = {
+    x: d.x / p->scale,
+    y: d.y / p->scale,
+    w: d.w / p->scale,
+    h: d.h / p->scale
+  };
   return o;
 }
 
 fn scale_rect(r: MythicRect, s: float32) -> MythicRect {
-  var o: MythicRect = { x: r.x + r.w * (1.0 - s) / 2.0, y: r.y + r.h * (1.0 - s) / 2.0, w: r.w * s, h: r.h * s };
+  var o: MythicRect = {
+    x: r.x + r.w * (1.0 - s) / 2.0,
+    y: r.y + r.h * (1.0 - s) / 2.0,
+    w: r.w * s,
+    h: r.h * s
+  };
   return o;
 }
 
 struct CheckPaint {
-  fill: uint32; border: uint32; overlay: uint32; on_fill: uint32; mark_color: uint32; ring: uint32;
-  fill_a: float32; draw: float32; mark_a: float32; scale: float32; focus: float32; radius: float32;
+  fill: uint32;
+  border: uint32;
+  overlay: uint32;
+  on_fill: uint32;
+  mark_color: uint32;
+  ring: uint32;
+  fill_a: float32;
+  draw: float32;
+  mark_a: float32;
+  scale: float32;
+  focus: float32;
+  radius: float32;
   mark: int32;
 }
 
@@ -76,7 +108,9 @@ fn check_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   if ((d->overlay >> 24) != (uint32)0) { mythic_paint_fill_exact(p, b, rad, d->overlay); }
   mythic_paint_stroke_exact(p, b, rad, 1.0, d->border);
   if (d->fill_a > 0.0) { mythic_paint_fill_exact(p, b, rad, alpha_mul(d->on_fill, d->fill_a)); }
-  if (d->mark_a > 0.0 && d->draw > 0.0) { mythic_paint_icon(p, d->mark, b, alpha_mul(d->mark_color, d->mark_a), d->draw); }
+  if (d->mark_a > 0.0 && d->draw > 0.0) {
+    mythic_paint_icon(p, d->mark, b, alpha_mul(d->mark_color, d->mark_a), d->draw);
+  }
   mythic_paint_focus_ring(p, base, d->radius, d->ring, d->focus);
 }
 
@@ -93,38 +127,61 @@ export fn mythic_checkbox_ex(ui: MythicUi*, label: string, v: bool*, o: MythicTo
   mythic_focusable(ui, id, fl);
   var changed: bool = false;
   if (r.clicked) {
-    if (o.mixed) { *v = true; } else { *v = !*v; }
+    if (o.mixed) {
+      *v = true;
+    } else {
+      *v = !*v;
+    }
     changed = true;
   }
   var on: bool = *v || o.mixed;
   var st: MythicWState* = mythic_state(ui, id);
-  if (on) { st->flags = 0; if (o.mixed && !*v) { st->flags = 1; } }
+  if (on) {
+    st->flags = 0;
+    if (o.mixed && !*v) {
+      st->flags = 1;
+    }
+  }
   var sa: MythicStateAnim = mythic_anim_states(ui, id, r);
   var d: CheckPaint* = (CheckPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(CheckPaint));
   d->radius = t->radius.sm;
   d->mark = MYTHIC_ICON_CHECK;
   if (st->flags == 1) { d->mark = MYTHIC_ICON_INDETERMINATE; }
-  // timed check: fill over the first 100 ms, stroke draws on 40..180 ms; uncheck fades 120 ms
+  // check fills over 100 ms and draws its stroke over 40 to 180 ms. Uncheck fades in 120 ms.
   var target: float32 = 0.0;
   var dur: float32 = m->uncheck_ms;
-  if (on) { target = 1.0; dur = m->check_ms; }
-  var k: float32 = mythic_anim_timed(ui, id, 3 | MYTHIC_ANIM_COLOR, target, dur, MYTHIC_CURVE_LINEAR);
+  if (on) {
+    target = 1.0;
+    dur = m->check_ms;
+  }
+  var k: float32 =
+      mythic_anim_timed(ui, id, 3 | MYTHIC_ANIM_COLOR, target, dur, MYTHIC_CURVE_LINEAR);
   if (on) {
     var ms: float32 = k * m->check_ms;
     d->fill_a = mythic_ease(MYTHIC_CURVE_OUT, ms / m->check_fill_ms);
-    d->draw = mythic_ease(MYTHIC_CURVE_OUT, (ms - m->check_draw_start_ms) / (m->check_ms - m->check_draw_start_ms));
+    d->draw = mythic_ease(
+      MYTHIC_CURVE_OUT,
+      (ms - m->check_draw_start_ms) / (m->check_ms - m->check_draw_start_ms)
+    );
     d->mark_a = 1.0;
   } else {
     d->fill_a = k;
     d->mark_a = k;
     d->draw = 1.0;
   }
-  if (k >= 1.0) { d->draw = 1.0; d->fill_a = 1.0; }
+  if (k >= 1.0) {
+    d->draw = 1.0;
+    d->fill_a = 1.0;
+  }
   d->fill = c->bg_input;
   d->border = mythic_color_lerp(c->border_control, c->border_control_hover, sa.hover);
   if (o.error) { d->border = c->danger; }
   d->overlay = alpha_mul(c->bg_pressed, sa.press);
-  d->on_fill = mythic_color_lerp(mythic_color_lerp(c->accent, c->accent_hover, sa.hover), c->accent_pressed, sa.press);
+  d->on_fill = mythic_color_lerp(
+    mythic_color_lerp(c->accent, c->accent_hover, sa.hover),
+    c->accent_pressed,
+    sa.press
+  );
   d->mark_color = c->text_on_accent;
   d->ring = c->focus_ring;
   d->focus = sa.focus;
@@ -139,8 +196,18 @@ export fn mythic_checkbox(ui: MythicUi*, label: string, v: bool*) -> bool {
   return mythic_checkbox_ex(ui, label, v, o);
 }
 
-struct SwitchPaint { track: uint32; knob: uint32; ring: uint32; pos: float32; stretch: float32; focus: float32;
-                     knob_d: float32; inset: float32; shadow: bool; e2: MythicElevLevel; }
+struct SwitchPaint {
+  track: uint32;
+  knob: uint32;
+  ring: uint32;
+  pos: float32;
+  stretch: float32;
+  focus: float32;
+                     knob_d: float32;
+                     inset: float32;
+                     shadow: bool;
+                     e2: MythicElevLevel;
+                     }
 
 fn switch_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: SwitchPaint* = (SwitchPaint*)data;
@@ -158,28 +225,58 @@ fn switch_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, b, tr, d->ring, d->focus);
 }
 
-/// Switch with options. Space or a click anywhere on the row toggles.
+/// Space or a click anywhere on the row toggles it.
 export fn mythic_switch_ex(ui: MythicUi*, label: string, v: bool*, o: MythicToggleOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
   var m: MythicMotion* = &t->motion;
   var id: uint64 = mythic_id(ui, label);
-  var tw: float32 = 36.0; var th: float32 = 20.0; var kd: float32 = 16.0;
-  if (o.size == MYTHIC_CTRL_SM) { tw = 28.0; th = 16.0; kd = 12.0; }
+  var tw: float32 = 36.0;
+  var th: float32 = 20.0;
+  var kd: float32 = 16.0;
+  if (o.size == MYTHIC_CTRL_SM) {
+    tw = 28.0;
+    th = 16.0;
+    kd = 12.0;
+  }
   var ind: MythicNode* = row_begin(ui, id, tw, th);
   var r: MythicResp = mythic_interact(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_SENSE_CLICK);
   mythic_focusable(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE);
   var changed: bool = false;
-  if (r.clicked) { *v = !*v; changed = true; }
+  if (r.clicked) {
+    *v = !*v;
+    changed = true;
+  }
   var target: float32 = 0.0;
   if (*v) { target = 1.0; }
   var sa: MythicStateAnim = mythic_anim_states(ui, id, r);
   var d: SwitchPaint* = (SwitchPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(SwitchPaint));
-  d->pos = mythic_anim_timed(ui, id, 3 | MYTHIC_ANIM_MOVE, target, m->switch_ms, MYTHIC_CURVE_OUT_STRONG);
-  var cm: float32 = mythic_anim_timed(ui, id, 4 | MYTHIC_ANIM_COLOR, target, m->switch_ms, MYTHIC_CURVE_OUT_STRONG);
+  d->pos = mythic_anim_timed(
+    ui,
+    id,
+    3 | MYTHIC_ANIM_MOVE,
+    target,
+    m->switch_ms,
+    MYTHIC_CURVE_OUT_STRONG
+  );
+  var cm: float32 = mythic_anim_timed(
+    ui,
+    id,
+    4 | MYTHIC_ANIM_COLOR,
+    target,
+    m->switch_ms,
+    MYTHIC_CURVE_OUT_STRONG
+  );
   var pt: float32 = 0.0;
   if (r.pressed && r.hovered) { pt = 1.0; }
-  d->stretch = mythic_anim_smooth(ui, id, 5 | MYTHIC_ANIM_MOVE, pt, m->switch_press_tau, m->switch_press_tau) * 3.0;
+  d->stretch = mythic_anim_smooth(
+    ui,
+    id,
+    5 | MYTHIC_ANIM_MOVE,
+    pt,
+    m->switch_press_tau,
+    m->switch_press_tau
+  ) * 3.0;
   var off: uint32 = mythic_color_lerp(c->control_track, c->switch_track_off_hover, sa.hover);
   var onc: uint32 = mythic_color_lerp(c->accent, c->accent_hover, sa.hover);
   d->track = mythic_color_lerp(off, onc, cm);
@@ -199,8 +296,17 @@ export fn mythic_switch(ui: MythicUi*, label: string, v: bool*) -> bool {
   return mythic_switch_ex(ui, label, v, o);
 }
 
-struct RadioPaint { fill: uint32; overlay: uint32; border: uint32; on_fill: uint32; dot: uint32; ring: uint32;
-                    sel: float32; dot_scale: float32; focus: float32; }
+struct RadioPaint {
+  fill: uint32;
+  overlay: uint32;
+  border: uint32;
+  on_fill: uint32;
+  dot: uint32;
+  ring: uint32;
+                    sel: float32;
+                    dot_scale: float32;
+                    focus: float32;
+                    }
 
 fn radio_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: RadioPaint* = (RadioPaint*)data;
@@ -218,9 +324,15 @@ fn radio_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, b, rr, d->ring, d->focus);
 }
 
-/// Radio button of the group bound to current; selected when *current == value. Arrows move the selection and focus; the group is one Tab stop.
-/// Returns true when this call changed *current.
-export fn mythic_radio_ex(ui: MythicUi*, label: string, current: int32*, value: int32, o: MythicToggleOpts) -> bool {
+/// selected when *current == value. Arrows move selection and focus in the group's one Tab
+/// stop. True when this call changed *current.
+export fn mythic_radio_ex(
+  ui: MythicUi*,
+  label: string,
+  current: int32*,
+  value: int32,
+  o: MythicToggleOpts
+) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
   var m: MythicMotion* = &t->motion;
@@ -233,11 +345,20 @@ export fn mythic_radio_ex(ui: MythicUi*, label: string, current: int32*, value: 
   var group: uint64 = (uint64)(rawptr)current;
   mythic_focusable_group(ui, id, fl, group, (int64)value, *current == value);
   var changed: bool = false;
-  if (r.clicked && *current != value) { *current = value; changed = true; }
+  if (r.clicked && *current != value) {
+    *current = value;
+    changed = true;
+  }
   if (r.focused && ui->focus_id == id) {
     var dir: int32 = 0;
-    if (mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1) || mythic_key_consume(ui, MYTHIC_KEY_RIGHT, -1)) { dir = 1; }
-    else if (mythic_key_consume(ui, MYTHIC_KEY_UP, -1) || mythic_key_consume(ui, MYTHIC_KEY_LEFT, -1)) { dir = -1; }
+    if (mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1)
+        || mythic_key_consume(ui, MYTHIC_KEY_RIGHT, -1)) {
+      dir = 1;
+    }
+    else if (mythic_key_consume(ui, MYTHIC_KEY_UP, -1)
+        || mythic_key_consume(ui, MYTHIC_KEY_LEFT, -1)) {
+      dir = -1;
+    }
     if (dir != 0) {
       var e: MythicFocusEnt* = mythic_focus_group_step(ui, group, id, dir);
       if (e != 0) {
@@ -251,13 +372,24 @@ export fn mythic_radio_ex(ui: MythicUi*, label: string, current: int32*, value: 
   if (*current == value) { target = 1.0; }
   var sa: MythicStateAnim = mythic_anim_states(ui, id, r);
   var d: RadioPaint* = (RadioPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RadioPaint));
-  d->sel = mythic_anim_timed(ui, id, 3 | MYTHIC_ANIM_COLOR, target, m->radio_ms, MYTHIC_CURVE_OUT_STRONG);
+  d->sel = mythic_anim_timed(
+    ui,
+    id,
+    3 | MYTHIC_ANIM_COLOR,
+    target,
+    m->radio_ms,
+    MYTHIC_CURVE_OUT_STRONG
+  );
   d->dot_scale = 1.0;
   if (!mythic_reduced_motion(ui)) { d->dot_scale = 0.4 + 0.6 * d->sel; }
   d->fill = c->bg_input;
   d->overlay = alpha_mul(c->bg_pressed, sa.press);
   d->border = mythic_color_lerp(c->border_control, c->border_control_hover, sa.hover);
-  d->on_fill = mythic_color_lerp(mythic_color_lerp(c->accent, c->accent_hover, sa.hover), c->accent_pressed, sa.press);
+  d->on_fill = mythic_color_lerp(
+    mythic_color_lerp(c->accent, c->accent_hover, sa.hover),
+    c->accent_pressed,
+    sa.press
+  );
   d->dot = c->radio_dot;
   d->ring = c->focus_ring;
   d->focus = sa.focus;
@@ -270,7 +402,7 @@ export fn mythic_radio(ui: MythicUi*, label: string, current: int32*, value: int
   return mythic_radio_ex(ui, label, current, value, o);
 }
 
-/// Clamps `v` to [min, max] and snaps it to the step grid from min (step 0 = continuous).
+/// snaps to the step grid from min, and a step of 0 is continuous
 export fn mythic_slider_snap(v: float32, min: float32, max: float32, step: float32) -> float32 {
   var lo: float32 = mythic_minf(min, max);
   var hi: float32 = mythic_maxf(min, max);
@@ -283,16 +415,29 @@ export fn mythic_slider_snap(v: float32, min: float32, max: float32, step: float
   return o;
 }
 
-/// Value under pointer x for a track starting at x0 with width w (logical px).
-export fn mythic_slider_value_at(x: float32, x0: float32, w: float32, min: float32, max: float32, step: float32) -> float32 {
+/// x0 and w in logical px
+export fn mythic_slider_value_at(
+  x: float32,
+  x0: float32,
+  w: float32,
+  min: float32,
+  max: float32,
+  step: float32
+) -> float32 {
   var f: float32 = 0.0;
   if (w > 0.0) { f = mythic_clampf((x - x0) / w, 0.0, 1.0); }
   return mythic_slider_snap(min + (max - min) * f, min, max, step);
 }
 
-/// Value after keyboard `key`: arrows ±step (1% of range when step is 0), PageUp/PageDown ±10%,
-/// Home/End = min/max. Other keys return `v` unchanged.
-export fn mythic_slider_key(v: float32, key: int32, min: float32, max: float32, step: float32) -> float32 {
+/// arrows move by step (1% when step is 0), PageUp and PageDown by 10%, Home and End
+/// to min and max. Other keys return v.
+export fn mythic_slider_key(
+  v: float32,
+  key: int32,
+  min: float32,
+  max: float32,
+  step: float32
+) -> float32 {
   var range: float32 = max - min;
   var st: float32 = step;
   if (st <= 0.0) { st = range / 100.0; }
@@ -307,8 +452,18 @@ export fn mythic_slider_key(v: float32, key: int32, min: float32, max: float32, 
   return mythic_slider_snap(o, min, max, step);
 }
 
-struct SliderPaint { pos: float32; track: uint32; fill: uint32; thumb: uint32; thumb_border: uint32; halo: uint32;
-                     ring: uint32; focus: float32; shadow: bool; e2: MythicElevLevel; }
+struct SliderPaint {
+  pos: float32;
+  track: uint32;
+  fill: uint32;
+  thumb: uint32;
+  thumb_border: uint32;
+  halo: uint32;
+                     ring: uint32;
+                     focus: float32;
+                     shadow: bool;
+                     e2: MythicElevLevel;
+                     }
 
 fn slider_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: SliderPaint* = (SliderPaint*)data;
@@ -336,13 +491,17 @@ fn slider_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   mythic_paint_focus_ring(p, th, 8.0, d->ring, d->focus);
 }
 
-/// Slider: drag, click to jump, arrows, PageUp, PageDown, Home, End. A non-empty label shows a header row with the percentage. Returns true when *v changed.
+/// drag, click to jump, or use the arrows and page keys. A label adds a header row.
 export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicSliderOpts) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
   var m: MythicMotion* = &t->motion;
-  var mn: float32 = o.min; var mx: float32 = o.max;
-  if (mn == mx) { mn = 0.0; mx = 1.0; }
+  var mn: float32 = o.min;
+  var mx: float32 = o.max;
+  if (mn == mx) {
+    mn = 0.0;
+    mx = 1.0;
+  }
   var id: uint64 = mythic_id(ui, label);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var has_w: bool = o.width.mode != MYTHIC_FIT || o.width.value != 0.0;
@@ -374,7 +533,16 @@ export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicS
     dragging = true;
   }
   if (r.focused && ui->focus_id == id && !dragging) {
-    var keys: int32[8] = [MYTHIC_KEY_LEFT, MYTHIC_KEY_RIGHT, MYTHIC_KEY_UP, MYTHIC_KEY_DOWN, MYTHIC_KEY_PAGE_UP, MYTHIC_KEY_PAGE_DOWN, MYTHIC_KEY_HOME, MYTHIC_KEY_END];
+    var keys: int32[8] = [
+      MYTHIC_KEY_LEFT,
+      MYTHIC_KEY_RIGHT,
+      MYTHIC_KEY_UP,
+      MYTHIC_KEY_DOWN,
+      MYTHIC_KEY_PAGE_UP,
+      MYTHIC_KEY_PAGE_DOWN,
+      MYTHIC_KEY_HOME,
+      MYTHIC_KEY_END
+    ];
     for i: int32 in 0..8 {
       while (mythic_key_consume(ui, keys[i], -1)) {
         nv = mythic_slider_key(nv, keys[i], mn, mx, o.step);
@@ -383,20 +551,35 @@ export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicS
     }
   }
   var changed: bool = false;
-  if (nv != *v) { *v = nv; changed = true; }
+  if (nv != *v) {
+    *v = nv;
+    changed = true;
+  }
   var frac: float32 = 0.0;
   if (mx != mn) { frac = mythic_clampf((*v - mn) / (mx - mn), 0.0, 1.0); }
   var d: SliderPaint* = (SliderPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(SliderPaint));
-  if (dragging) { mythic_anim_set(ui, id, 4 | MYTHIC_ANIM_MOVE, frac); d->pos = frac; }
-  else { d->pos = mythic_anim_timed(ui, id, 4 | MYTHIC_ANIM_MOVE, frac, m->slider_key_ms, MYTHIC_CURVE_OUT); }
+  if (dragging) {
+    mythic_anim_set(ui, id, 4 | MYTHIC_ANIM_MOVE, frac);
+    d->pos = frac;
+  }
+  else {
+    d->pos =
+        mythic_anim_timed(ui, id, 4 | MYTHIC_ANIM_MOVE, frac, m->slider_key_ms, MYTHIC_CURVE_OUT);
+  }
   var sa: MythicStateAnim = mythic_anim_states(ui, id, r);
   var ht: float32 = 0.0;
   if (r.hovered || dragging) { ht = 1.0; }
-  var halo: float32 = mythic_anim_smooth(ui, id, 5 | MYTHIC_ANIM_COLOR, ht, m->slider_halo_tau, m->slider_halo_tau);
+  var halo: float32 =
+      mythic_anim_smooth(ui, id, 5 | MYTHIC_ANIM_COLOR, ht, m->slider_halo_tau, m->slider_halo_tau);
   var pt: float32 = 0.0;
   if (dragging) { pt = 1.0; }
-  var hp: float32 = mythic_anim_smooth(ui, id, 6 | MYTHIC_ANIM_COLOR, pt, m->slider_halo_tau, m->slider_halo_tau);
-  d->halo = mythic_color_lerp(mythic_color_lerp(c->slider_halo_hover & (uint32)0x00FFFFFF, c->slider_halo_hover, halo), c->slider_halo_pressed, hp);
+  var hp: float32 =
+      mythic_anim_smooth(ui, id, 6 | MYTHIC_ANIM_COLOR, pt, m->slider_halo_tau, m->slider_halo_tau);
+  d->halo = mythic_color_lerp(
+    mythic_color_lerp(c->slider_halo_hover & (uint32)0x00FFFFFF, c->slider_halo_hover, halo),
+    c->slider_halo_pressed,
+    hp
+  );
   d->track = c->control_track;
   d->fill = c->accent;
   d->thumb = c->slider_thumb;
@@ -410,7 +593,13 @@ export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicS
   return changed;
 }
 
-export fn mythic_slider(ui: MythicUi*, label: string, v: float32*, min: float32, max: float32) -> bool {
+export fn mythic_slider(
+  ui: MythicUi*,
+  label: string,
+  v: float32*,
+  min: float32,
+  max: float32
+) -> bool {
   var o: MythicSliderOpts = { min: min, max: max };
   return mythic_slider_ex(ui, label, v, o);
 }

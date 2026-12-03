@@ -1,13 +1,21 @@
-// mythic_paint: MythicPainter wraps the draw list, scale and opacity; its functions take logical px and snap edges to whole device px.
+// MythicPainter wraps the draw list, scale and opacity, and snaps logical px to whole device px
 import "mythic_base";
 import "mythic_types";
 import "mythic_dl";
 import "mythic_fonts";
 import "mythic_text";
 
-export struct MythicPainter { dl: MythicDrawList*; fonts: MythicFonts*; scale: float32; opacity: float32; arena: MythicArena*; }
+export struct MythicPainter {
+  dl: MythicDrawList*;
+  fonts: MythicFonts*;
+  scale: float32;
+  opacity: float32;
+  arena: MythicArena*;
+}
 
-export fn mythic_paint_snap(p: MythicPainter*, v: float32) -> float32 { return mythic_roundf(v * p->scale); }
+export fn mythic_paint_snap(p: MythicPainter*, v: float32) -> float32 {
+  return mythic_roundf(v * p->scale);
+}
 
 export fn mythic_paint_dev_rect(p: MythicPainter*, r: MythicRect) -> MythicRect {
   var x0: float32 = mythic_roundf(r.x * p->scale);
@@ -24,7 +32,7 @@ fn dev_radii(p: MythicPainter*, c: MythicCorners) -> MythicCorners {
   return o;
 }
 
-/// Hairline/stroke width in device px: max(1, round(width * scale)).
+/// device px: max(1, round(width * scale))
 export fn mythic_paint_line_w(p: MythicPainter*, width: float32) -> float32 {
   return mythic_maxf(1.0, mythic_roundf(width * p->scale));
 }
@@ -48,7 +56,7 @@ export fn mythic_color_lerp(a: uint32, b: uint32, t: float32) -> uint32 {
   return o;
 }
 
-/// `over` (straight alpha) composited onto `base` in sRGB; keeps base alpha.
+/// over (straight alpha) composited onto base in sRGB, keeping base alpha
 export fn mythic_color_over(base: uint32, over: uint32) -> uint32 {
   var a: float32 = (float32)(over >> 24) / 255.0;
   var o: uint32 = base & (uint32)0xFF000000;
@@ -69,8 +77,14 @@ export fn mythic_paint_fill(p: MythicPainter*, r: MythicRect, radii: MythicCorne
   mythic_dl_fill(p->dl, d, dev_radii(p, radii), c);
 }
 
-/// Inside stroke of the rounded rect; width in logical px (rendered as whole device px).
-export fn mythic_paint_stroke(p: MythicPainter*, r: MythicRect, radii: MythicCorners, width: float32, color: uint32) {
+/// width in logical px, drawn as whole device px
+export fn mythic_paint_stroke(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  width: float32,
+  color: uint32
+) {
   var c: uint32 = mythic_paint_color(p, color);
   if ((c >> 24) == (uint32)0 || width <= 0.0) { return; }
   var d: MythicRect = mythic_paint_dev_rect(p, r);
@@ -78,27 +92,59 @@ export fn mythic_paint_stroke(p: MythicPainter*, r: MythicRect, radii: MythicCor
   mythic_dl_stroke(p->dl, d, dev_radii(p, radii), mythic_paint_line_w(p, width), c);
 }
 
-export fn mythic_paint_shadow(p: MythicPainter*, r: MythicRect, radii: MythicCorners, s: MythicShadow) {
+export fn mythic_paint_shadow(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  s: MythicShadow
+) {
   var c: uint32 = mythic_paint_color(p, s.color);
   if ((c >> 24) == (uint32)0) { return; }
   var d: MythicRect = mythic_paint_dev_rect(p, r);
   var k: float32 = p->scale;
-  var ds: MythicShadow = { dx: s.dx * k, dy: s.dy * k, blur: s.blur * k, spread: s.spread * k, color: c };
+  var ds: MythicShadow = {
+    dx: s.dx * k,
+    dy: s.dy * k,
+    blur: s.blur * k,
+    spread: s.spread * k,
+    color: c
+  };
   mythic_dl_shadow(p->dl, d, dev_radii(p, radii), ds);
 }
 
-export fn mythic_paint_gradient(p: MythicPainter*, r: MythicRect, radii: MythicCorners, p0: MythicVec2, p1: MythicVec2, c0: uint32, c1: uint32) {
+export fn mythic_paint_gradient(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  p0: MythicVec2,
+  p1: MythicVec2,
+  c0: uint32,
+  c1: uint32
+) {
   var d: MythicRect = mythic_paint_dev_rect(p, r);
   var k: float32 = p->scale;
   var q0: MythicVec2 = { x: p0.x * k, y: p0.y * k };
   var q1: MythicVec2 = { x: p1.x * k, y: p1.y * k };
-  mythic_dl_gradient(p->dl, d, dev_radii(p, radii), q0, q1, mythic_paint_color(p, c0), mythic_paint_color(p, c1));
+  mythic_dl_gradient(
+    p->dl,
+    d,
+    dev_radii(p, radii),
+    q0,
+    q1,
+    mythic_paint_color(p, c0),
+    mythic_paint_color(p, c1)
+  );
 }
 
-/// Device-px text spec for a logical style (the text APIs work in device px).
+/// the text calls work in device px
 export fn mythic_paint_text_spec(scale: float32, style: MythicTextStyle) -> MythicTextSpec {
-  var sp: MythicTextSpec = { font: style.font, size_px: style.size * scale, line_height_px: style.line_height * scale,
-                           tracking_px: style.tracking * scale, flags: style.flags };
+  var sp: MythicTextSpec = {
+    font: style.font,
+    size_px: style.size * scale,
+    line_height_px: style.line_height * scale,
+    tracking_px: style.tracking * scale,
+    flags: style.flags
+  };
   return sp;
 }
 
@@ -109,9 +155,15 @@ fn luminance(c: uint32) -> float32 {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
 }
 
-/// Single-line text with its baseline at `baseline_dev` (device px, whole) and pen x at `x`
-/// (logical px). Small dark text gets the darkening flag.
-export fn mythic_paint_text_baseline(p: MythicPainter*, s: string, style: MythicTextStyle, x: float32, baseline_dev: float32, color: uint32) {
+/// baseline_dev is in whole device px and x in logical px. Small dark text gets darkened.
+export fn mythic_paint_text_baseline(
+  p: MythicPainter*,
+  s: string,
+  style: MythicTextStyle,
+  x: float32,
+  baseline_dev: float32,
+  color: uint32
+) {
   var c: uint32 = mythic_paint_color(p, color);
   if ((c >> 24) == (uint32)0 || s.length == (uint64)0 || p->fonts == 0) { return; }
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
@@ -124,22 +176,35 @@ export fn mythic_paint_text_baseline(p: MythicPainter*, s: string, style: Mythic
   mythic_text_emit(p->dl, p->fonts, l, sp, origin, c, darken);
 }
 
-/// Baseline (device px) of a line box whose top is `top` (logical): the line-box rule
-/// baseline = top + round_dpx((line_height - (asc + desc)) / 2 + asc).
-export fn mythic_paint_line_baseline(p: MythicPainter*, style: MythicTextStyle, top: float32) -> float32 {
+/// device px, for a line box with its top at top (logical px):
+/// top + round_dpx((line_height - (asc + desc)) / 2 + asc)
+export fn mythic_paint_line_baseline(
+  p: MythicPainter*,
+  style: MythicTextStyle,
+  top: float32
+) -> float32 {
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
   var asc: float32 = sp.size_px * 0.96875;
   var desc: float32 = sp.size_px * 0.2412;
   if (p->fonts != 0) {
     var m: MythicFontMetrics = mythic_fonts_metrics(p->fonts, style.font, sp.size_px);
-    if (m.ascent > 0.0) { asc = m.ascent; desc = mythic_absf(m.descent); }
+    if (m.ascent > 0.0) {
+      asc = m.ascent;
+      desc = mythic_absf(m.descent);
+    }
   }
-  return mythic_roundf(top * p->scale) + mythic_roundf((sp.line_height_px - (asc + desc)) / 2.0 + asc);
+  return mythic_roundf(top * p->scale) +
+      mythic_roundf((sp.line_height_px - (asc + desc)) / 2.0 + asc);
 }
 
-/// Baseline (device px) of single-line text centered in a control of height h whose top is
-/// `top` (logical): the control rule baseline = top + round_dpx((h + cap) / 2).
-export fn mythic_paint_control_baseline(p: MythicPainter*, style: MythicTextStyle, top: float32, h: float32) -> float32 {
+/// device px, for one line centered in a control of height h, top in logical px:
+/// top + round_dpx((h + cap) / 2)
+export fn mythic_paint_control_baseline(
+  p: MythicPainter*,
+  style: MythicTextStyle,
+  top: float32,
+  h: float32
+) -> float32 {
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
   var cap: float32 = sp.size_px * 0.7275;
   if (p->fonts != 0) {
@@ -149,13 +214,29 @@ export fn mythic_paint_control_baseline(p: MythicPainter*, style: MythicTextStyl
   return mythic_roundf(top * p->scale) + mythic_roundf((h * p->scale + cap) / 2.0);
 }
 
-export fn mythic_paint_text(p: MythicPainter*, s: string, style: MythicTextStyle, pos: MythicVec2, color: uint32) {
-  mythic_paint_text_baseline(p, s, style, pos.x, mythic_paint_line_baseline(p, style, pos.y), color);
+export fn mythic_paint_text(
+  p: MythicPainter*,
+  s: string,
+  style: MythicTextStyle,
+  pos: MythicVec2,
+  color: uint32
+) {
+  mythic_paint_text_baseline(
+    p,
+    s,
+    style,
+    pos.x,
+    mythic_paint_line_baseline(p, style, pos.y),
+    color
+  );
 }
 
 fn dev_points(p: MythicPainter*, pts: MythicVec2*, n: int32) -> MythicVec2* {
   var o: MythicVec2* = (MythicVec2*)mythic_arena_alloc(p->arena, (int64)n * 8);
-  for i: int32 in 0..n { o[i].x = pts[i].x * p->scale; o[i].y = pts[i].y * p->scale; }
+  for i: int32 in 0..n {
+    o[i].x = pts[i].x * p->scale;
+    o[i].y = pts[i].y * p->scale;
+  }
   return o;
 }
 
@@ -164,15 +245,37 @@ export fn mythic_paint_path_fill(p: MythicPainter*, pts: MythicVec2*, n: int32, 
   mythic_dl_path_fill(p->dl, dev_points(p, pts, n), n, mythic_paint_color(p, color));
 }
 
-/// Polyline stroke; width in logical px (fractional allowed, not snapped); draw_len logical px (0 = all).
-export fn mythic_paint_path_stroke(p: MythicPainter*, pts: MythicVec2*, n: int32, width: float32, color: uint32, closed: bool, draw_len: float32) {
+/// width and draw_len in logical px, width not snapped, draw_len 0 draws all
+export fn mythic_paint_path_stroke(
+  p: MythicPainter*,
+  pts: MythicVec2*,
+  n: int32,
+  width: float32,
+  color: uint32,
+  closed: bool,
+  draw_len: float32
+) {
   if (n < 2 || p->arena == 0) { return; }
-  mythic_dl_path_stroke(p->dl, dev_points(p, pts, n), n, width * p->scale, mythic_paint_color(p, color), closed, draw_len * p->scale);
+  mythic_dl_path_stroke(
+    p->dl,
+    dev_points(p, pts, n),
+    n,
+    width * p->scale,
+    mythic_paint_color(p, color),
+    closed,
+    draw_len * p->scale
+  );
 }
 
-/// Keyboard focus ring: 2 px stroke outset 2 px from `r` (the gap shows what
-/// is beneath); `radius` is the control's radius; `alpha` is the ring's animated visibility.
-export fn mythic_paint_focus_ring(p: MythicPainter*, r: MythicRect, radius: float32, color: uint32, alpha: float32) {
+/// 2 px stroke 2 px outside r, so the gap shows what is beneath. radius is the control's,
+/// alpha the ring's animated visibility.
+export fn mythic_paint_focus_ring(
+  p: MythicPainter*,
+  r: MythicRect,
+  radius: float32,
+  color: uint32,
+  alpha: float32
+) {
   if (alpha <= 0.0) { return; }
   var a: float32 = (float32)(color >> 24) * mythic_clampf(alpha, 0.0, 1.0);
   var c: uint32 = ((uint32)mythic_iround(a) << 24) | (color & (uint32)0x00FFFFFF);
@@ -192,8 +295,13 @@ export fn mythic_paint_circle(p: MythicPainter*, c: MythicVec2, r: float32, colo
   mythic_dl_fill(p->dl, d, rad, col);
 }
 
-/// Fills a rounded rect without snapping its edges (animated geometry: knob stretch, press scale).
-export fn mythic_paint_fill_exact(p: MythicPainter*, r: MythicRect, radii: MythicCorners, color: uint32) {
+/// for animated geometry such as a knob stretch or press scale
+export fn mythic_paint_fill_exact(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  color: uint32
+) {
   var c: uint32 = mythic_paint_color(p, color);
   if ((c >> 24) == (uint32)0 || r.w <= 0.0 || r.h <= 0.0) { return; }
   var k: float32 = p->scale;
@@ -201,8 +309,14 @@ export fn mythic_paint_fill_exact(p: MythicPainter*, r: MythicRect, radii: Mythi
   mythic_dl_fill(p->dl, d, dev_radii(p, radii), c);
 }
 
-/// Inside stroke of a rounded rect without snapping (width in logical px, whole device px).
-export fn mythic_paint_stroke_exact(p: MythicPainter*, r: MythicRect, radii: MythicCorners, width: float32, color: uint32) {
+/// width in logical px, drawn as whole device px
+export fn mythic_paint_stroke_exact(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  width: float32,
+  color: uint32
+) {
   var c: uint32 = mythic_paint_color(p, color);
   if ((c >> 24) == (uint32)0 || r.w <= 0.0 || r.h <= 0.0) { return; }
   var k: float32 = p->scale;
@@ -210,18 +324,35 @@ export fn mythic_paint_stroke_exact(p: MythicPainter*, r: MythicRect, radii: Myt
   mythic_dl_stroke(p->dl, d, dev_radii(p, radii), mythic_paint_line_w(p, width), c);
 }
 
-export fn mythic_paint_shadow_exact(p: MythicPainter*, r: MythicRect, radii: MythicCorners, s: MythicShadow) {
+export fn mythic_paint_shadow_exact(
+  p: MythicPainter*,
+  r: MythicRect,
+  radii: MythicCorners,
+  s: MythicShadow
+) {
   var c: uint32 = mythic_paint_color(p, s.color);
   if ((c >> 24) == (uint32)0) { return; }
   var k: float32 = p->scale;
   var d: MythicRect = { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
-  var ds: MythicShadow = { dx: s.dx * k, dy: s.dy * k, blur: s.blur * k, spread: s.spread * k, color: c };
+  var ds: MythicShadow = {
+    dx: s.dx * k,
+    dy: s.dy * k,
+    blur: s.blur * k,
+    spread: s.spread * k,
+    color: c
+  };
   mythic_dl_shadow(p->dl, d, dev_radii(p, radii), ds);
 }
 
-/// Text constrained to the box `r` (logical): wraps (MYTHIC_TEXT_WRAP) or ellipsizes
-/// (MYTHIC_TEXT_ELLIPSIS) at r.w; the first line box starts at r.y (line-box rule).
-export fn mythic_paint_text_box(p: MythicPainter*, s: string, style: MythicTextStyle, r: MythicRect, color: uint32) {
+/// wraps with MYTHIC_TEXT_WRAP or ellipsizes with MYTHIC_TEXT_ELLIPSIS at r.w,
+/// and the first line box starts at r.y
+export fn mythic_paint_text_box(
+  p: MythicPainter*,
+  s: string,
+  style: MythicTextStyle,
+  r: MythicRect,
+  color: uint32
+) {
   var c: uint32 = mythic_paint_color(p, color);
   if ((c >> 24) == (uint32)0 || s.length == (uint64)0 || p->fonts == 0) { return; }
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);

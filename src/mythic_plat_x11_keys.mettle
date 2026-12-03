@@ -1,4 +1,4 @@
-// mythic_plat_x11_keys: keysym to MYTHIC_KEY_* and to Unicode; Latin-1 and the 0x01000000 range are arithmetic, legacy keysyms use the generated table.
+// keysyms to MYTHIC_KEY_* and Unicode. Legacy keysyms use the generated table.
 import "mythic_types";
 
 // BEGIN GENERATED keysym2ucs (tools/gen_keysym_table.py)
@@ -111,13 +111,17 @@ fn x11_ks_lookup(ks: int64) -> uint32 {
     var e: int64 = (int64)X_KS_TABLE[mid];
     var k: int64 = (e >> 16) & 0xFFFF;
     if (k == ks) { return (uint32)(e & 0xFFFF); }
-    if (k < ks) { lo = mid + 1; } else { hi = mid - 1; }
+    if (k < ks) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
   return (uint32)0;
 }
 
-/// Maps an unshifted (column 0) keysym to a MYTHIC_KEY_* code; 0 when the key has no code
-/// (modifiers, unknown keys). Letters map to ASCII uppercase, other printable ASCII to itself.
+/// column 0 keysym to MYTHIC_KEY_*, 0 for modifiers and unknown keys. Letters map to
+/// ASCII uppercase, other printable ASCII to itself.
 export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
   var ks: int64 = (int64)keysym;
   if (ks >= 97 && ks <= 122) { return (int32)(ks - 32); }
@@ -157,7 +161,7 @@ export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
   return 0;
 }
 
-/// Maps a keysym to a Unicode code point; 0 when the keysym produces no text.
+/// 0 when the keysym types no text
 export fn mythic_x11_keysym_to_ucs(keysym: uint32) -> uint32 {
   var ks: int64 = (int64)keysym;
   if ((ks >= 32 && ks <= 126) || (ks >= 160 && ks <= 255)) { return (uint32)ks; }

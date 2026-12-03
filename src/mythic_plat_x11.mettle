@@ -1,4 +1,4 @@
-// mythic_plat_x11: X11 backend over the wire protocol, with raw syscalls on AF_UNIX and no libX11 or xcb.
+// X11 backend: the wire protocol over an AF_UNIX socket with raw syscalls.
 import "std/mem";
 import "std/io";
 import "mythic_types";
@@ -9,7 +9,8 @@ const X_RBUF = 65536;
 const X_RQCAP = 1024;            // parked raw event packets (32 bytes each)
 const X_EQCAP = 4096;            // translated MythicEvents
 const X_STRIP_BYTES = 262144;    // PutImage strip request size
-const X_EVENT_MASK = 6520959;    // key, button, enter/leave, motion, exposure, visibility, structure, focus, property
+// keys, buttons, crossing, motion, expose, visibility, structure, focus, property
+const X_EVENT_MASK = 6520959;
 const X_SEL_TIMEOUT_MS = 500;    // paste: wait for SelectionNotify
 const X_INCR_TIMEOUT_MS = 1000;  // paste: wait for each INCR chunk
 
@@ -20,48 +21,97 @@ export struct MythicX11 {
   opened: bool;
   seq: int64;
   setup: uint8*;
-  id_base: int64; id_mask: int64; id_next: int64;
+  id_base: int64;
+  id_mask: int64;
+  id_next: int64;
   max_req: int64;
-  root: int64; visual: int64; depth: int64;
-  min_kc: int64; max_kc: int64;
-  win: int64; gc: int64;
-  a_protocols: int64; a_delete: int64; a_net_wm_name: int64; a_utf8: int64;
-  keymap: uint8*; kspk: int64;
-  rbuf: uint8*; rpos: int64; rlen: int64;
-  rq: uint8*; rq_head: int64; rq_tail: int64;
-  eq: MythicEvent*; eq_head: int64; eq_tail: int64;
-  err_seq: int64; err_code: int64; quiet_seq: int64;
+  root: int64;
+  visual: int64;
+  depth: int64;
+  min_kc: int64;
+  max_kc: int64;
+  win: int64;
+  gc: int64;
+  a_protocols: int64;
+  a_delete: int64;
+  a_net_wm_name: int64;
+  a_utf8: int64;
+  keymap: uint8*;
+  kspk: int64;
+  rbuf: uint8*;
+  rpos: int64;
+  rlen: int64;
+  rq: uint8*;
+  rq_head: int64;
+  rq_tail: int64;
+  eq: MythicEvent*;
+  eq_head: int64;
+  eq_tail: int64;
+  err_seq: int64;
+  err_code: int64;
+  quiet_seq: int64;
   scale: float32;
-  win_w: int32; win_h: int32;
-  px: uint32*; fb_w: int32; fb_h: int32; fb_valid: bool;
-  shm_major: int64; shm_event: int64; shm_ok: bool; shm_seg: int64; shm_addr: int64; shm_pending: bool;
+  win_w: int32;
+  win_h: int32;
+  px: uint32*;
+  fb_w: int32;
+  fb_h: int32;
+  fb_valid: bool;
+  shm_major: int64;
+  shm_event: int64;
+  shm_ok: bool;
+  shm_seg: int64;
+  shm_addr: int64;
+  shm_pending: bool;
   send: uint8*;
   focused: bool;
   cursor_shape: int32;
   cursors: int64[8];
   dead_close_sent: bool;
-  a_clipboard: int64; a_targets: int64; a_text: int64; a_incr: int64; a_sel: int64;
-  clip: uint8*; clip_len: int64; own_clip: bool; own_primary: bool; own_time: int64;
-  last_time: int64;                 // server time of the newest input event
-  gl_visual: int64; gl_depth: int64;  // window visual for GL (mythic_plat_gl_prepare); 0 = root visual
-  connected: int32;                 // 0 not tried, 1 connected (mythic_plat_gl_connect or open), -1 failed
-  mapped: bool;                     // MapNotify / UnmapNotify (a WM unmaps on workspace switch, iconify)
-  obscured: bool;                   // VisibilityNotify FullyObscured (no compositor: nothing of it shows)
-  gl_active: bool;                  // a GL context draws the window: Expose must not put the CPU framebuffer
+  a_clipboard: int64;
+  a_targets: int64;
+  a_text: int64;
+  a_incr: int64;
+  a_sel: int64;
+  clip: uint8*;
+  clip_len: int64;
+  own_clip: bool;
+  own_primary: bool;
+  own_time: int64;
+  last_time: int64;                   // server time of the newest input event
+  // GL visual from mythic_plat_gl_prepare, 0 for the root visual
+  gl_visual: int64;
+  gl_depth: int64;
+  connected: int32;                   // 0 not tried, 1 connected, -1 failed
+  mapped: bool;                       // a WM unmaps on workspace switch and iconify
+  obscured: bool;                     // FullyObscured with no compositor
+  // GL draws the window, so Expose must not put the CPU framebuffer
+  gl_active: bool;
 }
 
 fn rd8(b: uint8*, o: int64) -> int64 { return (int64)b[o]; }
 fn rd16(b: uint8*, o: int64) -> int64 { return (int64)b[o] | ((int64)b[o + 1] << 8); }
-fn rds16(b: uint8*, o: int64) -> int64 { var v: int64 = rd16(b, o); if (v >= 32768) { v = v - 65536; } return v; }
+fn rds16(b: uint8*, o: int64) -> int64 {
+  var v: int64 = rd16(b, o);
+  if (v >= 32768) {
+    v = v - 65536;
+  }
+  return v;
+}
 fn rd32(b: uint8*, o: int64) -> int64 {
   return (int64)b[o] | ((int64)b[o + 1] << 8) | ((int64)b[o + 2] << 16) | ((int64)b[o + 3] << 24);
 }
 fn rdbe16(b: uint8*, o: int64) -> int64 { return ((int64)b[o] << 8) | (int64)b[o + 1]; }
 fn wr8(b: uint8*, o: int64, v: int64) { b[o] = (uint8)(v & 255); }
-fn wr16(b: uint8*, o: int64, v: int64) { b[o] = (uint8)(v & 255); b[o + 1] = (uint8)((v >> 8) & 255); }
+fn wr16(b: uint8*, o: int64, v: int64) {
+  b[o] = (uint8)(v & 255);
+  b[o + 1] = (uint8)((v >> 8) & 255);
+}
 fn wr32(b: uint8*, o: int64, v: int64) {
-  b[o] = (uint8)(v & 255); b[o + 1] = (uint8)((v >> 8) & 255);
-  b[o + 2] = (uint8)((v >> 16) & 255); b[o + 3] = (uint8)((v >> 24) & 255);
+  b[o] = (uint8)(v & 255);
+  b[o + 1] = (uint8)((v >> 8) & 255);
+  b[o + 2] = (uint8)((v >> 16) & 255);
+  b[o + 3] = (uint8)((v >> 24) & 255);
 }
 fn pad4(n: int64) -> int64 { return (n + 3) & ~3; }
 fn zero(b: uint8*, n: int64) { for i: int64 in 0..n { b[i] = (uint8)0; } }
@@ -72,7 +122,11 @@ fn now_mono_us() -> int64 {
   return ts[0] * 1000000 + ts[1] / 1000;
 }
 
-fn err_str(msg: string) { print_err("MythicUI: "); print_err(msg); print_err("\n"); }
+fn err_str(msg: string) {
+  print_err("MythicUI: ");
+  print_err(msg);
+  print_err("\n");
+}
 
 fn read_file_raw(path: uint8*, plen: int64, out_len: int64*) -> uint8* {
   var cpath: uint8* = (uint8*)malloc(plen + 1);
@@ -85,7 +139,10 @@ fn read_file_raw(path: uint8*, plen: int64, out_len: int64*) -> uint8* {
   var len: int64 = 0;
   var buf: uint8* = (uint8*)malloc(cap);
   while (true) {
-    if (len == cap) { cap = cap * 2; buf = (uint8*)realloc((rawptr)buf, cap); }
+    if (len == cap) {
+      cap = cap * 2;
+      buf = (uint8*)realloc((rawptr)buf, cap);
+    }
     var r: int64 = syscall(0, fd, &buf[len], cap - len);
     if (r == -4) { continue; }
     if (r <= 0) { break; }
@@ -96,7 +153,7 @@ fn read_file_raw(path: uint8*, plen: int64, out_len: int64*) -> uint8* {
   return buf;
 }
 
-/// Looks up an environment variable from /proc/self/environ. Malloc'd, nul-terminated value.
+/// reads /proc/self/environ. Returns a malloc'd, nul-terminated value.
 export fn mythic_x11_getenv(name: uint8*, n: int64, out: MythicBytes*) -> bool {
   var path: string = "/proc/self/environ";
   var len: int64 = 0;
@@ -126,11 +183,16 @@ export fn mythic_x11_getenv(name: uint8*, n: int64, out: MythicBytes*) -> bool {
   return found;
 }
 
-fn env_str(name: string, out: MythicBytes*) -> bool { return mythic_x11_getenv(name.chars, (int64)name.length, out); }
+fn env_str(name: string, out: MythicBytes*) -> bool {
+  return mythic_x11_getenv(name.chars, (int64)name.length, out);
+}
 
 fn poll_out(x: MythicX11*) {
   var pfd: uint8[8];
-  wr32(&pfd[0], 0, (int64)x->fd); wr16(&pfd[0], 4, 4); wr16(&pfd[0], 6, 0);   // POLLOUT
+  // POLLOUT
+  wr32(&pfd[0], 0, (int64)x->fd);
+  wr16(&pfd[0], 4, 4);
+  wr16(&pfd[0], 6, 0);
   syscall(7, &pfd[0], 1, 100);
 }
 
@@ -141,8 +203,14 @@ fn write_all(x: MythicX11*, p: uint8*, n: int64) -> bool {
     // sendto(..., MSG_NOSIGNAL): a vanished server yields EPIPE instead of a fatal SIGPIPE
     var r: int64 = syscall(44, x->fd, &p[done], n - done, 0x4000, 0, 0);
     if (r == -4) { continue; }
-    if (r == -11) { poll_out(x); continue; }
-    if (r <= 0) { x->dead = true; return false; }
+    if (r == -11) {
+      poll_out(x);
+      continue;
+    }
+    if (r <= 0) {
+      x->dead = true;
+      return false;
+    }
     done = done + r;
   }
   return true;
@@ -156,7 +224,9 @@ fn send_req(x: MythicX11*, p: uint8*, n: int64) -> int64 {
 
 fn poll_fd(x: MythicX11*, timeout_ms: int64) -> int64 {
   var pfd: uint8[8];
-  wr32(&pfd[0], 0, (int64)x->fd); wr16(&pfd[0], 4, 1); wr16(&pfd[0], 6, 0);
+  wr32(&pfd[0], 0, (int64)x->fd);
+  wr16(&pfd[0], 4, 1);
+  wr16(&pfd[0], 6, 0);
   return syscall(7, &pfd[0], 1, timeout_ms);
 }
 
@@ -169,7 +239,10 @@ fn read_exact(x: MythicX11*, dst: uint8*, n: int64) -> bool {
       x->rlen = 0;
       var r: int64 = syscall(0, x->fd, x->rbuf, X_RBUF);
       if (r == -4 || r == -11) { continue; }
-      if (r <= 0) { x->dead = true; return false; }
+      if (r <= 0) {
+        x->dead = true;
+        return false;
+      }
       x->rlen = r;
     }
     var take: int64 = x->rlen - x->rpos;
@@ -181,7 +254,7 @@ fn read_exact(x: MythicX11*, dst: uint8*, n: int64) -> bool {
   return true;
 }
 
-// Reads one packet: 32 bytes into hdr. For replies returns a malloc'd copy of the whole reply.
+// reads 32 bytes into hdr and returns a malloc'd copy of a whole reply
 fn read_packet(x: MythicX11*, hdr: uint8*) -> uint8* {
   if (!read_exact(x, hdr, 32)) { return 0; }
   if (hdr[0] != (uint8)1) { return 0; }
@@ -216,14 +289,26 @@ fn print_xerror(x: MythicX11*, e: uint8*) {
   print_err("MythicUI: X error code={code} seq={es} bad={rd32(e, 4)} major={rd8(e, 10)} minor={rd16(e, 8)}\n");
 }
 
-// Handles one non-reply packet read while waiting: errors are reported, ShmCompletion clears the pending flag, selection traffic is
-// answered at once so a paste never waits on the frame loop, and the rest is parked for translation.
+// errors are reported, ShmCompletion clears the pending flag, and selection requests are
+// answered at once so a paste never waits on the frame loop. Anything else is parked.
 fn park(x: MythicX11*, e: uint8*) {
   var t: int64 = rd8(e, 0) & 127;
-  if (t == 0) { print_xerror(x, e); return; }
-  if (x->shm_ok && t == x->shm_event) { x->shm_pending = false; return; }
-  if (t == 29) { sel_clear(x, e); return; }
-  if (t == 30) { sel_request(x, e); return; }
+  if (t == 0) {
+    print_xerror(x, e);
+    return;
+  }
+  if (x->shm_ok && t == x->shm_event) {
+    x->shm_pending = false;
+    return;
+  }
+  if (t == 29) {
+    sel_clear(x, e);
+    return;
+  }
+  if (t == 30) {
+    sel_request(x, e);
+    return;
+  }
   rq_push(x, e);
 }
 
@@ -246,7 +331,10 @@ fn wait_reply(x: MythicX11*, seq: int64) -> uint8* {
 
 fn xsync(x: MythicX11*) {
   var r: uint8[4];
-  wr8(&r[0], 0, 43); wr8(&r[0], 1, 0); wr16(&r[0], 2, 1);   // GetInputFocus
+  // GetInputFocus
+  wr8(&r[0], 0, 43);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 1);
   var p: uint8* = wait_reply(x, send_req(x, &r[0], 4));
   if (p != 0) { free(p); }
 }
@@ -268,12 +356,15 @@ fn try_connect(x: MythicX11*, path: uint8*, plen: int64, abstract: bool) -> bool
   for i: int64 in 0..plen { addr[o + i] = path[i]; }
   var alen: int64 = 2 + plen + 1;
   var rc: int64 = syscall(42, fd, &addr[0], alen);
-  if (rc < 0) { syscall(3, fd); return false; }
+  if (rc < 0) {
+    syscall(3, fd);
+    return false;
+  }
   x->fd = (int32)fd;
   return true;
 }
 
-// Finds the MIT-MAGIC-COOKIE-1 for display `num` in the Xauthority file. 16 bytes into cookie.
+// finds the MIT-MAGIC-COOKIE-1 for display `num` in the Xauthority file. 16 bytes into cookie.
 fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
   var path: MythicBytes;
   var have: bool = env_str("XAUTHORITY", &path);
@@ -309,16 +400,24 @@ fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
     var p: int64 = o + 2;
     var ok: bool = true;
     for k in 0..4 {
-      if (p + 2 > flen) { ok = false; break; }
+      if (p + 2 > flen) {
+        ok = false;
+        break;
+      }
       fl[k] = rdbe16(f, p);
       fo[k] = p + 2;
       p = p + 2 + fl[k];
-      if (p > flen) { ok = false; break; }
+      if (p > flen) {
+        ok = false;
+        break;
+      }
     }
     if (!ok) { break; }
     o = p;
     var name_ok: bool = fl[2] == (int64)mname.length && fl[3] == 16;
-    if (name_ok) { for k: int64 in 0..fl[2] { if (f[fo[2] + k] != mname.chars[k]) { name_ok = false; } } }
+    if (name_ok) {
+      for k: int64 in 0..fl[2] { if (f[fo[2] + k] != mname.chars[k]) { name_ok = false; } }
+    }
     var num_ok: bool = fl[1] == 0 || fl[1] == nlen;
     if (num_ok) { for k: int64 in 0..fl[1] { if (f[fo[1] + k] != num[k]) { num_ok = false; } } }
     if (!name_ok || !num_ok) { continue; }
@@ -340,19 +439,40 @@ fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
 
 fn x_connect(x: MythicX11*) -> bool {
   var disp: MythicBytes;
-  if (!env_str("DISPLAY", &disp) || disp.len == 0) { err_str("DISPLAY is not set; cannot open an X11 window"); return false; }
+  if (!env_str("DISPLAY", &disp) || disp.len == 0) {
+    err_str("DISPLAY is not set; cannot open an X11 window");
+    return false;
+  }
   var colon: int64 = -1;
   for i: int64 in 0..disp.len { if (disp.data[i] == (uint8)58) { colon = i; } }
-  if (colon < 0) { err_str("cannot parse DISPLAY"); free(disp.data); return false; }
+  if (colon < 0) {
+    err_str("cannot parse DISPLAY");
+    free(disp.data);
+    return false;
+  }
   var host_ok: bool = colon == 0;
-  if (colon == 4 && disp.data[0] == (uint8)117 && disp.data[1] == (uint8)110 && disp.data[2] == (uint8)105 && disp.data[3] == (uint8)120) { host_ok = true; }
-  if (!host_ok) { err_str("only local X11 displays (:N or unix:N) are supported"); free(disp.data); return false; }
+  if (colon == 4 && disp.data[0] == (uint8)117 && disp.data[1] == (uint8)110
+      && disp.data[2] == (uint8)105 && disp.data[3] == (uint8)120) {
+    host_ok = true;
+  }
+  if (!host_ok) {
+    err_str("only local X11 displays (:N or unix:N) are supported");
+    free(disp.data);
+    return false;
+  }
   var num: uint8[16];
   var nlen: int64 = 0;
   var i: int64 = colon + 1;
-  while (i < disp.len && disp.data[i] >= (uint8)48 && disp.data[i] <= (uint8)57 && nlen < 15) { num[nlen] = disp.data[i]; nlen = nlen + 1; i = i + 1; }
+  while (i < disp.len && disp.data[i] >= (uint8)48 && disp.data[i] <= (uint8)57 && nlen < 15) {
+    num[nlen] = disp.data[i];
+    nlen = nlen + 1;
+    i = i + 1;
+  }
   free(disp.data);
-  if (nlen == 0) { err_str("cannot parse DISPLAY number"); return false; }
+  if (nlen == 0) {
+    err_str("cannot parse DISPLAY number");
+    return false;
+  }
   var prefix: string = "/tmp/.X11-unix/X";
   var path: uint8[64];
   var plen: int64 = (int64)prefix.length;
@@ -384,11 +504,17 @@ fn x_connect(x: MythicX11*) -> bool {
   }
   write_all(x, &req[0], rlen);
   var head: uint8[8];
-  if (!read_exact(x, &head[0], 8)) { err_str("X server closed the connection during setup"); return false; }
+  if (!read_exact(x, &head[0], 8)) {
+    err_str("X server closed the connection during setup");
+    return false;
+  }
   var extra: int64 = rd16(&head[0], 6) * 4;
   var s: uint8* = (uint8*)malloc(8 + extra);
   for k: int64 in 0..8 { s[k] = head[k]; }
-  if (!read_exact(x, &s[8], extra)) { err_str("X server closed the connection during setup"); return false; }
+  if (!read_exact(x, &s[8], extra)) {
+    err_str("X server closed the connection during setup");
+    return false;
+  }
   x->setup = s;
   if (head[0] != (uint8)1) {
     var rl: int64 = rd8(s, 1);
@@ -403,7 +529,10 @@ fn x_connect(x: MythicX11*) -> bool {
   x->max_req = rd16(s, 26);
   x->min_kc = rd8(s, 34);
   x->max_kc = rd8(s, 35);
-  if (rd8(s, 30) != 0) { err_str("X server image byte order is MSB-first; unsupported"); return false; }
+  if (rd8(s, 30) != 0) {
+    err_str("X server image byte order is MSB-first; unsupported");
+    return false;
+  }
   var nformats: int64 = rd8(s, 29);
   var fo: int64 = 40 + pad4(rd16(s, 24));
   var off: int64 = fo + nformats * 8;
@@ -423,7 +552,8 @@ fn x_connect(x: MythicX11*) -> bool {
     var v: int64 = d + 8;
     for j: int64 in 0..nv {
       if (rd32(s, v) == x->visual && dd == x->depth) {
-        vis_ok = rd8(s, v + 4) == 4 && rd32(s, v + 8) == 16711680 && rd32(s, v + 12) == 65280 && rd32(s, v + 16) == 255;
+        vis_ok = rd8(s, v + 4) == 4 && rd32(s, v + 8) == 16711680 && rd32(s, v + 12) == 65280
+            && rd32(s, v + 16) == 255;
       }
       v = v + 24;
     }
@@ -453,16 +583,35 @@ fn intern_atom(x: MythicX11*, name: string, only_if_exists: bool) -> int64 {
   return atom;
 }
 
-fn change_property(x: MythicX11*, prop: int64, ptype: int64, format: int64, data: uint8*, nbytes: int64) {
+fn change_property(
+  x: MythicX11*,
+  prop: int64,
+  ptype: int64,
+  format: int64,
+  data: uint8*,
+  nbytes: int64
+) {
   change_property_on(x, x->win, prop, ptype, format, data, nbytes);
 }
 
-fn change_property_on(x: MythicX11*, win: int64, prop: int64, ptype: int64, format: int64, data: uint8*, nbytes: int64) {
+fn change_property_on(
+  x: MythicX11*,
+  win: int64,
+  prop: int64,
+  ptype: int64,
+  format: int64,
+  data: uint8*,
+  nbytes: int64
+) {
   var len: int64 = 24 + pad4(nbytes);
   var r: uint8* = (uint8*)malloc(len);
   zero(r, len);
-  wr8(r, 0, 18); wr8(r, 1, 0); wr16(r, 2, len / 4);
-  wr32(r, 4, win); wr32(r, 8, prop); wr32(r, 12, ptype);
+  wr8(r, 0, 18);
+  wr8(r, 1, 0);
+  wr16(r, 2, len / 4);
+  wr32(r, 4, win);
+  wr32(r, 8, prop);
+  wr32(r, 12, ptype);
   wr8(r, 16, format);
   wr32(r, 20, nbytes / (format / 8));
   for i: int64 in 0..nbytes { r[24 + i] = data[i]; }
@@ -475,7 +624,9 @@ fn query_extension(x: MythicX11*, name: string, first_event: int64*) -> int64 {
   var len: int64 = 8 + pad4(n);
   var r: uint8[64];
   zero(&r[0], 64);
-  wr8(&r[0], 0, 98); wr16(&r[0], 2, len / 4); wr16(&r[0], 4, n);
+  wr8(&r[0], 0, 98);
+  wr16(&r[0], 2, len / 4);
+  wr16(&r[0], 4, n);
   for i: int64 in 0..n { r[8 + i] = name.chars[i]; }
   var p: uint8* = wait_reply(x, send_req(x, &r[0], len));
   if (p == 0) { return 0; }
@@ -488,10 +639,17 @@ fn query_extension(x: MythicX11*, name: string, first_event: int64*) -> int64 {
 }
 
 fn load_keymap(x: MythicX11*) {
-  if (x->keymap != 0) { free(x->keymap); x->keymap = 0; }
+  if (x->keymap != 0) {
+    free(x->keymap);
+    x->keymap = 0;
+  }
   var r: uint8[8];
-  wr8(&r[0], 0, 101); wr8(&r[0], 1, 0); wr16(&r[0], 2, 2);
-  wr8(&r[0], 4, x->min_kc); wr8(&r[0], 5, x->max_kc - x->min_kc + 1); wr16(&r[0], 6, 0);
+  wr8(&r[0], 0, 101);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 2);
+  wr8(&r[0], 4, x->min_kc);
+  wr8(&r[0], 5, x->max_kc - x->min_kc + 1);
+  wr16(&r[0], 6, 0);
   x->keymap = wait_reply(x, send_req(x, &r[0], 8));
   x->kspk = 0;
   if (x->keymap != 0) { x->kspk = rd8(x->keymap, 1); }
@@ -502,7 +660,7 @@ fn keysym_at(x: MythicX11*, kc: int64, col: int64) -> int64 {
   return rd32(x->keymap, 32 + ((kc - x->min_kc) * x->kspk + col) * 4);
 }
 
-// Core-protocol group-1 rule: Shift picks column 1 (fallback column 0); Lock uppercases letters.
+// core protocol group 1: Shift picks column 1 (else column 0) and Lock uppercases letters
 fn keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
   var ks0: int64 = keysym_at(x, kc, 0);
   var ks1: int64 = keysym_at(x, kc, 1);
@@ -513,19 +671,28 @@ fn keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
   // NumLock (Mod2): keypad keys take column 1 unless Shift is held
   var kp1: bool = (ks1 >= 0xFF80 && ks1 <= 0xFFBD) || (ks1 >= 0x11000000 && ks1 <= 0x1100FFFF);
   if ((state & 16) != 0 && kp1) {
-    if ((state & 1) != 0) { ks = ks0; } else { ks = ks1; }
+    if ((state & 1) != 0) {
+      ks = ks0;
+    } else {
+      ks = ks1;
+    }
   }
   return ks;
 }
 
-// Xft.dpi from the root RESOURCE_MANAGER property; 0 when absent.
+// Xft.dpi from the root RESOURCE_MANAGER property, 0 when absent
 fn read_xft_dpi(x: MythicX11*) -> float32 {
   var rm: int64 = intern_atom(x, "RESOURCE_MANAGER", true);
   if (rm == 0) { return 0.0; }
   var r: uint8[24];
-  wr8(&r[0], 0, 20); wr8(&r[0], 1, 0); wr16(&r[0], 2, 6);
-  wr32(&r[0], 4, x->root); wr32(&r[0], 8, rm); wr32(&r[0], 12, 0);
-  wr32(&r[0], 16, 0); wr32(&r[0], 20, 100000);
+  wr8(&r[0], 0, 20);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 6);
+  wr32(&r[0], 4, x->root);
+  wr32(&r[0], 8, rm);
+  wr32(&r[0], 12, 0);
+  wr32(&r[0], 16, 0);
+  wr32(&r[0], 20, 100000);
   var p: uint8* = wait_reply(x, send_req(x, &r[0], 24));
   if (p == 0) { return 0.0; }
   var n: int64 = rd32(p, 16);
@@ -540,11 +707,18 @@ fn read_xft_dpi(x: MythicX11*) -> float32 {
     var k: int64 = i + 8;
     while (k < n && (p[32 + k] == (uint8)32 || p[32 + k] == (uint8)9)) { k = k + 1; }
     var v: float32 = 0.0;
-    while (k < n && p[32 + k] >= (uint8)48 && p[32 + k] <= (uint8)57) { v = v * 10.0 + (float32)((int32)p[32 + k] - 48); k = k + 1; }
+    while (k < n && p[32 + k] >= (uint8)48 && p[32 + k] <= (uint8)57) {
+      v = v * 10.0 + (float32)((int32)p[32 + k] - 48);
+      k = k + 1;
+    }
     if (k < n && p[32 + k] == (uint8)46) {
       k = k + 1;
       var f: float32 = 0.1;
-      while (k < n && p[32 + k] >= (uint8)48 && p[32 + k] <= (uint8)57) { v = v + f * (float32)((int32)p[32 + k] - 48); f = f * 0.1; k = k + 1; }
+      while (k < n && p[32 + k] >= (uint8)48 && p[32 + k] <= (uint8)57) {
+        v = v + f * (float32)((int32)p[32 + k] - 48);
+        f = f * 0.1;
+        k = k + 1;
+      }
     }
     dpi = v;
     break;
@@ -556,11 +730,18 @@ fn read_xft_dpi(x: MythicX11*) -> float32 {
 fn parse_float(b: uint8*, n: int64) -> float32 {
   var v: float32 = 0.0;
   var k: int64 = 0;
-  while (k < n && b[k] >= (uint8)48 && b[k] <= (uint8)57) { v = v * 10.0 + (float32)((int32)b[k] - 48); k = k + 1; }
+  while (k < n && b[k] >= (uint8)48 && b[k] <= (uint8)57) {
+    v = v * 10.0 + (float32)((int32)b[k] - 48);
+    k = k + 1;
+  }
   if (k < n && b[k] == (uint8)46) {
     k = k + 1;
     var f: float32 = 0.1;
-    while (k < n && b[k] >= (uint8)48 && b[k] <= (uint8)57) { v = v + f * (float32)((int32)b[k] - 48); f = f * 0.1; k = k + 1; }
+    while (k < n && b[k] >= (uint8)48 && b[k] <= (uint8)57) {
+      v = v + f * (float32)((int32)b[k] - 48);
+      f = f * 0.1;
+      k = k + 1;
+    }
   }
   return v;
 }
@@ -570,7 +751,10 @@ fn push_ev(x: MythicX11*, ev: MythicEvent) {
   e.time_us = now_mono_us();
   if (e.kind == MYTHIC_EV_MOUSE_MOVE && x->eq_tail > x->eq_head) {
     var last: MythicEvent* = &x->eq[(x->eq_tail - 1) % X_EQCAP];
-    if (last->kind == MYTHIC_EV_MOUSE_MOVE) { *last = e; return; }
+    if (last->kind == MYTHIC_EV_MOUSE_MOVE) {
+      *last = e;
+      return;
+    }
   }
   if (x->eq_tail - x->eq_head >= X_EQCAP) { return; }
   x->eq[x->eq_tail % X_EQCAP] = e;
@@ -592,29 +776,40 @@ fn key_press(x: MythicX11*, e: uint8*, repeat: bool) {
   var mods: int32 = mods_of(st);
   var key: int32 = mythic_x11_keysym_to_key((uint32)keysym_at(x, kc, 0));
   if (key == 0) { key = mythic_x11_keysym_to_key((uint32)keycode_to_keysym(x, kc, st)); }
-  if (keysym_at(x, kc, 0) == 0xFE20) { mods = mods | MYTHIC_MOD_SHIFT; }   // ISO_Left_Tab = back-tab
+  // ISO_Left_Tab = back-tab
+  if (keysym_at(x, kc, 0) == 0xFE20) { mods = mods | MYTHIC_MOD_SHIFT; }
   if (key != 0) {
     var ev: MythicEvent;
-    ev.kind = MYTHIC_EV_KEY_DOWN; ev.key = key; ev.mods = mods; ev.repeat = repeat;
-    ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26);
+    ev.kind = MYTHIC_EV_KEY_DOWN;
+    ev.key = key;
+    ev.mods = mods;
+    ev.repeat = repeat;
+    ev.x = (float32)rds16(e, 24);
+    ev.y = (float32)rds16(e, 26);
     push_ev(x, ev);
   }
   if ((mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT)) != 0) { return; }
   var cp: uint32 = mythic_x11_keysym_to_ucs((uint32)keycode_to_keysym(x, kc, st));
   if (cp >= (uint32)32 && cp != (uint32)127) {
     var tv: MythicEvent;
-    tv.kind = MYTHIC_EV_TEXT; tv.codepoint = cp; tv.mods = mods; tv.repeat = repeat;
+    tv.kind = MYTHIC_EV_TEXT;
+    tv.codepoint = cp;
+    tv.mods = mods;
+    tv.repeat = repeat;
     push_ev(x, tv);
   }
 }
 
-// Ensures the next raw packet (if any is immediately available) is parked; returns its slot or -1.
+// parks the next raw packet if one is ready and returns its slot, or -1
 fn peek_next(x: MythicX11*) -> int64 {
   if (x->rq_head < x->rq_tail) { return (x->rq_head % X_RQCAP) * 32; }
   if (x->rpos == x->rlen && poll_fd(x, 0) <= 0) { return -1; }
   var hdr: uint8[32];
   var p: uint8* = read_packet(x, &hdr[0]);
-  if (p != 0) { free(p); return -1; }
+  if (p != 0) {
+    free(p);
+    return -1;
+  }
   if (x->dead) { return -1; }
   park(x, &hdr[0]);
   if (x->rq_head < x->rq_tail) { return (x->rq_head % X_RQCAP) * 32; }
@@ -645,15 +840,23 @@ fn translate(x: MythicX11*, e: uint8*) {
       if (key == 0) { key = mythic_x11_keysym_to_key((uint32)keycode_to_keysym(x, kc, st)); }
       if (key != 0) {
         var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_KEY_UP; ev.key = key; ev.mods = mods_of(st);
+        ev.kind = MYTHIC_EV_KEY_UP;
+        ev.key = key;
+        ev.mods = mods_of(st);
         push_ev(x, ev);
       }
     }
     case 4: {
       var b: int64 = rd8(e, 1);
       var ev: MythicEvent;
-      ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26); ev.mods = mods_of(rd16(e, 28));
-      if (b >= 1 && b <= 3) { ev.kind = MYTHIC_EV_MOUSE_DOWN; ev.button = (int32)b; push_ev(x, ev); }
+      ev.x = (float32)rds16(e, 24);
+      ev.y = (float32)rds16(e, 26);
+      ev.mods = mods_of(rd16(e, 28));
+      if (b >= 1 && b <= 3) {
+        ev.kind = MYTHIC_EV_MOUSE_DOWN;
+        ev.button = (int32)b;
+        push_ev(x, ev);
+      }
       else if (b >= 4 && b <= 7) {
         ev.kind = MYTHIC_EV_WHEEL;
         if (b == 4) { ev.wheel_y = 1.0; }
@@ -667,26 +870,35 @@ fn translate(x: MythicX11*, e: uint8*) {
       var b: int64 = rd8(e, 1);
       if (b >= 1 && b <= 3) {
         var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_MOUSE_UP; ev.button = (int32)b;
-        ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26); ev.mods = mods_of(rd16(e, 28));
+        ev.kind = MYTHIC_EV_MOUSE_UP;
+        ev.button = (int32)b;
+        ev.x = (float32)rds16(e, 24);
+        ev.y = (float32)rds16(e, 26);
+        ev.mods = mods_of(rd16(e, 28));
         push_ev(x, ev);
       }
     }
     case 6: {
       var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_MOUSE_MOVE; ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26);
+      ev.kind = MYTHIC_EV_MOUSE_MOVE;
+      ev.x = (float32)rds16(e, 24);
+      ev.y = (float32)rds16(e, 26);
       ev.mods = mods_of(rd16(e, 28));
       push_ev(x, ev);
     }
     case 7: {
       var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_MOUSE_MOVE; ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26);
+      ev.kind = MYTHIC_EV_MOUSE_MOVE;
+      ev.x = (float32)rds16(e, 24);
+      ev.y = (float32)rds16(e, 26);
       push_ev(x, ev);
     }
     case 8: {
       if (rd8(e, 1) != 2) {         // ignore NotifyInferior
         var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_MOUSE_LEAVE; ev.x = (float32)rds16(e, 24); ev.y = (float32)rds16(e, 26);
+        ev.kind = MYTHIC_EV_MOUSE_LEAVE;
+        ev.x = (float32)rds16(e, 24);
+        ev.y = (float32)rds16(e, 26);
         push_ev(x, ev);
       }
     }
@@ -712,15 +924,17 @@ fn translate(x: MythicX11*, e: uint8*) {
     }
     case 12: {
       if (rd16(e, 16) == 0) {
-        if (!x->gl_active && x->fb_valid && x->fb_w == x->win_w && x->fb_h == x->win_h) { present_rects(x, (MythicRectI*)0, 0); }
+        if (!x->gl_active && x->fb_valid && x->fb_w == x->win_w && x->fb_h == x->win_h) {
+          present_rects(x, (MythicRectI*)0, 0);
+        }
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_EXPOSE;
         push_ev(x, ev);
       }
     }
     case 15: {
-      // VisibilityNotify: 0 Unobscured, 1 PartiallyObscured, 2 FullyObscured (a compositor
-      // redirects windows and they stay Unobscured, so this only throttles where nothing shows)
+      // VisibilityNotify: 0 Unobscured, 1 PartiallyObscured, 2 FullyObscured. A compositor keeps
+      // windows Unobscured, so this only throttles where nothing shows.
       if (rd32(e, 4) == x->win) { x->obscured = rd8(e, 8) == 2; }
     }
     case 18: { if (rd32(e, 8) == x->win) { x->mapped = false; } }
@@ -734,7 +948,9 @@ fn translate(x: MythicX11*, e: uint8*) {
           x->win_h = nh;
           x->fb_valid = false;
           var ev: MythicEvent;
-          ev.kind = MYTHIC_EV_RESIZE; ev.width = nw; ev.height = nh;
+          ev.kind = MYTHIC_EV_RESIZE;
+          ev.width = nw;
+          ev.height = nh;
           push_ev(x, ev);
         }
       }
@@ -756,7 +972,11 @@ fn translate(x: MythicX11*, e: uint8*) {
 fn shm_release(x: MythicX11*) {
   if (x->shm_addr == 0) { return; }
   var r: uint8[8];
-  wr8(&r[0], 0, x->shm_major); wr8(&r[0], 1, 2); wr16(&r[0], 2, 2); wr32(&r[0], 4, x->shm_seg); // ShmDetach
+  // ShmDetach
+  wr8(&r[0], 0, x->shm_major);
+  wr8(&r[0], 1, 2);
+  wr16(&r[0], 2, 2);
+  wr32(&r[0], 4, x->shm_seg);
   send_req(x, &r[0], 8);
   xsync(x);
   syscall(67, x->shm_addr);      // shmdt
@@ -769,18 +989,29 @@ fn shm_create(x: MythicX11*, w: int32, h: int32) -> bool {
   var shmid: int64 = syscall(29, 0, size, 896);      // shmget(IPC_PRIVATE, size, IPC_CREAT|0600)
   if (shmid < 0) { return false; }
   var addr: int64 = syscall(30, shmid, 0, 0);        // shmat
-  if (addr < 0 && addr > -4096) { syscall(31, shmid, 0, 0); return false; }
+  if (addr < 0 && addr > -4096) {
+    syscall(31, shmid, 0, 0);
+    return false;
+  }
   var seg: int64 = new_id(x);
   var a: uint8[16];
-  wr8(&a[0], 0, x->shm_major); wr8(&a[0], 1, 1); wr16(&a[0], 2, 4);   // ShmAttach
-  wr32(&a[0], 4, seg); wr32(&a[0], 8, shmid); wr32(&a[0], 12, 0);
+  // ShmAttach
+  wr8(&a[0], 0, x->shm_major);
+  wr8(&a[0], 1, 1);
+  wr16(&a[0], 2, 4);
+  wr32(&a[0], 4, seg);
+  wr32(&a[0], 8, shmid);
+  wr32(&a[0], 12, 0);
   var aseq: int64 = send_req(x, &a[0], 16);
   x->quiet_seq = aseq;
   x->err_seq = -1;
   xsync(x);
   x->quiet_seq = -1;
   syscall(31, shmid, 0, 0);                          // IPC_RMID: freed once both sides detach
-  if (x->err_seq == aseq) { syscall(67, addr); return false; }
+  if (x->err_seq == aseq) {
+    syscall(67, addr);
+    return false;
+  }
   x->shm_seg = seg;
   x->shm_addr = addr;
   x->px = (uint32*)addr;
@@ -791,7 +1022,10 @@ fn wait_shm_completion(x: MythicX11*) {
   var hdr: uint8[32];
   while (x->shm_pending && !x->dead) {
     var p: uint8* = read_packet(x, &hdr[0]);
-    if (p != 0) { free(p); continue; }
+    if (p != 0) {
+      free(p);
+      continue;
+    }
     if (x->dead) { break; }
     park(x, &hdr[0]);
   }
@@ -841,11 +1075,18 @@ fn put_image_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32) {
     if (y + rows > y1) { rows = y1 - y; }
     var nbytes: int64 = (int64)rw * rows * 4;
     var b: uint8* = x->send;
-    wr8(b, 0, 72); wr8(b, 1, 2); wr16(b, 2, 6 + nbytes / 4);
-    wr32(b, 4, x->win); wr32(b, 8, x->gc);
-    wr16(b, 12, (int64)rw); wr16(b, 14, rows);
-    wr16(b, 16, (int64)rx); wr16(b, 18, y);
-    wr8(b, 20, 0); wr8(b, 21, x->depth); wr16(b, 22, 0);
+    wr8(b, 0, 72);
+    wr8(b, 1, 2);
+    wr16(b, 2, 6 + nbytes / 4);
+    wr32(b, 4, x->win);
+    wr32(b, 8, x->gc);
+    wr16(b, 12, (int64)rw);
+    wr16(b, 14, rows);
+    wr16(b, 16, (int64)rx);
+    wr16(b, 18, y);
+    wr8(b, 20, 0);
+    wr8(b, 21, x->depth);
+    wr16(b, 22, 0);
     var dst: uint32* = (uint32*)&b[24];
     for r: int64 in 0..rows {
       var src: uint32* = x->px + (y + r) * (int64)x->fb_w + (int64)rx;
@@ -859,17 +1100,28 @@ fn put_image_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32) {
 
 fn shm_put_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32, completion: bool) {
   var r: uint8[40];
-  wr8(&r[0], 0, x->shm_major); wr8(&r[0], 1, 3); wr16(&r[0], 2, 10);   // ShmPutImage
-  wr32(&r[0], 4, x->win); wr32(&r[0], 8, x->gc);
-  wr16(&r[0], 12, (int64)x->fb_w); wr16(&r[0], 14, (int64)x->fb_h);
-  wr16(&r[0], 16, (int64)rx); wr16(&r[0], 18, (int64)ry);
-  wr16(&r[0], 20, (int64)rw); wr16(&r[0], 22, (int64)rh);
-  wr16(&r[0], 24, (int64)rx); wr16(&r[0], 26, (int64)ry);
-  wr8(&r[0], 28, x->depth); wr8(&r[0], 29, 2);
+  // ShmPutImage
+  wr8(&r[0], 0, x->shm_major);
+  wr8(&r[0], 1, 3);
+  wr16(&r[0], 2, 10);
+  wr32(&r[0], 4, x->win);
+  wr32(&r[0], 8, x->gc);
+  wr16(&r[0], 12, (int64)x->fb_w);
+  wr16(&r[0], 14, (int64)x->fb_h);
+  wr16(&r[0], 16, (int64)rx);
+  wr16(&r[0], 18, (int64)ry);
+  wr16(&r[0], 20, (int64)rw);
+  wr16(&r[0], 22, (int64)rh);
+  wr16(&r[0], 24, (int64)rx);
+  wr16(&r[0], 26, (int64)ry);
+  wr8(&r[0], 28, x->depth);
+  wr8(&r[0], 29, 2);
   var se: int64 = 0;
   if (completion) { se = 1; }
-  wr8(&r[0], 30, se); wr8(&r[0], 31, 0);
-  wr32(&r[0], 32, x->shm_seg); wr32(&r[0], 36, 0);
+  wr8(&r[0], 30, se);
+  wr8(&r[0], 31, 0);
+  wr32(&r[0], 32, x->shm_seg);
+  wr32(&r[0], 36, 0);
   send_req(x, &r[0], 40);
 }
 
@@ -878,21 +1130,36 @@ fn present_rects(x: MythicX11*, rects: MythicRectI*, n: int32) {
   var full: MythicRectI = { x: 0, y: 0, w: x->fb_w, h: x->fb_h };
   var list: MythicRectI* = rects;
   var cnt: int32 = n;
-  if (cnt <= 0 || list == 0) { list = &full; cnt = 1; }
+  if (cnt <= 0 || list == 0) {
+    list = &full;
+    cnt = 1;
+  }
   if (x->shm_pending) { wait_shm_completion(x); }
   var last: int32 = -1;
   for i: int32 in 0..cnt {
     var r: MythicRectI = list[i];
-    if (r.x < 0) { r.w = r.w + r.x; r.x = 0; }
-    if (r.y < 0) { r.h = r.h + r.y; r.y = 0; }
+    if (r.x < 0) {
+      r.w = r.w + r.x;
+      r.x = 0;
+    }
+    if (r.y < 0) {
+      r.h = r.h + r.y;
+      r.y = 0;
+    }
     if (r.x + r.w > x->fb_w) { r.w = x->fb_w - r.x; }
     if (r.y + r.h > x->fb_h) { r.h = x->fb_h - r.y; }
     if (r.w > 0 && r.h > 0) { last = i; }
   }
   for i: int32 in 0..cnt {
     var r: MythicRectI = list[i];
-    if (r.x < 0) { r.w = r.w + r.x; r.x = 0; }
-    if (r.y < 0) { r.h = r.h + r.y; r.y = 0; }
+    if (r.x < 0) {
+      r.w = r.w + r.x;
+      r.x = 0;
+    }
+    if (r.y < 0) {
+      r.h = r.h + r.y;
+      r.y = 0;
+    }
     if (r.x + r.w > x->fb_w) { r.w = x->fb_w - r.x; }
     if (r.y + r.h > x->fb_h) { r.h = x->fb_h - r.y; }
     if (r.w <= 0 || r.h <= 0) { continue; }
@@ -918,9 +1185,18 @@ fn set_title_props(x: MythicX11*, s: uint8*, n: int64) {
     var c: int64 = (int64)s[i];
     var cp: int64 = c;
     var len: int64 = 1;
-    if (c >= 0xF0) { len = 4; cp = 63; }
-    else if (c >= 0xE0) { len = 3; cp = 63; }
-    else if (c >= 0xC0 && i + 1 < n) { len = 2; cp = ((c & 31) << 6) | ((int64)s[i + 1] & 63); }
+    if (c >= 0xF0) {
+      len = 4;
+      cp = 63;
+    }
+    else if (c >= 0xE0) {
+      len = 3;
+      cp = 63;
+    }
+    else if (c >= 0xC0 && i + 1 < n) {
+      len = 2;
+      cp = ((c & 31) << 6) | ((int64)s[i + 1] & 63);
+    }
     else if (c >= 0x80) { cp = 63; }
     l1[o] = (uint8)cp;
     o = o + 1;
@@ -930,7 +1206,7 @@ fn set_title_props(x: MythicX11*, s: uint8*, n: int64) {
   free(l1);
 }
 
-// buffers and the server connection, once (open, or mythic_plat_gl_connect before it)
+// connects once, from open or an earlier mythic_plat_gl_connect
 fn x11_connect_once(x: MythicX11*) -> bool {
   if (x->connected != 0) { return x->connected > 0; }
   x->connected = -1;
@@ -954,7 +1230,7 @@ fn x11_connect_once(x: MythicX11*) -> bool {
 fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var x: MythicX11* = (MythicX11*)self;
   if (!x11_connect_once(x)) { return 1; }
-  // scale: MYTHIC_SCALE overrides Xft.dpi / 96; default 1.0
+  // MYTHIC_SCALE overrides Xft.dpi / 96, which defaults to 1.0
   var scale: float32 = 1.0;
   var dpi: float32 = read_xft_dpi(x);
   if (dpi > 0.0) { scale = dpi / 96.0; }
@@ -991,13 +1267,19 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
     // GL wants another visual: the window needs its own colormap and a border pixel
     var cmap: int64 = new_id(x);
     var cm: uint8[16];
-    wr8(&cm[0], 0, 78); wr8(&cm[0], 1, 0); wr16(&cm[0], 2, 4);     // CreateColormap, alloc None
-    wr32(&cm[0], 4, cmap); wr32(&cm[0], 8, x->root); wr32(&cm[0], 12, x->gl_visual);
+    // CreateColormap, alloc None
+    wr8(&cm[0], 0, 78);
+    wr8(&cm[0], 1, 0);
+    wr16(&cm[0], 2, 4);
+    wr32(&cm[0], 4, cmap);
+    wr32(&cm[0], 8, x->root);
+    wr32(&cm[0], 12, x->gl_visual);
     send_req(x, &cm[0], 16);
     x->visual = x->gl_visual;
     x->depth = x->gl_depth;
     wr16(&r[0], 2, 13);
-    wr32(&r[0], 28, 1 | 8 | 16 | 2048 | 8192);   // back-pixmap | border-pixel | bit-gravity | event-mask | colormap
+    // back-pixmap | border-pixel | bit-gravity | event-mask | colormap
+    wr32(&r[0], 28, 1 | 8 | 16 | 2048 | 8192);
     wr32(&r[0], 32, 0);
     wr32(&r[0], 36, 0);
     wr32(&r[0], 40, 1);
@@ -1010,19 +1292,28 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
     wr32(&r[0], 36, 1);                      // NorthWest
     wr32(&r[0], 40, X_EVENT_MASK);
   }
-  wr8(&r[0], 0, 1); wr8(&r[0], 1, x->depth);
-  wr32(&r[0], 4, x->win); wr32(&r[0], 8, x->root);
-  wr16(&r[0], 12, 100); wr16(&r[0], 14, 100);
-  wr16(&r[0], 16, (int64)w); wr16(&r[0], 18, (int64)h);
-  wr16(&r[0], 20, 0); wr16(&r[0], 22, 1);
+  wr8(&r[0], 0, 1);
+  wr8(&r[0], 1, x->depth);
+  wr32(&r[0], 4, x->win);
+  wr32(&r[0], 8, x->root);
+  wr16(&r[0], 12, 100);
+  wr16(&r[0], 14, 100);
+  wr16(&r[0], 16, (int64)w);
+  wr16(&r[0], 18, (int64)h);
+  wr16(&r[0], 20, 0);
+  wr16(&r[0], 22, 1);
   wr32(&r[0], 24, x->visual);
   send_req(x, &r[0], rd16(&r[0], 2) * 4);
 
   set_title_props(x, desc->title, desc->title_len);
   var cls: string = "mythic";
   var cb: uint8[14];
-  for i: int64 in 0..6 { cb[i] = cls.chars[i]; cb[7 + i] = cls.chars[i]; }
-  cb[6] = (uint8)0; cb[13] = (uint8)0;
+  for i: int64 in 0..6 {
+    cb[i] = cls.chars[i];
+    cb[7 + i] = cls.chars[i];
+  }
+  cb[6] = (uint8)0;
+  cb[13] = (uint8)0;
   change_property(x, 67, 31, 8, &cb[0], 14);            // WM_CLASS
   var d: uint8[4];
   wr32(&d[0], 0, x->a_delete);
@@ -1034,24 +1325,35 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var minh: int64 = (int64)((float32)desc->min_height * scale + 0.5);
   if (minw < 1) { minw = 1; }
   if (minh < 1) { minh = 1; }
-  wr32(&hints[0], 20, minw); wr32(&hints[0], 24, minh);
+  wr32(&hints[0], 20, minw);
+  wr32(&hints[0], 24, minh);
   if (!desc->resizable) {
     flags = flags | 32;                                 // PMaxSize
-    wr32(&hints[0], 20, (int64)w); wr32(&hints[0], 24, (int64)h);
-    wr32(&hints[0], 28, (int64)w); wr32(&hints[0], 32, (int64)h);
+    wr32(&hints[0], 20, (int64)w);
+    wr32(&hints[0], 24, (int64)h);
+    wr32(&hints[0], 28, (int64)w);
+    wr32(&hints[0], 32, (int64)h);
   }
   wr32(&hints[0], 0, flags);
   change_property(x, 40, 41, 32, &hints[0], 72);        // WM_NORMAL_HINTS, WM_SIZE_HINTS
 
   x->gc = new_id(x);
   var g: uint8[20];
-  wr8(&g[0], 0, 55); wr8(&g[0], 1, 0); wr16(&g[0], 2, 5);
-  wr32(&g[0], 4, x->gc); wr32(&g[0], 8, x->win);
-  wr32(&g[0], 12, 65536); wr32(&g[0], 16, 0);           // graphics-exposures off
+  wr8(&g[0], 0, 55);
+  wr8(&g[0], 1, 0);
+  wr16(&g[0], 2, 5);
+  wr32(&g[0], 4, x->gc);
+  wr32(&g[0], 8, x->win);
+  // graphics-exposures off
+  wr32(&g[0], 12, 65536);
+  wr32(&g[0], 16, 0);
   send_req(x, &g[0], 20);
 
   var mp: uint8[8];
-  wr8(&mp[0], 0, 8); wr8(&mp[0], 1, 0); wr16(&mp[0], 2, 2); wr32(&mp[0], 4, x->win);
+  wr8(&mp[0], 0, 8);
+  wr8(&mp[0], 1, 0);
+  wr16(&mp[0], 2, 2);
+  wr32(&mp[0], 4, x->win);
   send_req(x, &mp[0], 8);                               // MapWindow
   x->mapped = true;                                     // until an UnmapNotify says otherwise
   x->obscured = false;
@@ -1064,15 +1366,21 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   if (!force_strips) { x->shm_major = query_extension(x, "MIT-SHM", &x->shm_event); }
   x->shm_ok = x->shm_major != 0;
   xsync(x);
-  if (x->dead) { err_str("X connection lost during window setup"); return 1; }
+  if (x->dead) {
+    err_str("X connection lost during window setup");
+    return 1;
+  }
   x->opened = true;
 
   x11_set_cursor((rawptr)x, MYTHIC_CURSOR_ARROW);   // left_ptr (None would show the root's cursor)
   var se: MythicEvent;
-  se.kind = MYTHIC_EV_SCALE; se.scale = scale;
+  se.kind = MYTHIC_EV_SCALE;
+  se.scale = scale;
   push_ev(x, se);
   var re: MythicEvent;
-  re.kind = MYTHIC_EV_RESIZE; re.width = w; re.height = h;
+  re.kind = MYTHIC_EV_RESIZE;
+  re.width = w;
+  re.height = h;
   push_ev(x, re);
   return 0;
 }
@@ -1085,7 +1393,10 @@ fn x11_close(self: rawptr) {
     if (x->shm_pending) { wait_shm_completion(x); }
     if (x->shm_ok) { shm_release(x); }
     var dr: uint8[8];
-    wr8(&dr[0], 0, 4); wr8(&dr[0], 1, 0); wr16(&dr[0], 2, 2); wr32(&dr[0], 4, x->win);
+    wr8(&dr[0], 0, 4);
+    wr8(&dr[0], 1, 0);
+    wr16(&dr[0], 2, 2);
+    wr32(&dr[0], 4, x->win);
     send_req(x, &dr[0], 8);
     xsync(x);
   }
@@ -1113,8 +1424,8 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
     }
     if (x->dead || !x->opened) { break; }
     if (x->eq_tail > x->eq_head) {
-      // Something is queued: also take what the server already sent, so a slow frame sees the whole backlog instead of one event per frame.
-      // The queue keeps room for one more packet's events, and a stream that never pauses leaves the rest in the socket for the next wait.
+      // something is queued, so take the backlog the server already sent, leaving room for
+      // one more packet's events. A stream that never pauses stays in the socket.
       if (x->eq_tail - x->eq_head >= X_EQCAP - 8 || drained >= X_RQCAP) { break; }
       if (x->rpos == x->rlen && poll_fd(x, 0) <= 0) { break; }
       drained = drained + 1;
@@ -1129,12 +1440,15 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
       if (pr <= 0) { break; }
     }
     var p: uint8* = read_packet(x, &hdr[0]);
-    if (p != 0) { free(p); continue; }
+    if (p != 0) {
+      free(p);
+      continue;
+    }
     if (x->dead) { break; }
     park(x, &hdr[0]);
   }
   if (x->dead && x->opened) {
-    // Dead platform: report once, deliver a CLOSE (repeat = true marks it forced).
+    // the platform died: report once and deliver a CLOSE with repeat set
     x->opened = false;
     x->dead_close_sent = true;
     err_str("lost connection to X server");
@@ -1143,8 +1457,7 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
     ev.repeat = true;
     push_ev(x, ev);
   } else if (x->dead_close_sent && x->eq_tail == x->eq_head) {
-    // The app consumed the forced CLOSE and kept running (mythic_cancel_close): there is no display
-    // to draw to and nothing to wait on, so exit instead of spinning.
+    // the app kept running after the forced CLOSE and there is no display, so exit
     syscall(231, 1);
   }
 }
@@ -1188,40 +1501,64 @@ fn x11_set_cursor(self: rawptr, cursor: int32) {
     var name: string = "cursor";
     var r: uint8[20];
     zero(&r[0], 20);
-    wr8(&r[0], 0, 45); wr16(&r[0], 2, 5); wr32(&r[0], 4, font); wr16(&r[0], 8, 6);
+    wr8(&r[0], 0, 45);
+    wr16(&r[0], 2, 5);
+    wr32(&r[0], 4, font);
+    wr16(&r[0], 8, 6);
     for i: int64 in 0..6 { r[12 + i] = name.chars[i]; }
     send_req(x, &r[0], 20);                          // OpenFont
     var id: int64 = new_id(x);
     var glyph: int64 = cursor_glyph(cursor);
     var c: uint8[32];
     zero(&c[0], 32);
-    wr8(&c[0], 0, 94); wr16(&c[0], 2, 8);
-    wr32(&c[0], 4, id); wr32(&c[0], 8, font); wr32(&c[0], 12, font);
-    wr16(&c[0], 16, glyph); wr16(&c[0], 18, glyph + 1);
-    wr16(&c[0], 26, 65535); wr16(&c[0], 28, 65535); wr16(&c[0], 30, 65535);
+    wr8(&c[0], 0, 94);
+    wr16(&c[0], 2, 8);
+    wr32(&c[0], 4, id);
+    wr32(&c[0], 8, font);
+    wr32(&c[0], 12, font);
+    wr16(&c[0], 16, glyph);
+    wr16(&c[0], 18, glyph + 1);
+    wr16(&c[0], 26, 65535);
+    wr16(&c[0], 28, 65535);
+    wr16(&c[0], 30, 65535);
     send_req(x, &c[0], 32);                          // CreateGlyphCursor
     var f: uint8[8];
-    wr8(&f[0], 0, 46); wr8(&f[0], 1, 0); wr16(&f[0], 2, 2); wr32(&f[0], 4, font);
+    wr8(&f[0], 0, 46);
+    wr8(&f[0], 1, 0);
+    wr16(&f[0], 2, 2);
+    wr32(&f[0], 4, font);
     send_req(x, &f[0], 8);                           // CloseFont
     x->cursors[cursor] = id;
   }
   var cur: int64 = x->cursors[cursor];
   var w: uint8[16];
-  wr8(&w[0], 0, 2); wr8(&w[0], 1, 0); wr16(&w[0], 2, 4);
-  wr32(&w[0], 4, x->win); wr32(&w[0], 8, 16384); wr32(&w[0], 12, cur);   // CWCursor
+  wr8(&w[0], 0, 2);
+  wr8(&w[0], 1, 0);
+  wr16(&w[0], 2, 4);
+  // CWCursor
+  wr32(&w[0], 4, x->win);
+  wr32(&w[0], 8, 16384);
+  wr32(&w[0], 12, cur);
   send_req(x, &w[0], 16);
 }
 
 fn set_owner(x: MythicX11*, sel: int64, time: int64) {
   var r: uint8[16];
-  wr8(&r[0], 0, 22); wr8(&r[0], 1, 0); wr16(&r[0], 2, 4);
-  wr32(&r[0], 4, x->win); wr32(&r[0], 8, sel); wr32(&r[0], 12, time);
+  wr8(&r[0], 0, 22);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 4);
+  wr32(&r[0], 4, x->win);
+  wr32(&r[0], 8, sel);
+  wr32(&r[0], 12, time);
   send_req(x, &r[0], 16);
 }
 
 fn get_owner(x: MythicX11*, sel: int64) -> int64 {
   var r: uint8[8];
-  wr8(&r[0], 0, 23); wr8(&r[0], 1, 0); wr16(&r[0], 2, 2); wr32(&r[0], 4, sel);
+  wr8(&r[0], 0, 23);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 2);
+  wr32(&r[0], 4, sel);
   var p: uint8* = wait_reply(x, send_req(x, &r[0], 8));
   if (p == 0) { return 0; }
   var owner: int64 = rd32(p, 8);
@@ -1231,7 +1568,11 @@ fn get_owner(x: MythicX11*, sel: int64) -> int64 {
 
 fn delete_property(x: MythicX11*, prop: int64) {
   var r: uint8[12];
-  wr8(&r[0], 0, 19); wr8(&r[0], 1, 0); wr16(&r[0], 2, 3); wr32(&r[0], 4, x->win); wr32(&r[0], 8, prop);
+  wr8(&r[0], 0, 19);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 3);
+  wr32(&r[0], 4, x->win);
+  wr32(&r[0], 8, prop);
   send_req(x, &r[0], 12);
 }
 
@@ -1247,7 +1588,7 @@ fn bytes_append(b: MythicBytes*, cap: int64*, src: uint8*, n: int64) {
   b->data[b->len] = (uint8)0;
 }
 
-// Reads a whole property of our window (in 4 MB pieces). Malloc'd, nul-terminated.
+// reads a whole property of our window (in 4 MB pieces). Malloc'd, nul-terminated.
 fn read_property(x: MythicX11*, prop: int64, out: MythicBytes*, ptype: int64*) -> bool {
   var cap: int64 = 64;
   out->data = (uint8*)malloc(cap);
@@ -1256,11 +1597,20 @@ fn read_property(x: MythicX11*, prop: int64, out: MythicBytes*, ptype: int64*) -
   var off: int64 = 0;
   while (true) {
     var r: uint8[24];
-    wr8(&r[0], 0, 20); wr8(&r[0], 1, 0); wr16(&r[0], 2, 6);
-    wr32(&r[0], 4, x->win); wr32(&r[0], 8, prop); wr32(&r[0], 12, 0);
-    wr32(&r[0], 16, off); wr32(&r[0], 20, 1048576);
+    wr8(&r[0], 0, 20);
+    wr8(&r[0], 1, 0);
+    wr16(&r[0], 2, 6);
+    wr32(&r[0], 4, x->win);
+    wr32(&r[0], 8, prop);
+    wr32(&r[0], 12, 0);
+    wr32(&r[0], 16, off);
+    wr32(&r[0], 20, 1048576);
     var p: uint8* = wait_reply(x, send_req(x, &r[0], 24));
-    if (p == 0) { free(out->data); out->data = (uint8*)0; return false; }
+    if (p == 0) {
+      free(out->data);
+      out->data = (uint8*)0;
+      return false;
+    }
     *ptype = rd32(p, 8);
     var n: int64 = rd32(p, 16) * (rd8(p, 1) / 8);
     bytes_append(out, &cap, &p[32], n);
@@ -1281,7 +1631,7 @@ fn latin1_to_utf8(s: uint8*, n: int64, out: MythicBytes*) {
   out->len = o;
 }
 
-// Non-Latin-1 code points become '?'.
+// non-Latin-1 code points become '?'
 fn utf8_to_latin1(s: uint8*, n: int64, out_len: int64*) -> uint8* {
   var d: uint8* = (uint8*)malloc(n + 1);
   var o: int64 = 0;
@@ -1297,8 +1647,8 @@ fn utf8_to_latin1(s: uint8*, n: int64, out_len: int64*) -> uint8* {
   return d;
 }
 
-// Longest prefix that fits in one ChangeProperty request. We do not send INCR, so larger copies
-// are truncated (at a UTF-8 boundary when `utf8`).
+// longest prefix that fits one ChangeProperty. INCR send is missing, so larger copies
+// are cut, at a UTF-8 boundary when utf8.
 fn sel_fit(x: MythicX11*, s: uint8*, n: int64, utf8: bool) -> int64 {
   var lim: int64 = x->max_req * 4 - 24;
   if (n <= lim) { return n; }
@@ -1309,7 +1659,7 @@ fn sel_fit(x: MythicX11*, s: uint8*, n: int64, utf8: bool) -> int64 {
 
 fn sel_clear(x: MythicX11*, e: uint8*) {
   if (rd32(e, 8) != x->win) { return; }
-  // a clear stamped before our latest SetSelectionOwner is about an ownership we already replaced
+  // ignore a clear stamped before our latest SetSelectionOwner
   if (x->own_time != 0 && rd32(e, 4) < x->own_time) { return; }
   var sel: int64 = rd32(e, 12);
   if (sel == x->a_clipboard) { x->own_clip = false; }
@@ -1327,11 +1677,22 @@ fn sel_request(x: MythicX11*, e: uint8*) {
   var answer: int64 = 0;
   if (owned && target == x->a_targets) {
     var a: uint8[16];
-    wr32(&a[0], 0, x->a_targets); wr32(&a[0], 4, x->a_utf8); wr32(&a[0], 8, 31); wr32(&a[0], 12, x->a_text);
+    wr32(&a[0], 0, x->a_targets);
+    wr32(&a[0], 4, x->a_utf8);
+    wr32(&a[0], 8, 31);
+    wr32(&a[0], 12, x->a_text);
     change_property_on(x, requestor, prop, 4, 32, &a[0], 16);    // type ATOM
     answer = prop;
   } else if (owned && (target == x->a_utf8 || target == x->a_text)) {
-    change_property_on(x, requestor, prop, x->a_utf8, 8, x->clip, sel_fit(x, x->clip, x->clip_len, true));
+    change_property_on(
+      x,
+      requestor,
+      prop,
+      x->a_utf8,
+      8,
+      x->clip,
+      sel_fit(x, x->clip, x->clip_len, true)
+    );
     answer = prop;
   } else if (owned && target == 31) {
     var ln: int64 = 0;
@@ -1342,27 +1703,43 @@ fn sel_request(x: MythicX11*, e: uint8*) {
   }
   var r: uint8[44];
   zero(&r[0], 44);
-  wr8(&r[0], 0, 25); wr8(&r[0], 1, 0); wr16(&r[0], 2, 11);    // SendEvent, no propagate, mask 0
+  // SendEvent, no propagate, mask 0
+  wr8(&r[0], 0, 25);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 11);
   wr32(&r[0], 4, requestor);
   wr8(&r[0], 12, 31);                                          // SelectionNotify
-  wr32(&r[0], 16, time); wr32(&r[0], 20, requestor); wr32(&r[0], 24, sel);
-  wr32(&r[0], 28, target); wr32(&r[0], 32, answer);
+  wr32(&r[0], 16, time);
+  wr32(&r[0], 20, requestor);
+  wr32(&r[0], 24, sel);
+  wr32(&r[0], 28, target);
+  wr32(&r[0], 32, answer);
   send_req(x, &r[0], 44);
 }
 
-// Handles whatever is already readable without blocking (a pending SelectionClear, say).
+// handles whatever is already readable without blocking (a pending SelectionClear, say)
 fn pump_pending(x: MythicX11*) {
   var hdr: uint8[32];
   while (!x->dead && (x->rpos < x->rlen || poll_fd(x, 0) > 0)) {
     var p: uint8* = read_packet(x, &hdr[0]);
-    if (p != 0) { free(p); continue; }
+    if (p != 0) {
+      free(p);
+      continue;
+    }
     if (!x->dead) { park(x, &hdr[0]); }
   }
 }
 
-// Waits for our SelectionNotify for `target` (code 31) or a NewValue on `prop` (code 28).
-// Other events are parked for the normal path; property noise on `prop` is dropped.
-fn wait_sel_event(x: MythicX11*, code: int64, target: int64, prop: int64, timeout_ms: int64, e: uint8*) -> bool {
+// waits for our SelectionNotify for `target` (code 31) or a NewValue on `prop` (code 28). Other
+// events are parked for the normal path and property noise on prop is dropped.
+fn wait_sel_event(
+  x: MythicX11*,
+  code: int64,
+  target: int64,
+  prop: int64,
+  timeout_ms: int64,
+  e: uint8*
+) -> bool {
   var deadline: int64 = now_mono_us() + timeout_ms * 1000;
   while (!x->dead) {
     if (x->rpos == x->rlen) {
@@ -1373,7 +1750,10 @@ fn wait_sel_event(x: MythicX11*, code: int64, target: int64, prop: int64, timeou
       if (pr <= 0) { return false; }
     }
     var p: uint8* = read_packet(x, e);
-    if (p != 0) { free(p); continue; }
+    if (p != 0) {
+      free(p);
+      continue;
+    }
     if (x->dead) { break; }
     var t: int64 = rd8(e, 0) & 127;
     if (t == 31 && rd32(e, 8) == x->win && rd32(e, 12) == x->a_clipboard && rd32(e, 16) == target) {
@@ -1389,7 +1769,7 @@ fn wait_sel_event(x: MythicX11*, code: int64, target: int64, prop: int64, timeou
   return false;
 }
 
-// INCR receive: deleting the INCR property asks for the first chunk; each NewValue is a chunk,
+// INCR receive: deleting the INCR property asks for the first chunk. Each NewValue is a chunk,
 // and a zero-length chunk ends the transfer.
 fn read_incr(x: MythicX11*, prop: int64, out: MythicBytes*, ptype: int64*) -> bool {
   var cap: int64 = 4096;
@@ -1399,7 +1779,8 @@ fn read_incr(x: MythicX11*, prop: int64, out: MythicBytes*, ptype: int64*) -> bo
   var e: uint8[32];
   while (true) {
     var c: MythicBytes;
-    if (!wait_sel_event(x, 28, 0, prop, X_INCR_TIMEOUT_MS, &e[0]) || !read_property(x, prop, &c, ptype)) {
+    if (!wait_sel_event(x, 28, 0, prop, X_INCR_TIMEOUT_MS, &e[0])
+        || !read_property(x, prop, &c, ptype)) {
       free(out->data);
       out->data = (uint8*)0;
       return false;
@@ -1416,9 +1797,14 @@ fn read_incr(x: MythicX11*, prop: int64, out: MythicBytes*, ptype: int64*) -> bo
 // 1 = got data, 0 = the owner refused the target (or there is no owner), -1 = timeout or error.
 fn convert_sel(x: MythicX11*, target: int64, out: MythicBytes*) -> int32 {
   var r: uint8[24];
-  wr8(&r[0], 0, 24); wr8(&r[0], 1, 0); wr16(&r[0], 2, 6);
-  wr32(&r[0], 4, x->win); wr32(&r[0], 8, x->a_clipboard); wr32(&r[0], 12, target);
-  wr32(&r[0], 16, x->a_sel); wr32(&r[0], 20, 0);
+  wr8(&r[0], 0, 24);
+  wr8(&r[0], 1, 0);
+  wr16(&r[0], 2, 6);
+  wr32(&r[0], 4, x->win);
+  wr32(&r[0], 8, x->a_clipboard);
+  wr32(&r[0], 12, target);
+  wr32(&r[0], 16, x->a_sel);
+  wr32(&r[0], 20, 0);
   send_req(x, &r[0], 24);
   var e: uint8[32];
   if (!wait_sel_event(x, 31, target, x->a_sel, X_SEL_TIMEOUT_MS, &e[0])) { return -1; }
@@ -1455,7 +1841,7 @@ fn x11_clipboard_set(self: rawptr, s: uint8*, n: int64) {
   set_owner(x, 1, t);
   var c: int64 = get_owner(x, x->a_clipboard);
   if (c != x->win && t != 0) {
-    // our last input timestamp predates the current owner's: the server ignored us, so use CurrentTime
+    // the server ignored our input time as older than the owner's, so use CurrentTime
     t = 0;
     set_owner(x, x->a_clipboard, 0);
     set_owner(x, 1, 0);
@@ -1481,10 +1867,15 @@ fn x11_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   }
   var r: int32 = convert_sel(x, x->a_utf8, out);
   if (r == 0) { r = convert_sel(x, 31, out); }   // owners without UTF8_STRING: Latin-1 STRING
-  if (r == 1 && out->len == 0) { free(out->data); out->data = (uint8*)0; }
+  if (r == 1 && out->len == 0) {
+    free(out->data);
+    out->data = (uint8*)0;
+  }
   return r == 1 && out->len > 0;
 }
-fn x11_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool { return mythic_x11_getenv(name, n, out); }
+fn x11_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
+  return mythic_x11_getenv(name, n, out);
+}
 
 export fn mythic_plat_native_create() -> MythicPlatform* {
   var x: MythicX11* = new MythicX11;
@@ -1506,15 +1897,15 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   return p;
 }
 
-/// Connects to the X server before Glint's visual probe: if the probe's connection were the server's only client, closing it would reset
-/// the server (Xvfb, a bare xinit). False when p is not this platform.
+/// connects before Glint's visual probe: if the probe were the server's only client, closing it
+/// would reset the server (Xvfb, bare xinit). False when p is not this platform.
 export fn mythic_plat_gl_connect(p: MythicPlatform*) -> bool {
   if (p == 0 || p->open != &x11_open) { return false; }
   return x11_connect_once((MythicX11*)p->self);
 }
 
-/// GL (mythic_app): open the window with this visual and depth (from glint_x11_visual) instead
-/// of the root visual. Call before open. False when `p` is not this platform or there is no visual.
+/// opens the window with this visual and depth from glint_x11_visual. Call before open. False
+/// when p is not this platform or there is no visual.
 export fn mythic_plat_gl_prepare(p: MythicPlatform*, visual: int64, depth: int32) -> bool {
   if (p == 0 || p->open != &x11_open || visual == 0) { return false; }
   var x: MythicX11* = (MythicX11*)p->self;
@@ -1523,7 +1914,7 @@ export fn mythic_plat_gl_prepare(p: MythicPlatform*, visual: int64, depth: int32
   return true;
 }
 
-/// The X11 window id a GL context draws into (0 when `p` is not this platform or not open).
+/// the X11 window id a GL context draws into (0 when `p` is not this platform or not open)
 export fn mythic_plat_gl_handle(p: MythicPlatform*) -> int64 {
   if (p == 0 || p->open != &x11_open) { return 0; }
   var x: MythicX11* = (MythicX11*)p->self;
@@ -1531,14 +1922,14 @@ export fn mythic_plat_gl_handle(p: MythicPlatform*) -> int64 {
   return x->win;
 }
 
-/// True while nothing of the window can show: unmapped or fully covered with no compositor. False when p is not this platform.
+/// true while unmapped, or fully covered with no compositor. False when p is not this platform.
 export fn mythic_plat_hidden(p: MythicPlatform*) -> bool {
   if (p == 0 || p->open != &x11_open) { return false; }
   var x: MythicX11* = (MythicX11*)p->self;
   return x->opened && (!x->mapped || x->obscured);
 }
 
-/// A GL context now draws the window (on) or the CPU renderer again (off). While on, Expose leaves the window to GL and the CPU framebuffer is freed.
+/// while on, GL draws the window, Expose leaves it alone and the CPU framebuffer is freed
 export fn mythic_plat_gl_active(p: MythicPlatform*, on: bool) {
   if (p == 0 || p->open != &x11_open) { return; }
   var x: MythicX11* = (MythicX11*)p->self;
@@ -1553,5 +1944,7 @@ export fn mythic_plat_gl_active(p: MythicPlatform*, on: bool) {
   x->fb_valid = false;
 }
 
-/// The process environment, whatever the platform object (malloc'd, nul-terminated value).
-export fn mythic_plat_env(name: uint8*, n: int64, out: MythicBytes*) -> bool { return mythic_x11_getenv(name, n, out); }
+/// works with any platform object. Returns a malloc'd, nul-terminated value.
+export fn mythic_plat_env(name: uint8*, n: int64, out: MythicBytes*) -> bool {
+  return mythic_x11_getenv(name, n, out);
+}

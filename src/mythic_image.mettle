@@ -1,9 +1,17 @@
-// mythic_image: image store of premultiplied 0xAARRGGBB pixels with ids for IMAGE commands; `gen` bumps on update.
+// premultiplied 0xAARRGGBB images with ids for IMAGE commands. gen bumps on update.
 import "mythic_types";
 
-export struct MythicImage { w: int32; h: int32; gen: int32; px: uint32*; }
+export struct MythicImage {
+  w: int32;
+  h: int32;
+  gen: int32;
+  px: uint32*;
+}
 
-export struct MythicImages { count: int32; list: MythicVec<MythicImage>; }
+export struct MythicImages {
+  count: int32;
+  list: MythicVec<MythicImage>;
+}
 
 export fn mythic_images_create() -> MythicImages* {
   var im: MythicImages* = new MythicImages;
@@ -25,7 +33,7 @@ fn load(img: MythicImage*, rgba: uint8*) {
   img->gen = img->gen + 1;
 }
 
-/// Adds a w x h image from straight RGBA8 bytes (copied). Returns its id, or -1.
+/// copies straight RGBA8 bytes and returns the id, or -1
 export fn mythic_images_add(im: MythicImages*, w: int32, h: int32, rgba: uint8*) -> int32 {
   if (im == 0 || w <= 0 || h <= 0) { return -1; }
   var img: MythicImage = { w: w, h: h, gen: 0, px: (uint32*)malloc((int64)w * (int64)h * 4) };

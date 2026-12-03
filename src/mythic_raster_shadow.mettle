@@ -1,15 +1,33 @@
-// mythic_raster_shadow: gaussian rounded rect shadows, cached as float alpha tables (corner tile, edge profile, whole small shape).
+// gaussian rounded rect shadows, cached as alpha tables for corners, edges and small shapes
 import "mythic_types";
 
-export struct MythicShadowTab { w: int32; h: int32; a: float32*; }
-export struct MythicShadowCache { map: MythicMap<MythicShadowTab>; bytes: int64; }
+export struct MythicShadowTab {
+  w: int32;
+  h: int32;
+  a: float32*;
+}
+export struct MythicShadowCache {
+  map: MythicMap<MythicShadowTab>;
+  bytes: int64;
+}
 
-export struct MythicSShape { x0: float32; y0: float32; x1: float32; y1: float32; tl: float32; tr: float32; br: float32; bl: float32; }
+export struct MythicSShape {
+  x0: float32;
+  y0: float32;
+  x1: float32;
+  y1: float32;
+  tl: float32;
+  tr: float32;
+  br: float32;
+  bl: float32;
+}
 
 export const MYTHIC_SHADOW_CACHE_MAX: int64 = 48 * 1024 * 1024;
 
-/// Outward margin (whole px) of the alpha tables for `sigma`.
-export fn mythic_shadow_margin(sigma: float32) -> int32 { return (int32)mythic_ceilf(3.0 * sigma) + 1; }
+/// whole px
+export fn mythic_shadow_margin(sigma: float32) -> int32 {
+  return (int32)mythic_ceilf(3.0 * sigma) + 1;
+}
 
 fn row_extent(s: MythicSShape*, y: float32, xl: float32*, xr: float32*) -> bool {
   if (y <= s->y0 || y >= s->y1) { return false; }
@@ -29,12 +47,18 @@ fn row_extent(s: MythicSShape*, y: float32, xl: float32*, xr: float32*) -> bool 
     var d4: float32 = y - (s->y1 - s->br);
     r = s->x1 - s->br + mythic_sqrtf(mythic_maxf(s->br * s->br - d4 * d4, 0.0));
   }
-  *xl = l; *xr = r;
+  *xl = l;
+  *xr = r;
   return r > l;
 }
 
-/// Shadow alpha (0..1) of the rounded shape at point (px, py) for gaussian `sigma` > 0.
-export fn mythic_shadow_eval(s: MythicSShape*, sigma: float32, px: float32, py: float32) -> float32 {
+/// alpha 0..1 at (px, py), for sigma > 0
+export fn mythic_shadow_eval(
+  s: MythicSShape*,
+  sigma: float32,
+  px: float32,
+  py: float32
+) -> float32 {
   var ext: float32 = 3.0 * sigma;
   var ya: float32 = mythic_maxf(py - ext, s->y0);
   var yb: float32 = mythic_minf(py + ext, s->y1);
@@ -46,7 +70,8 @@ export fn mythic_shadow_eval(s: MythicSShape*, sigma: float32, px: float32, py: 
   var sum: float64 = 0.0;
   for i: int32 in 0..N {
     var y: float32 = ya + ((float32)i + 0.5) * step;
-    var xl: float32 = 0.0; var xr: float32 = 0.0;
+    var xl: float32 = 0.0;
+    var xr: float32 = 0.0;
     if (!row_extent(s, y, &xl, &xr)) { continue; }
     var t: float64 = (float64)(y - py);
     var w: float64 = (float64)mythic_expf((float32)(t * t * k2));
@@ -75,8 +100,12 @@ fn key3(kind: int32, a: int32, b: int32, c: int32) -> uint64 {
   return h | (uint64)1;
 }
 
-/// Edge profile: a[k] = Phi(u / sigma) with u = k - M + 0.5 - frac (M = margin), k in 0..2M.
-export fn mythic_shadow_profile(c: MythicShadowCache*, sigma_q: int32, frac_q: int32) -> MythicShadowTab {
+/// a[k] = Phi(u / sigma) with u = k - M + 0.5 - frac, M the margin, k in 0..2M
+export fn mythic_shadow_profile(
+  c: MythicShadowCache*,
+  sigma_q: int32,
+  frac_q: int32
+) -> MythicShadowTab {
   var key: uint64 = key3(2, sigma_q, frac_q, 0);
   var hit: MythicShadowTab* = mythic_map_get<MythicShadowTab>(&c->map, key, false);
   if (hit != 0) { return *hit; }
@@ -91,9 +120,15 @@ export fn mythic_shadow_profile(c: MythicShadowCache*, sigma_q: int32, frac_q: i
   return t;
 }
 
-/// Corner tile (top left orientation): S x S with S = M + ceil(r + 3 sigma) + 1; entry (i, j) is the alpha at
-/// u = i - M + 0.5 - fx, v = j - M + 0.5 - fy from the corner of a quarter plane with corner radius r.
-export fn mythic_shadow_corner(c: MythicShadowCache*, r_q: int32, sigma_q: int32, fx_q: int32, fy_q: int32) -> MythicShadowTab {
+/// top left corner tile, S x S with S = M + ceil(r + 3 sigma) + 1. Entry (i, j) is the alpha at
+/// u = i - M + 0.5 - fx, v = j - M + 0.5 - fy from a quarter plane with corner radius r.
+export fn mythic_shadow_corner(
+  c: MythicShadowCache*,
+  r_q: int32,
+  sigma_q: int32,
+  fx_q: int32,
+  fy_q: int32
+) -> MythicShadowTab {
   var key: uint64 = key3(1, r_q, sigma_q, fx_q * 4 + fy_q);
   var hit: MythicShadowTab* = mythic_map_get<MythicShadowTab>(&c->map, key, false);
   if (hit != 0) { return *hit; }
@@ -102,7 +137,16 @@ export fn mythic_shadow_corner(c: MythicShadowCache*, r_q: int32, sigma_q: int32
   var M: int32 = mythic_shadow_margin(sigma);
   var S: int32 = M + mythic_shadow_inner(r, sigma);
   var t: MythicShadowTab = put(c, key, S, S);
-  var sh: MythicSShape = { x0: 0.0, y0: 0.0, x1: 1.0e6, y1: 1.0e6, tl: r, tr: 0.0, br: 0.0, bl: 0.0 };
+  var sh: MythicSShape = {
+    x0: 0.0,
+    y0: 0.0,
+    x1: 1.0e6,
+    y1: 1.0e6,
+    tl: r,
+    tr: 0.0,
+    br: 0.0,
+    bl: 0.0
+  };
   var fx: float32 = (float32)fx_q * 0.25;
   var fy: float32 = (float32)fy_q * 0.25;
   for j: int32 in 0..S {
@@ -115,13 +159,21 @@ export fn mythic_shadow_corner(c: MythicShadowCache*, r_q: int32, sigma_q: int32
   return t;
 }
 
-export fn mythic_shadow_inner(r: float32, sigma: float32) -> int32 { return (int32)mythic_ceilf(r + 3.0 * sigma) + 1; }
+export fn mythic_shadow_inner(r: float32, sigma: float32) -> int32 {
+  return (int32)mythic_ceilf(r + 3.0 * sigma) + 1;
+}
 
-/// Whole bitmap for a small shape; covers [floor(x0) - M, ceil(x1) + M) x [floor(y0) - M, ceil(y1) + M).
-export fn mythic_shadow_small(c: MythicShadowCache*, s: MythicSShape*, sigma_q: int32) -> MythicShadowTab {
+/// covers [floor(x0) - M, ceil(x1) + M) by [floor(y0) - M, ceil(y1) + M)
+export fn mythic_shadow_small(
+  c: MythicShadowCache*,
+  s: MythicSShape*,
+  sigma_q: int32
+) -> MythicShadowTab {
   var q: int32[10];
-  q[0] = mythic_iround(s->x0 * 4.0); q[1] = mythic_iround(s->y0 * 4.0);
-  q[2] = mythic_iround(s->x1 * 4.0); q[3] = mythic_iround(s->y1 * 4.0);
+  q[0] = mythic_iround(s->x0 * 4.0);
+  q[1] = mythic_iround(s->y0 * 4.0);
+  q[2] = mythic_iround(s->x1 * 4.0);
+  q[3] = mythic_iround(s->y1 * 4.0);
   // translation invariant: key on the fractional part and the size
   var ix: int32 = (int32)mythic_floorf(s->x0);
   var iy: int32 = (int32)mythic_floorf(s->y0);
@@ -143,13 +195,14 @@ export fn mythic_shadow_small(c: MythicShadowCache*, s: MythicSShape*, sigma_q: 
   var t: MythicShadowTab = put(c, h, W, H);
   for j: int32 in 0..H {
     for i: int32 in 0..W {
-      t.a[(int64)j * (int64)W + (int64)i] = mythic_shadow_eval(s, sigma, (float32)(gx + i) + 0.5, (float32)(gy + j) + 0.5);
+      t.a[(int64)j * (int64)W + (int64)i] =
+          mythic_shadow_eval(s, sigma, (float32)(gx + i) + 0.5, (float32)(gy + j) + 0.5);
     }
   }
   return t;
 }
 
-/// Frees every table (call when bytes exceed MYTHIC_SHADOW_CACHE_MAX, or on destroy).
+/// call when bytes pass MYTHIC_SHADOW_CACHE_MAX, or on destroy
 export fn mythic_shadow_cache_clear(c: MythicShadowCache*) {
   for i: int64 in 0..c->map.cap {
     if (c->map.keys[i] != (uint64)0 && c->map.vals[i].a != 0) { free((rawptr)c->map.vals[i].a); }

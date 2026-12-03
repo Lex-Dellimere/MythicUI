@@ -1,11 +1,20 @@
-// mythic_base: arena, MythicVec<T>, MythicMap<V>, hashing and float math; imports only std/mem.
+// arena, MythicVec<T>, MythicMap<V>, hashing and float math, importing only std/mem
 import "std/mem";
 
-// Chunked bump allocator. Chunks are kept on reset, so reset is O(1) and capacity persists.
+// bump allocator in chunks that survive reset, so reset is O(1)
 export const MYTHIC_ARENA_CHUNK: int64 = 1048576;
 
-export struct MythicArenaChunk { next: MythicArenaChunk*; cap: int64; data: uint8*; }
-export struct MythicArena { first: MythicArenaChunk*; cur: MythicArenaChunk*; used: int64; total: int64; }
+export struct MythicArenaChunk {
+  next: MythicArenaChunk*;
+  cap: int64;
+  data: uint8*;
+}
+export struct MythicArena {
+  first: MythicArenaChunk*;
+  cur: MythicArenaChunk*;
+  used: int64;
+  total: int64;
+}
 
 fn arena_new_chunk(min_size: int64) -> MythicArenaChunk* {
   var cap: int64 = MYTHIC_ARENA_CHUNK;
@@ -16,13 +25,17 @@ fn arena_new_chunk(min_size: int64) -> MythicArenaChunk* {
   return c;
 }
 
-/// Allocates `n` bytes (16-byte aligned, not zeroed) valid until the next reset.
+/// 16-byte aligned, not zeroed, valid until the next reset
 export fn mythic_arena_alloc(a: MythicArena*, n: int64) -> rawptr {
   var size: int64 = (n + 15) & ~(int64)15;
   if (size <= 0) { size = 16; }
   if (a->cur == 0) {
-    if (a->first == 0) { a->first = arena_new_chunk(size); a->total = a->first->cap; }
-    a->cur = a->first; a->used = 0;
+    if (a->first == 0) {
+      a->first = arena_new_chunk(size);
+      a->total = a->first->cap;
+    }
+    a->cur = a->first;
+    a->used = 0;
   }
   if (a->used + size > a->cur->cap) {
     var nx: MythicArenaChunk* = a->cur->next;
@@ -52,8 +65,7 @@ export fn mythic_arena_str(a: MythicArena*, s: string) -> string {
   return mythic_arena_strn(a, s, (int64)s.length);
 }
 
-/// Copies the first `len` bytes of `s` (clamped to its length) into the arena and returns the copy.
-/// Lets a caller take a prefix of a string parameter without building a view of it.
+/// len is clamped to s. Taking a prefix this way avoids a view of a string parameter (Mettle#88).
 export fn mythic_arena_strn(a: MythicArena*, s: string, len: int64) -> string {
   var n: int64 = len;
   if (n > (int64)s.length) { n = (int64)s.length; }
@@ -67,7 +79,7 @@ export fn mythic_arena_strn(a: MythicArena*, s: string, len: int64) -> string {
   return out;
 }
 
-/// O(1): rewinds to the first chunk; keeps every chunk.
+/// rewinds to the first chunk and keeps them all
 export fn mythic_arena_reset(a: MythicArena*) {
   a->cur = a->first;
   a->used = 0;
@@ -81,10 +93,17 @@ export fn mythic_arena_free(a: MythicArena*) {
     free((rawptr)c);
     c = nx;
   }
-  a->first = 0; a->cur = 0; a->used = 0; a->total = 0;
+  a->first = 0;
+  a->cur = 0;
+  a->used = 0;
+  a->total = 0;
 }
 
-export struct MythicVec<T> { data: T*; len: int64; cap: int64; }
+export struct MythicVec<T> {
+  data: T*;
+  len: int64;
+  cap: int64;
+}
 
 export fn mythic_vec_reserve<T>(v: MythicVec<T>*, n: int64) {
   if (n <= v->cap) { return; }
@@ -98,7 +117,7 @@ export fn mythic_vec_reserve<T>(v: MythicVec<T>*, n: int64) {
   v->cap = nc;
 }
 
-/// Appends `x` and returns a pointer to the stored element (valid until the next push).
+/// the pointer is valid until the next push
 export fn mythic_vec_push<T>(v: MythicVec<T>*, x: T) -> T* {
   if (v->len == v->cap) { mythic_vec_reserve<T>(v, v->len + 1); }
   v->data[v->len] = x;
@@ -110,10 +129,12 @@ export fn mythic_vec_clear<T>(v: MythicVec<T>*) { v->len = 0; }
 
 export fn mythic_vec_free<T>(v: MythicVec<T>*) {
   if (v->data != 0) { free((rawptr)v->data); }
-  v->data = 0; v->len = 0; v->cap = 0;
+  v->data = 0;
+  v->len = 0;
+  v->cap = 0;
 }
 
-// FNV-1a 64 over (8 seed bytes, then data), then the splitmix64 finalizer; 0 maps to 1.
+// FNV-1a 64 over the 8 seed bytes and the data, then splitmix64. 0 maps to 1.
 
 export fn mythic_hash_mix(x: uint64) -> uint64 {
   var z: uint64 = x;
@@ -141,7 +162,7 @@ fn hash_final(h: uint64) -> uint64 {
   return r;
 }
 
-/// ID hash of `len` bytes under `seed` (the parent ID). Never returns 0.
+/// seed is the parent ID. Never returns 0.
 export fn mythic_hash(seed: uint64, data: uint8*, len: int64) -> uint64 {
   var h: uint64 = fnv_seed(seed);
   var prime: uint64 = 0x100000001b3;
@@ -168,8 +189,13 @@ export fn mythic_hash_u64(seed: uint64, v: uint64) -> uint64 {
   return hash_final(h);
 }
 
-// Open addressing, linear probing, power-of-2 capacity, key 0 = empty, load factor <= 0.5.
-export struct MythicMap<V> { keys: uint64*; vals: V*; cap: int64; count: int64; }
+// open addressing with linear probing, power of 2 capacity, key 0 empty, load at most 0.5
+export struct MythicMap<V> {
+  keys: uint64*;
+  vals: V*;
+  cap: int64;
+  count: int64;
+}
 
 fn map_insert_slot(keys: uint64*, cap: int64, key: uint64) -> int64 {
   var mask: uint64 = (uint64)(cap - 1);
@@ -207,8 +233,8 @@ fn map_rehash<V>(m: MythicMap<V>*, nc: int64, mythic_keep_cb: fn(rawptr) -> bool
 
 fn map_keep_all(p: rawptr) -> bool { return true; }
 
-/// Returns the value for key; inserts a zeroed one when missing and create is true, else returns 0. Key 0 is never stored.
-/// The pointer is valid until the next insert or sweep.
+/// inserts a zeroed value when missing and create is set, else returns 0. Key 0 is never
+/// stored, and the pointer is valid until the next insert or sweep.
 export fn mythic_map_get<V>(m: MythicMap<V>*, key: uint64, create: bool) -> V* {
   if (key == (uint64)0) { return 0; }
   if (m->cap > 0) {
@@ -231,8 +257,8 @@ export fn mythic_map_get<V>(m: MythicMap<V>*, key: uint64, create: bool) -> V* {
   return &m->vals[s];
 }
 
-/// Removes every entry for which mythic_keep_cb returns false; capacity is kept. The callback takes rawptr (cast to V* inside)
-/// because Mettle cannot spell fn(V*) -> bool with a generic V.
+/// keeps the entries mythic_keep_cb accepts, and the capacity. The callback takes rawptr
+/// because Mettle cannot spell fn(V*) -> bool for a generic V.
 export fn mythic_map_sweep<V>(m: MythicMap<V>*, mythic_keep_cb: fn(rawptr) -> bool) {
   if (m->cap == 0) { return; }
   map_rehash<V>(m, m->cap, mythic_keep_cb, true);
@@ -250,25 +276,53 @@ export fn mythic_map_clear<V>(m: MythicMap<V>*) {
 export fn mythic_map_free<V>(m: MythicMap<V>*) {
   if (m->keys != 0) { free((rawptr)m->keys); }
   if (m->vals != 0) { free((rawptr)m->vals); }
-  m->keys = 0; m->vals = 0; m->cap = 0; m->count = 0;
+  m->keys = 0;
+  m->vals = 0;
+  m->cap = 0;
+  m->count = 0;
 }
 
-// float32 API. Transcendentals evaluate in float64 internally for accuracy.
+// float32 API, with transcendentals computed in float64
 
 export const MYTHIC_PI: float32 = 3.14159265358979;
 export const MYTHIC_TAU: float32 = 6.28318530717959;
 
-export fn mythic_absf(x: float32) -> float32 { if (x < 0.0) { return -x; } return x; }
-export fn mythic_minf(a: float32, b: float32) -> float32 { if (a < b) { return a; } return b; }
-export fn mythic_maxf(a: float32, b: float32) -> float32 { if (a > b) { return a; } return b; }
+export fn mythic_absf(x: float32) -> float32 {
+  if (x < 0.0) {
+    return -x;
+  }
+  return x;
+}
+export fn mythic_minf(a: float32, b: float32) -> float32 {
+  if (a < b) {
+    return a;
+  }
+  return b;
+}
+export fn mythic_maxf(a: float32, b: float32) -> float32 {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
 export fn mythic_clampf(x: float32, lo: float32, hi: float32) -> float32 {
   if (x < lo) { return lo; }
   if (x > hi) { return hi; }
   return x;
 }
 export fn mythic_lerpf(a: float32, b: float32, t: float32) -> float32 { return a + (b - a) * t; }
-export fn mythic_mini(a: int32, b: int32) -> int32 { if (a < b) { return a; } return b; }
-export fn mythic_maxi(a: int32, b: int32) -> int32 { if (a > b) { return a; } return b; }
+export fn mythic_mini(a: int32, b: int32) -> int32 {
+  if (a < b) {
+    return a;
+  }
+  return b;
+}
+export fn mythic_maxi(a: int32, b: int32) -> int32 {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
 export fn mythic_clampi(x: int32, lo: int32, hi: int32) -> int32 {
   if (x < lo) { return lo; }
   if (x > hi) { return hi; }
@@ -294,7 +348,7 @@ export fn mythic_truncf(x: float32) -> float32 {
 }
 export fn mythic_iround(x: float32) -> int32 { return (int32)mythic_roundf(x); }
 
-/// Fast sqrt: bit-trick reciprocal sqrt + 2 Newton steps (P3). Returns 0 for x <= 0.
+/// bit trick reciprocal sqrt and 2 Newton steps. 0 for x <= 0.
 export fn mythic_sqrtf(x: float32) -> float32 {
   if (x <= 0.0) { return 0.0; }
   var v: float32 = x;
@@ -314,13 +368,34 @@ fn exp64(x: float64) -> float64 {
   var k: float64 = floor64(x / ln2 + 0.5);
   var r: float64 = x - k * ln2;
   // Taylor to r^11 on |r| <= ln2/2: error < 1e-13
-  var p: float64 = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664
-                   + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984
-                   + r * (0.0000248015873015873 + r * (0.000002755731922398589 + r * (2.755731922398589e-7
-                   + r * 2.505210838544172e-8))))))))));
+  var p: float64 = 1.0 + r * (
+    1.0 + r * (
+      0.5 + r * (
+        0.16666666666666666 + r * (
+          0.041666666666666664 + r * (
+            0.008333333333333333 + r * (
+              0.001388888888888889 + r * (
+                0.0001984126984126984 + r * (
+                  0.0000248015873015873 + r * (
+                    0.000002755731922398589 + r * (2.755731922398589e-7 + r * 2.505210838544172e-8)
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  );
   var ki: int64 = (int64)k;
-  while (ki > 1000) { p = p * 1.0715086071862673e301; ki = ki - 1000; }
-  while (ki < -1000) { p = p * 9.332636185032189e-302; ki = ki + 1000; }
+  while (ki > 1000) {
+    p = p * 1.0715086071862673e301;
+    ki = ki - 1000;
+  }
+  while (ki < -1000) {
+    p = p * 9.332636185032189e-302;
+    ki = ki + 1000;
+  }
   var bits: uint64 = (uint64)(ki + 1023) << (uint64)52;
   var scale: float64 = *(float64*)&bits;
   return p * scale;
@@ -338,17 +413,27 @@ fn log64(x: float64) -> float64 {
   }
   var mb: uint64 = (bits & (uint64)0x000FFFFFFFFFFFFF) | ((uint64)1023 << (uint64)52);
   var m: float64 = *(float64*)&mb;           // [1, 2)
-  if (m > 1.4142135623730951) { m = m * 0.5; e = e + 1; }
+  if (m > 1.4142135623730951) {
+    m = m * 0.5;
+    e = e + 1;
+  }
   var s: float64 = (m - 1.0) / (m + 1.0);
   var s2: float64 = s * s;
-  var series: float64 = 1.0 + s2 * (0.3333333333333333 + s2 * (0.2 + s2 * (0.14285714285714285
-                        + s2 * (0.1111111111111111 + s2 * (0.09090909090909091 + s2 * 0.07692307692307693)))));
+  var series: float64 = 1.0 + s2 * (
+    0.3333333333333333 + s2 * (
+      0.2 + s2 * (
+        0.14285714285714285 + s2 * (
+          0.1111111111111111 + s2 * (0.09090909090909091 + s2 * 0.07692307692307693)
+        )
+      )
+    )
+  );
   return 2.0 * s * series + (float64)e * 0.6931471805599453;
 }
 
 export fn mythic_expf(x: float32) -> float32 { return (float32)exp64((float64)x); }
 export fn mythic_logf(x: float32) -> float32 { return (float32)log64((float64)x); }
-/// x^y for x > 0 (returns 0 for x <= 0 unless y == 0).
+/// x^y for x > 0, else 0 unless y == 0
 export fn mythic_powf(x: float32, y: float32) -> float32 {
   if (y == 0.0) { return 1.0; }
   if (x <= 0.0) { return 0.0; }
@@ -359,9 +444,13 @@ export fn mythic_powf(x: float32, y: float32) -> float32 {
 export fn mythic_erff(x: float32) -> float32 {
   var ax: float64 = (float64)x;
   var neg: bool = false;
-  if (ax < 0.0) { ax = -ax; neg = true; }
+  if (ax < 0.0) {
+    ax = -ax;
+    neg = true;
+  }
   var t: float64 = 1.0 / (1.0 + 0.3275911 * ax);
-  var poly: float64 = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  var poly: float64 = t *
+      (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
   var y: float64 = 1.0 - poly * exp64(-ax * ax);
   if (neg) { y = -y; }
   return (float32)y;
@@ -369,13 +458,27 @@ export fn mythic_erff(x: float32) -> float32 {
 
 fn sin_poly(r: float64) -> float64 {
   var r2: float64 = r * r;
-  return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333 + r2 * (-0.0001984126984126984
-         + r2 * (0.0000027557319223985893 + r2 * -2.505210838544172e-8)))));
+  return r * (
+    1.0 + r2 * (
+      -0.16666666666666666 + r2 * (
+        0.008333333333333333 + r2 * (
+          -0.0001984126984126984 + r2 * (0.0000027557319223985893 + r2 * -2.505210838544172e-8)
+        )
+      )
+    )
+  );
 }
 fn cos_poly(r: float64) -> float64 {
   var r2: float64 = r * r;
-  return 1.0 + r2 * (-0.5 + r2 * (0.041666666666666664 + r2 * (-0.001388888888888889
-         + r2 * (0.0000248015873015873 + r2 * (-2.755731922398589e-7 + r2 * 2.08767569878681e-9)))));
+  return 1.0 + r2 * (
+    -0.5 + r2 * (
+      0.041666666666666664 + r2 * (
+        -0.001388888888888889 + r2 * (
+          0.0000248015873015873 + r2 * (-2.755731922398589e-7 + r2 * 2.08767569878681e-9)
+        )
+      )
+    )
+  );
 }
 fn sincos64(x: float64, want_cos: bool) -> float64 {
   var half_pi: float64 = 1.5707963267948966;
@@ -393,20 +496,40 @@ export fn mythic_sinf(x: float32) -> float32 { return (float32)sincos64((float64
 export fn mythic_cosf(x: float32) -> float32 { return (float32)sincos64((float64)x, true); }
 
 export fn mythic_atan2f(y: float32, x: float32) -> float32 {
-  var ay: float64 = (float64)y; var ax: float64 = (float64)x;
+  var ay: float64 = (float64)y;
+  var ax: float64 = (float64)x;
   if (ax == 0.0 && ay == 0.0) { return 0.0; }
-  var aay: float64 = ay; if (aay < 0.0) { aay = -aay; }
-  var aax: float64 = ax; if (aax < 0.0) { aax = -aax; }
+  var aay: float64 = ay;
+  if (aay < 0.0) {
+    aay = -aay;
+  }
+  var aax: float64 = ax;
+  if (aax < 0.0) {
+    aax = -aax;
+  }
   var swap: bool = aay > aax;
   var z: float64 = aay / aax;
   if (swap) { z = aax / aay; }
   // reduce z in [0,1] further: atan(z) = pi/4 + atan((z-1)/(z+1)) for z > tan(pi/8)
   var off: float64 = 0.0;
-  if (z > 0.4142135623730951) { z = (z - 1.0) / (z + 1.0); off = 0.7853981633974483; }
+  if (z > 0.4142135623730951) {
+    z = (z - 1.0) / (z + 1.0);
+    off = 0.7853981633974483;
+  }
   var z2: float64 = z * z;
-  var a: float64 = off + z * (1.0 + z2 * (-0.3333333333333333 + z2 * (0.2 + z2 * (-0.14285714285714285
-                   + z2 * (0.1111111111111111 + z2 * (-0.09090909090909091 + z2 * (0.07692307692307693
-                   + z2 * -0.06666666666666667)))))));
+  var a: float64 = off + z * (
+    1.0 + z2 * (
+      -0.3333333333333333 + z2 * (
+        0.2 + z2 * (
+          -0.14285714285714285 + z2 * (
+            0.1111111111111111 + z2 * (
+              -0.09090909090909091 + z2 * (0.07692307692307693 + z2 * -0.06666666666666667)
+            )
+          )
+        )
+      )
+    )
+  );
   if (swap) { a = 1.5707963267948966 - a; }
   if (ax < 0.0) { a = 3.141592653589793 - a; }
   if (ay < 0.0) { a = -a; }
