@@ -99,7 +99,7 @@ export fn mythic_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: u
   n->color = color;
   var w: float32 = 0.0;
   var mw: float32 = 0.0;
-  if (ui->fonts != 0 && s.length > (uint64)0) {
+  if (ui->fonts != 0 && s.length > 0) {
     var sc: float32 = ui->scale;
     if (sc <= 0.0) { sc = 1.0; }
     var sp: MythicTextSpec = mythic_paint_text_spec(sc, style);
@@ -121,7 +121,7 @@ export fn mythic_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: u
 /// width and line height of s on one line, in logical px, measured as mythic_text draws it
 export fn mythic_text_size(ui: MythicUi*, s: string, style: MythicTextStyle) -> MythicVec2 {
   var r: MythicVec2 = { x: 0.0, y: style.line_height };
-  if (ui->fonts == 0 || s.length == (uint64)0) { return r; }
+  if (ui->fonts == 0 || s.length == 0) { return r; }
   var sc: float32 = ui->scale;
   if (sc <= 0.0) { sc = 1.0; }
   r.x = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, style), s) / sc;
@@ -429,7 +429,7 @@ fn weight(c: MythicNode*, ax: int32) -> float32 {
 
 fn wrap_pass(n: MythicNode*, fonts: MythicFonts*, scale: float32) {
   if (n->kind == MYTHIC_NODE_TEXT) {
-    if ((n->style.flags & MYTHIC_TEXT_WRAP) != 0 && fonts != 0 && n->text.length > (uint64)0
+    if ((n->style.flags & MYTHIC_TEXT_WRAP) != 0 && fonts != 0 && n->text.length > 0
         && n->rect.w < n->fit.x - 0.01) {
       var sp: MythicTextSpec = mythic_paint_text_spec(scale, n->style);
       sp.max_width = n->rect.w * scale + 0.5;

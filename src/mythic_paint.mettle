@@ -165,7 +165,7 @@ export fn mythic_paint_text_baseline(
   color: uint32
 ) {
   var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || s.length == (uint64)0 || p->fonts == 0) { return; }
+  if ((c >> 24) == (uint32)0 || s.length == 0 || p->fonts == 0) { return; }
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
   var l: MythicTextLayout* = mythic_text_layout(p->fonts, sp, s);
   if (l == 0) { return; }
@@ -354,7 +354,7 @@ export fn mythic_paint_text_box(
   color: uint32
 ) {
   var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || s.length == (uint64)0 || p->fonts == 0) { return; }
+  if ((c >> 24) == (uint32)0 || s.length == 0 || p->fonts == 0) { return; }
   var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
   if ((style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
     sp.max_width = r.w * p->scale + 0.5;

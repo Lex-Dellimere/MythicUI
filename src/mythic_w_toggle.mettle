@@ -46,7 +46,7 @@ fn row_end(
   data: rawptr
 ) {
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  if (shown.length > (uint64)0) {
+  if (shown.length > 0) {
     var t: MythicTheme* = mythic_theme(ui);
     var st: MythicTextStyle = t->type.body;
     st.flags = MYTHIC_TEXT_ELLIPSIS;
@@ -505,7 +505,7 @@ export fn mythic_slider_ex(ui: MythicUi*, label: string, v: float32*, o: MythicS
   var id: uint64 = mythic_id(ui, label);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var has_w: bool = o.width.mode != MYTHIC_FIT || o.width.value != 0.0;
-  var col: bool = shown.length > (uint64)0;
+  var col: bool = shown.length > 0;
   var frac0: float32 = 0.0;
   if (mx != mn) { frac0 = mythic_clampf((*v - mn) / (mx - mn), 0.0, 1.0); }
   if (col) {

@@ -75,7 +75,7 @@ export fn mythic_arena_strn(a: MythicArena*, s: string, len: int64) -> string {
   if (n > 0) { memcpy((rawptr)p, (rawptr)s.chars, n); }
   p[n] = (uint8)0;
   out.chars = (cstring)p;
-  out.length = (uint64)n;
+  out.length = (int64)n;
   return out;
 }
 

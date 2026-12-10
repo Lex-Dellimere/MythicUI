@@ -163,7 +163,7 @@ export fn mythic_tabs_ex(
     tp->text = mythic_arena_strn(ui->arena, labels[i], mythic_label_len(labels[i]));
     tp->style = style;
     var tw: float32 = 0.0;
-    if (ui->fonts != 0 && tp->text.length > (uint64)0) {
+    if (ui->fonts != 0 && tp->text.length > 0) {
       tw = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, style), tp->text) / sc;
     }
     // tabs have fixed widths in a start-aligned row, so their offsets are known here

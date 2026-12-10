@@ -134,7 +134,7 @@ export fn mythic_fmt_pct(ui: MythicUi*, frac: float32) -> string {
   p[n] = (uint8)0;
   var s: string;
   s.chars = (cstring)p;
-  s.length = (uint64)n;
+  s.length = (int64)n;
   return s;
 }
 
@@ -146,7 +146,7 @@ export fn mythic_value_header(ui: MythicUi*, label: string, value: string) {
   ls.flags = MYTHIC_TEXT_ELLIPSIS;
   mythic_text(ui, label, ls, t->colors.text_primary);
   mythic_spacer(ui);
-  if (value.length > (uint64)0) {
+  if (value.length > 0) {
     var vs: MythicTextStyle = t->type.body;
     vs.flags = MYTHIC_TEXT_TABULAR;
     mythic_text(ui, value, vs, t->colors.text_secondary);
@@ -213,7 +213,7 @@ fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
     mythic_paint_icon(p, d->icon, ir2, d->fg, 1.0);
     x = x + d->icon_size + d->icon_gap;
   }
-  if (d->text.length > (uint64)0) {
+  if (d->text.length > 0) {
     var base: float32 = mythic_paint_control_baseline(p, d->style, r.y, r.h);
     mythic_paint_text_baseline(p, d->text, d->style, x, base, d->fg);
   }
@@ -238,14 +238,14 @@ export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) ->
   var sc: float32 = ui->scale;
   if (sc <= 0.0) { sc = 1.0; }
   if (o.icon_only) { d->text = mythic_arena_str(ui->arena, ""); }
-  if (ui->fonts != 0 && d->text.length > (uint64)0) {
+  if (ui->fonts != 0 && d->text.length > 0) {
     d->text_w = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, cs.text), d->text) / sc;
   }
   var cw: float32 = d->text_w;
   if (o.icon != 0) {
     d->icon = o.icon;
     d->icon_size = cs.icon;
-    if (d->text.length > (uint64)0) {
+    if (d->text.length > 0) {
       d->icon_gap = 6.0;
       if (o.size == MYTHIC_CTRL_SM) { d->icon_gap = 4.0; }
     }
@@ -423,7 +423,7 @@ fn prog_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
 export fn mythic_progress_ex(ui: MythicUi*, label: string, value: float32, o: MythicProgressOpts) {
   var t: MythicTheme* = mythic_theme(ui);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  var col: bool = shown.length > (uint64)0;
+  var col: bool = shown.length > 0;
   if (col) {
     var cb: MythicBox = { width: mythic_grow(), gap: 6 };
     if (o.width.mode != MYTHIC_FIT || o.width.value != 0.0) { cb.width = o.width; }

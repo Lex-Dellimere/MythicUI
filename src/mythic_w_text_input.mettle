@@ -67,7 +67,7 @@ fn buf_view(buf: MythicTextBuf*) -> string {
   var s: string = "";
   if (buf->data != 0 && buf->len > 0) {
     s.chars = (cstring)buf->data;
-    s.length = (uint64)buf->len;
+    s.length = (int64)buf->len;
   }
   return s;
 }
@@ -271,7 +271,7 @@ fn clean_text(ui: MythicUi*, s: string) -> string {
   p[o] = (uint8)0;
   var out: string;
   out.chars = (cstring)p;
-  out.length = (uint64)o;
+  out.length = (int64)o;
   return out;
 }
 
@@ -316,7 +316,7 @@ fn copy_sel(ui: MythicUi*, buf: MythicTextBuf*) {
   if (hi <= lo) { return; }
   var v: string;
   v.chars = (cstring)(buf->data + lo);
-  v.length = (uint64)(hi - lo);
+  v.length = (int64)(hi - lo);
   mythic_clipboard_set(ui, v);
 }
 
@@ -462,7 +462,7 @@ fn input_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var z: MythicCorners;
   mythic_dl_push_clip(p->dl, clip, 0.0);
   var cx: float32 = ox;
-  if (d->text.length == (uint64)0) {
+  if (d->text.length == 0) {
     mythic_paint_text_baseline(p, d->placeholder, d->style, ox / p->scale, base, d->ph);
   } else {
     var l: MythicTextLayout* = mythic_text_layout(p->fonts, sp, d->text);
@@ -556,7 +556,7 @@ export fn mythic_text_input_ex(
   var id: uint64 = mythic_id(ui, label);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var has_w: bool = o.width.mode != MYTHIC_FIT || o.width.value != 0.0;
-  var col: bool = shown.length > (uint64)0;
+  var col: bool = shown.length > 0;
   var dis: bool = ui->disabled_depth > 0;
   if (col) {
     var cb: MythicBox = { width: mythic_grow(), gap: 6 };
@@ -659,7 +659,7 @@ export fn mythic_text_input_ex(
       }
     }
     var typed: string = mythic_take_text(ui);
-    if (typed.length > (uint64)0 && !o.read_only) {
+    if (typed.length > 0 && !o.read_only) {
       if (edit_insert(ui, buf, typed, RUN_TYPE)) { changed = true; }
       touch(ui);
     }

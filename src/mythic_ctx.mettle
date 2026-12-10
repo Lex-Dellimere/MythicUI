@@ -802,7 +802,7 @@ export fn mythic_clipboard_get(ui: MythicUi*) -> string {
   if (ui->plat != 0 && ui->plat->clipboard_get(ui->plat->self, &b)) {
     var v: string;
     v.chars = (cstring)b.data;
-    v.length = (uint64)b.len;
+    v.length = (int64)b.len;
     out = mythic_arena_str(ui->arena, v);
     if (b.data != 0) { free((rawptr)b.data); }
   }
@@ -1122,7 +1122,7 @@ export fn mythic_take_text(ui: MythicUi*) -> string {
   mythic_vec_clear<uint32>(&ui->in.text);
   var s: string;
   s.chars = (cstring)p;
-  s.length = (uint64)o;
+  s.length = (int64)o;
   return s;
 }
 fn opacity_update(ui: MythicUi*) {

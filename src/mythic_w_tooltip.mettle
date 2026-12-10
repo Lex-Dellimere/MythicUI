@@ -16,7 +16,7 @@ const TIP_DISMISSED: int32 = 2;
 export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
   var target: MythicResp = ui->last;
   var target_node: MythicNode* = ui->last_node;
-  if (target.id == 0 || text.length == (uint64)0) { return false; }
+  if (target.id == 0 || text.length == 0) { return false; }
   var t: MythicTheme* = mythic_theme(ui);
   var m: MythicMotion* = &t->motion;
   var c: MythicColors* = &t->colors;
