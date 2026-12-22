@@ -1,0 +1,31 @@
+// files dropped on the window
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+
+fn path_count(b: MythicBytes*) -> int64 {
+  var n: int64 = 0;
+  for i: int64 in 0..b->len { if (b->data[i] == 0) { n = n + 1; } }
+  return n;
+}
+
+/// paths of the files dropped this frame, valid until the next one. they landed at ui->in.mouse
+export fn mythic_dropped_files(ui: MythicUi*) -> string[] {
+  var n: int64 = 0;
+  if (ui->pass == 0) { n = path_count(&ui->dropped); }
+  var list: string* = (string*)mythic_arena_alloc_zero(ui->arena, n * sizeof(string));
+  var at: int64 = 0;
+  for i: int64 in 0..n {
+    list[i].chars = (cstring)(ui->dropped.data + at);
+    while (ui->dropped.data[at] != 0) {
+      list[i].length = list[i].length + 1;
+      at = at + 1;
+    }
+    at = at + 1;
+  }
+  var files: string[] = { data: list, length: n };
+  return files;
+}
+
+/// true while files are held over the window. on Windows only the drop itself is reported
+export fn mythic_drop_over(ui: MythicUi*) -> bool { return ui->drop_over; }

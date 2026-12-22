@@ -1,4 +1,5 @@
 // glyph rasterizing and the atlas cache, cleared at frame begin past MYTHIC_ATLAS_MAX_PAGES
+import "mythic_memory";
 import "mythic_types";
 import "mythic_ttf";
 import "mythic_raster_path";
@@ -56,7 +57,7 @@ fn atlas_alloc(
     if (pi >= c->live_pages) {
       if (pi >= (int32)c->pages.len) {
         var np: MythicAtlasPage;
-        np.px = (uint8*)malloc((int64)W * (int64)W);
+        np.px = (uint8*)mythic_malloc((int64)W * (int64)W);
         mythic_vec_push<MythicAtlasPage>(&c->pages, np);
       }
       var fresh: MythicAtlasPage* = &c->pages.data[pi];

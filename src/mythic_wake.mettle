@@ -1,0 +1,26 @@
+// waking the app loop from outside: other threads, pipes, sockets, process handles
+import "mythic_types";
+import "mythic_ctx";
+
+/// runs a frame soon. safe from any thread while the app is open
+export fn mythic_wake(ui: MythicUi*) {
+  if (ui->plat->wake != 0) { ui->plat->wake(ui->plat->self); }
+}
+
+/// runs a frame whenever handle is ready: an fd readable or hung up on Linux, a signaled HANDLE on
+/// Windows. false past 32 handles. read an fd until it would block or the loop never sleeps
+export fn mythic_watch(ui: MythicUi*, handle: int64) -> bool {
+  if (ui->plat->watch == 0) { return false; }
+  return ui->plat->watch(ui->plat->self, handle, true);
+}
+
+/// call it before closing the handle
+export fn mythic_unwatch(ui: MythicUi*, handle: int64) {
+  if (ui->plat->watch != 0) { ui->plat->watch(ui->plat->self, handle, false); }
+}
+
+/// whether handle was ready when this frame began
+export fn mythic_watch_ready(ui: MythicUi*, handle: int64) -> bool {
+  if (ui->plat->watch_ready == 0) { return false; }
+  return ui->plat->watch_ready(ui->plat->self, handle);
+}

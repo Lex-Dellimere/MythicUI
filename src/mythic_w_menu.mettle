@@ -1,0 +1,431 @@
+// menus: the popup menu, the context menu, their rows and submenus
+import "std/io";
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_icons";
+import "mythic_type_jump";
+import "mythic_w_basic";
+import "mythic_w_popup";
+
+const PAD: float32 = 4.0;
+const MIN_W: float32 = 180.0;
+const ROW_H: float32 = 32.0;
+const ROW_PAD: float32 = 8.0;
+const ICON: float32 = 16.0;
+const ICON_GAP: float32 = 8.0;
+const HINT_GAP: float32 = 24.0;
+const SUB_DELAY_US: int64 = 200000;  // rest on a row before its submenu opens or closes
+const SUB_SALT: uint64 = 0x7375626D656E75;
+
+struct MenuRow {
+  label: string;
+  id: uint64;
+  on: bool;
+  sub: bool;
+}
+
+// an open menu, kept on its root until mythic_end
+struct MenuRun {
+  id: uint64;
+  up: MenuRun*;            // the menu it is a submenu of
+  bar: uint64;             // menu bar it is in, and its title there
+  title: uint64;
+  keep: MythicPopupRows;   // goes back to the popup's state at the end
+  rows: MenuRow*;
+  count: int32;
+  cap: int32;
+  hovered: bool;
+  open_sub: int32;         // row whose submenu is open, -1 for none
+  done: bool;              // a key left the menu, so it takes no more
+}
+
+struct RowPaint {
+  theme: MythicTheme*;     // of the declaration, since painting comes after every theme pop
+  label: string;
+  hint: string;
+  hint_w: float32;
+  icon: int32;
+  icon_col: bool;
+  sub: bool;
+  bg: uint32;
+  fg: uint32;
+  dim: uint32;
+  hint_fg: uint32;
+}
+
+fn menu_run(ui: MythicUi*) -> MenuRun* {
+  var n: MythicNode* = ui->cur;
+  while (n != 0 && n->box.floating.attach == MYTHIC_ATTACH_NONE) { n = n->parent; }
+  return if (n != 0 && n->end_cb == &menu_end) (MenuRun*)n->ext else (MenuRun*)0;
+}
+
+fn row_add(ui: MythicUi*, run: MenuRun*, row: MenuRow) {
+  if (run->count == run->cap) {
+    run->cap = mythic_maxi(16, run->cap * 2);
+    var more: MenuRow* =
+        (MenuRow*)mythic_arena_alloc(ui->arena, (int64)run->cap * sizeof(MenuRow));
+    if (run->count > 0) {
+      memcpy((rawptr)more, (rawptr)run->rows, (int64)run->count * sizeof(MenuRow));
+    }
+    run->rows = more;
+  }
+  run->rows[run->count] = row;
+  run->count = run->count + 1;
+}
+
+fn hint_style(t: MythicTheme*) -> MythicTextStyle {
+  var s: MythicTextStyle = t->type.mono;
+  s.size = 12.0;
+  s.line_height = 16.0;
+  return s;
+}
+
+fn paint_icon(p: MythicPainter*, icon: int32, x: float32, r: MythicRect, color: uint32) {
+  var at: MythicRect = {
+    x: mythic_paint_snap(p, x) / p->scale,
+    y: mythic_paint_snap(p, r.y + (r.h - ICON) / 2.0) / p->scale,
+    w: ICON,
+    h: ICON
+  };
+  mythic_paint_icon(p, icon, at, color, 1.0);
+}
+
+fn paint_row(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var d: RowPaint* = (RowPaint*)data;
+  mythic_paint_fill(p, r, mythic_radius(d->theme->radius.lg - PAD), d->bg);
+  var in: MythicRect = { x: r.x + ROW_PAD, y: r.y, w: r.w - 2.0 * ROW_PAD, h: r.h };
+  if (d->icon != 0) { paint_icon(p, d->icon, in.x, r, d->dim); }
+  if (d->icon_col) {
+    in.x = in.x + ICON + ICON_GAP;
+    in.w = in.w - ICON - ICON_GAP;
+  }
+  if (d->sub) {
+    in.w = in.w - ICON;
+    paint_icon(p, MYTHIC_ICON_CHEVRON_RIGHT, in.x + in.w, r, d->dim);
+  } else if (d->hint_w > 0.0) {
+    in.w = in.w - d->hint_w;
+    var hint: MythicRect = { x: in.x + in.w, y: r.y, w: d->hint_w, h: r.h };
+    mythic_paint_text_row(p, d->hint, hint_style(d->theme), hint, d->hint_fg);
+  }
+  mythic_paint_text_row(p, d->label, d->theme->type.body, in, d->fg);
+}
+
+// the pointer on a row takes the highlight, and the keyboard from the menus further out
+fn row_hovered(ui: MythicUi*, run: MenuRun*, row: int32) {
+  run->hovered = true;
+  if (!ui->in.moved && run->keep.by_key) { return; }
+  run->keep.by_key = false;
+  if (run->keep.active != row) {
+    run->keep.active = row;
+    run->keep.since_us = ui->time_us;
+    run->keep.sub_seen = false;
+    ui->repass = true;
+  }
+  var up: MenuRun* = run->up;
+  while (up != 0) {
+    if (ui->focus_id == up->id) { ui->focus_id = run->id; }
+    up = up->up;
+  }
+}
+
+fn row_bg(ui: MythicUi*, r: MythicResp, active: bool) -> uint32 {
+  var c: MythicColors* = &mythic_theme(ui)->colors;
+  var lit: MythicResp = r;
+  lit.hovered = active;
+  var a: MythicStateAnim = mythic_anim_states(ui, r.id, lit);
+  var clear: uint32 = c->bg_hover & (uint32)0x00FFFFFF;
+  return mythic_color_lerp(mythic_color_lerp(clear, c->bg_hover, a.hover), c->bg_pressed, a.press);
+}
+
+// run is 0 outside a menu, where a row is only a button
+fn menu_row(
+  ui: MythicUi*,
+  run: MenuRun*,
+  label: string,
+  shortcut: string,
+  icon: int32,
+  sub: bool
+) -> MythicResp {
+  var t: MythicTheme* = mythic_theme(ui);
+  var c: MythicColors* = &t->colors;
+  var off: bool = ui->disabled_depth > 0;
+  var id: uint64 = mythic_id(ui, label);
+  var d: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
+  d->theme = t;
+  d->label = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  d->hint = mythic_arena_str(ui->arena, shortcut);
+  d->hint_w = mythic_text_size(ui, shortcut, hint_style(t)).x;
+  d->icon = icon;
+  d->icon_col = icon != 0 || (run != 0 && run->keep.icons);
+  d->sub = sub;
+  var w: float32 = 2.0 * ROW_PAD + mythic_text_size(ui, d->label, t->type.body).x;
+  if (d->icon_col) { w = w + ICON + ICON_GAP; }
+  if (sub) { w = w + HINT_GAP + ICON; }
+  else if (d->hint_w > 0.0) { w = w + HINT_GAP + d->hint_w; }
+  var b: MythicBox = { id: id, width: mythic_grow(), height: mythic_fixed(ROW_H) };
+  b.width.min = mythic_ceilf(w);
+  mythic_box_begin(ui, b);
+  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  mythic_end(ui);
+  mythic_node_paint(ui, &paint_row, (rawptr)d);
+  var active: bool = r.hovered;
+  if (run != 0) {
+    row_add(ui, run, { label: d->label, id: id, on: !off, sub: sub });
+    if (r.hovered) { row_hovered(ui, run, run->count - 1); }
+    active = !off && run->keep.active == run->count - 1;
+  }
+  d->bg = row_bg(ui, r, active);
+  d->fg = c->text_primary;
+  d->dim = c->text_secondary;
+  d->hint_fg = c->text_tertiary;
+  if (off) {
+    d->fg = c->text_disabled;
+    d->dim = c->text_disabled;
+    d->hint_fg = c->text_disabled;
+    ui->last_node->opacity = ui->opacity_base;
+  }
+  return r;
+}
+
+fn close_menus(ui: MythicUi*, run: MenuRun*) {
+  var outer: MenuRun* = run;
+  while (outer->up != 0) { outer = outer->up; }
+  mythic_ctx_popup_close(ui, outer->id);
+}
+
+/// a row with a shortcut hint on the right, which the app handles itself, and an icon or 0. true
+/// when chosen, and then its menus close
+export fn mythic_menu_item(ui: MythicUi*, label: string, shortcut: string, icon: int32) -> bool {
+  var run: MenuRun* = menu_run(ui);
+  var chosen: bool = menu_row(ui, run, label, shortcut, icon, false).clicked;
+  if (run != 0) {
+    if (icon != 0 && !run->keep.icons) {
+      run->keep.icons = true;
+      ui->repass = true;
+    }
+    if (run->keep.chosen == run->count - 1 && ui->disabled_depth == 0) {
+      run->keep.chosen = -1;
+      chosen = true;
+    }
+  }
+  if (!chosen) { return false; }
+  if (ui->trace) {
+    var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+    println("trace: menu item \"{shown}\"");
+  }
+  if (run != 0) { close_menus(ui, run); }
+  ui->repass = true;
+  return true;
+}
+
+/// a hairline between groups of rows
+export fn mythic_menu_separator(ui: MythicUi*) {
+  mythic_box_begin(ui, { width: mythic_grow(), pad: mythic_pad_xy(0.0, PAD) });
+  mythic_separator(ui);
+  // border_subtle does not show on the raised surface of a dark theme
+  var edge: uint32 = mythic_theme(ui)->colors.elevated_border;
+  if (edge != 0) { ui->last_node->box.bg = edge; }
+  mythic_end(ui);
+}
+
+fn sub_id(row: uint64) -> uint64 { return mythic_hash_u64(row, SUB_SALT); }
+
+fn sub_open(ui: MythicUi*, run: MenuRun*, row: uint64, flags: int32) {
+  var place: MythicPopupPlace = mythic_ctx_popup_by_item(MYTHIC_POPUP_BESIDE, row, row);
+  mythic_ctx_popup_open(ui, sub_id(row), place, flags);
+  run->keep.sub_seen = true;
+}
+
+// whether the pointer has rested on the active row long enough, else a frame is due when it has
+fn rested(ui: MythicUi*, run: MenuRun*) -> bool {
+  var left: int64 = run->keep.since_us + SUB_DELAY_US - ui->time_us;
+  if (left > 0) { mythic_request_frame_in(ui, (int32)((left + 999) / 1000)); }
+  return left <= 0;
+}
+
+// an open submenu closes once another row is active, but the pointer may cross rows on its way in
+fn sub_follow(ui: MythicUi*, run: MenuRun*, row: int32, sub: uint64) {
+  if (mythic_ctx_pointer_over(ui, sub) && (ui->in.moved || !run->keep.by_key)) {
+    if (run->keep.active != row) { ui->repass = true; }
+    run->keep.active = row;
+    run->keep.by_key = false;
+    run->keep.sub_seen = true;
+  } else if (run->keep.active != row && (run->keep.by_key || rested(ui, run))) {
+    mythic_ctx_popup_close(ui, sub);
+  }
+}
+
+/// a row that opens a submenu to its right on a click, a key or a short rest. true while open
+export fn mythic_ctx_submenu_begin(ui: MythicUi*, label: string) -> bool {
+  var run: MenuRun* = menu_run(ui);
+  var r: MythicResp = menu_row(ui, run, label, "", 0, true);
+  if (run == 0) { return false; }
+  var row: int32 = run->count - 1;
+  var sub: uint64 = sub_id(r.id);
+  if (ui->disabled_depth > 0) {
+    mythic_ctx_popup_close(ui, sub);
+    return false;
+  }
+  var waiting: bool = run->keep.active == row && !run->keep.by_key && !run->keep.sub_seen;
+  if (mythic_ctx_popup_is_open(ui, sub)) {
+    sub_follow(ui, run, row, sub);
+  } else if (r.clicked || (waiting && rested(ui, run))) {
+    sub_open(ui, run, r.id, MYTHIC_POPUP_NO_FOCUS);
+  }
+  if (!mythic_ctx_popup_is_open(ui, sub)) { return false; }
+  run->open_sub = row;
+  return menu_begin(ui, sub, run, 0, 0);
+}
+
+// the next row from `from` that is not disabled, wrapping, or -1
+fn row_step(run: MenuRun*, from: int32, dir: int32) -> int32 {
+  var row: int32 = from;
+  for k: int32 in 0..run->count {
+    row = row + dir;
+    if (row < 0) { row = run->count - 1; }
+    if (row >= run->count) { row = 0; }
+    if (run->rows[row].on) { return row; }
+  }
+  return -1;
+}
+
+fn row_move(ui: MythicUi*, run: MenuRun*, row: int32) {
+  if (row != run->keep.active) { run->keep.sub_seen = false; }
+  run->keep.active = row;
+  run->keep.by_key = true;
+  ui->focus_visible = true;
+  ui->repass = true;
+}
+
+// Left and Right in a menu bar's menus go on to the menu next to them
+fn bar_turn(ui: MythicUi*, run: MenuRun*, dir: int32) {
+  var top: MenuRun* = run;
+  while (top->up != 0) { top = top->up; }
+  if (top->bar == 0) { return; }
+  var next: MythicFocusEnt* = mythic_focus_group_step(ui, top->bar, top->title, dir);
+  if (next == 0) { return; }
+  mythic_state(ui, top->bar)->i[1] = (int64)next->id;
+  run->done = true;
+  ui->repass = true;
+}
+
+fn choose(ui: MythicUi*, run: MenuRun*, row: int32) {
+  if (row < 0) { return; }
+  run->done = true;
+  if (run->rows[row].sub) {
+    sub_open(ui, run, run->rows[row].id, MYTHIC_POPUP_KEYBOARD);
+  } else {
+    run->keep.chosen = row;
+    ui->repass = true;
+  }
+}
+
+fn menu_key(ui: MythicUi*, run: MenuRun*, k: MythicKeyEvent, typing: bool) -> bool {
+  var row: int32 = run->keep.active;
+  var sub: bool = row >= 0 && run->rows[row].sub;
+  if (k.key == MYTHIC_KEY_DOWN) { row_move(ui, run, row_step(run, row, 1)); }
+  else if (k.key == MYTHIC_KEY_UP) { row_move(ui, run, row_step(run, row, -1)); }
+  else if (k.key == MYTHIC_KEY_HOME) { row_move(ui, run, row_step(run, -1, 1)); }
+  else if (k.key == MYTHIC_KEY_END) { row_move(ui, run, row_step(run, -1, -1)); }
+  else if (k.key == MYTHIC_KEY_RIGHT && sub) { choose(ui, run, row); }
+  else if (k.key == MYTHIC_KEY_RIGHT) { bar_turn(ui, run, 1); }
+  else if (k.key == MYTHIC_KEY_LEFT && run->up != 0) {
+    run->done = true;
+    mythic_ctx_popup_close(ui, run->id);
+  }
+  else if (k.key == MYTHIC_KEY_LEFT) { bar_turn(ui, run, -1); }
+  else if (k.mods == 0 && (k.key == MYTHIC_KEY_ENTER || (k.key == MYTHIC_KEY_SPACE && !typing))) {
+    if (!k.repeat) { choose(ui, run, row); }
+  } else {
+    return false;
+  }
+  return true;
+}
+
+fn row_labels(ui: MythicUi*, run: MenuRun*) -> string* {
+  var labels: string* =
+      (string*)mythic_arena_alloc_zero(ui->arena, (int64)run->count * sizeof(string));
+  for i: int32 in 0..run->count { if (run->rows[i].on) { labels[i] = run->rows[i].label; } }
+  return labels;
+}
+
+// in the order they were typed, so a slow frame chooses the row that was lit at Enter
+fn menu_keys(ui: MythicUi*, run: MenuRun*) {
+  var from: int32 = run->keep.active;
+  var typed: MythicTyped* = &mythic_ctx_popup_state(ui, run->id)->typed;
+  var to: int32 = from;
+  if (run->count > 0) {
+    to = mythic_ctx_type_jump(ui, typed, row_labels(ui, run), run->count, from);
+  }
+  var typing: bool = mythic_ctx_typing(ui, typed);
+  if (to != from) { row_move(ui, run, to); }
+  var i: int64 = 0;
+  while (i < ui->in.keys.len && !run->done) {
+    if (menu_key(ui, run, ui->in.keys.data[i], typing)) {
+      mythic_ctx_key_drop(ui, i);
+    } else {
+      i = i + 1;
+    }
+  }
+}
+
+// keys wait for the end, when every row is known, and a row chosen here reports it next pass
+fn menu_end(ui: MythicUi*, n: MythicNode*) {
+  var run: MenuRun* = (MenuRun*)n->ext;
+  run->keep.chosen = -1;
+  if (run->keep.active >= run->count) { run->keep.active = -1; }
+  var flags: int32 = mythic_ctx_popup_state(ui, run->id)->flags;
+  if ((flags & MYTHIC_POPUP_NEW) != 0 && (flags & MYTHIC_POPUP_KEYBOARD) != 0) {
+    row_move(ui, run, row_step(run, -1, 1));
+  }
+  if (ui->pass == 0 && ui->focus_id == run->id) { menu_keys(ui, run); }
+  var left: bool = ui->in.moved && !run->hovered && !run->keep.by_key;
+  if (left && run->keep.active >= 0 && run->open_sub != run->keep.active) {
+    run->keep.active = -1;
+    ui->repass = true;
+  }
+  mythic_ctx_popup_state(ui, run->id)->rows = run->keep;
+  mythic_ctx_popup_root_end(ui, n);
+}
+
+fn menu_begin(ui: MythicUi*, id: uint64, up: MenuRun*, bar: uint64, title: uint64) -> bool {
+  if (!mythic_ctx_popup_is_open(ui, id)) { return false; }
+  var b: MythicBox = { pad: mythic_pad(PAD), clip: true };
+  b.width.min = MIN_W;
+  mythic_ctx_popup_root_begin(ui, id, b, false, true);
+  var run: MenuRun* = (MenuRun*)mythic_arena_alloc_zero(ui->arena, sizeof(MenuRun));
+  run->id = id;
+  run->up = up;
+  run->bar = bar;
+  run->title = title;
+  run->keep = mythic_ctx_popup_state(ui, id)->rows;
+  run->open_sub = -1;
+  ui->cur->ext = (rawptr)run;
+  ui->cur->end_cb = &menu_end;
+  return true;
+}
+
+/// the menu of a title in a menu bar
+export fn mythic_ctx_bar_menu_begin(ui: MythicUi*, id: uint64, bar: uint64, title: uint64) -> bool {
+  return menu_begin(ui, id, (MenuRun*)0, bar, title);
+}
+
+/// a menu that mythic_popup_open opens. true while open, and then its rows and mythic_end follow.
+/// Up, Down, Home, End and typed letters move, Enter and Space choose
+export fn mythic_menu_popup_begin(ui: MythicUi*, id_label: string) -> bool {
+  return menu_begin(ui, mythic_id(ui, id_label), (MenuRun*)0, 0, 0);
+}
+
+/// goes right after the item it belongs to, every frame, and opens on a right click there
+export fn mythic_context_menu_begin(ui: MythicUi*, id_label: string) -> bool {
+  var id: uint64 = mythic_id(ui, id_label);
+  if (ui->last.right_clicked) {
+    mythic_ctx_popup_open(ui, id, mythic_ctx_popup_at_pointer(ui), 0);
+  }
+  return menu_begin(ui, id, (MenuRun*)0, 0, 0);
+}

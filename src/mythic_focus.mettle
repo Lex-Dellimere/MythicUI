@@ -1,0 +1,202 @@
+// keyboard focus and Tab order
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+
+fn drop_focus(ui: MythicUi*, id: uint64) {
+  if (id == 0) { return; }
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_cur;
+  var k: int64 = 0;
+  for i: int64 in 0..o->len {
+    if (o->data[i].id != id) {
+      o->data[k] = o->data[i];
+      k = k + 1;
+    }
+  }
+  o->len = k;
+  if (ui->focus_id == id) { ui->focus_id = 0; }
+}
+
+fn drop_focus_tree(ui: MythicUi*, n: MythicNode*) {
+  drop_focus(ui, n->hit_id);
+  if (n->box.id != n->hit_id) { drop_focus(ui, n->box.id); }
+  var ch: MythicNode* = n->first;
+  while (ch != 0) {
+    drop_focus_tree(ui, ch);
+    ch = ch->next;
+  }
+  ch = n->over;
+  while (ch != 0) {
+    drop_focus_tree(ui, ch);
+    ch = ch->next;
+  }
+}
+
+// widgets in a hidden floating root leave the Tab order and lose focus
+export fn mythic_ctx_drop_hidden_focus(ui: MythicUi*) {
+  for i: int64 in 0..ui->floats.len {
+    if (ui->floats.data[i]->hidden) { drop_focus_tree(ui, ui->floats.data[i]); }
+  }
+}
+
+/// adds id to the Tab order and focuses it on a press. The ring shows after keyboard use.
+export fn mythic_focusable(ui: MythicUi*, id: uint64, flags: int32) {
+  mythic_focusable_group(ui, id, flags, 0, 0, false);
+}
+
+/// for a group that is one Tab stop, such as radios: group names it, value the member
+export fn mythic_focusable_group(
+  ui: MythicUi*,
+  id: uint64,
+  flags: int32,
+  group: uint64,
+  value: int64,
+  selected: bool
+) {
+  if (ui->disabled_depth > 0 || ui->pop.inert > 0 || id == 0) { return; }
+  var e: MythicFocusEnt = {
+    id: id,
+    flags: flags,
+    group: group,
+    value: value,
+    selected: selected,
+    popup: ui->pop.here
+  };
+  mythic_vec_push<MythicFocusEnt>(ui->focus_cur, e);
+  if (ui->hovered_id == id && ui->in.mouse_pressed[1] && ui->pass == 0) {
+    ui->focus_id = id;
+    ui->focus_visible = false;
+    ui->focus_claimed = true;
+  }
+  if (ui->focus_id == id) { ui->focus_seen = true; }
+}
+
+export fn mythic_focus_set(ui: MythicUi*, id: uint64) {
+  ui->focus_id = id;
+  ui->focus_visible = true;
+  ui->focus_seen = true;
+}
+
+/// moves focus as Tab or Shift+Tab would, for widgets that keep Tab
+export fn mythic_focus_move(ui: MythicUi*, back: bool) {
+  tab_move(ui, back);
+  ui->focus_seen = true;
+}
+
+export fn mythic_focus_ring_on(ui: MythicUi*, id: uint64) -> bool {
+  return id != 0 && ui->focus_id == id && ui->focus_visible && ui->disabled_depth == 0;
+}
+
+/// last frame's focus entry of id, or 0
+export fn mythic_focus_prev_ent(ui: MythicUi*, id: uint64) -> MythicFocusEnt* {
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_prev;
+  for i: int64 in 0..o->len {
+    if (o->data[i].id == id) { return &o->data[i]; }
+  }
+  return (MythicFocusEnt*)0;
+}
+
+/// the member of `group` next to `id` in the previous frame's order (dir +1 / -1, wrapping)
+export fn mythic_focus_group_step(
+  ui: MythicUi*,
+  group: uint64,
+  id: uint64,
+  dir: int32
+) -> MythicFocusEnt* {
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_prev;
+  var n: int64 = o->len;
+  var at: int64 = -1;
+  for i: int64 in 0..n {
+    if (o->data[i].id == id) { at = i; }
+  }
+  if (at < 0 || group == 0) { return (MythicFocusEnt*)0; }
+  var j: int64 = at;
+  for k: int64 in 0..n {
+    j = (j + (int64)dir + n) % n;
+    if (o->data[j].group == group) {
+      if (j == at) { return (MythicFocusEnt*)0; }
+      return &o->data[j];
+    }
+  }
+  return (MythicFocusEnt*)0;
+}
+
+// the Tab stop for entry j: groups are entered at their selected member (else the first)
+fn group_stop(o: MythicVec<MythicFocusEnt>*, j: int64) -> int64 {
+  var g: uint64 = o->data[j].group;
+  if (g == 0) { return j; }
+  var first: int64 = -1;
+  for i: int64 in 0..o->len {
+    if (o->data[i].group == g) {
+      if (first < 0) { first = i; }
+      if (o->data[i].selected) { return i; }
+    }
+  }
+  return first;
+}
+
+// with a popup open Tab goes around inside the one that has the keyboard
+fn tab_move(ui: MythicUi*, back: bool) {
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_prev;
+  var n: int64 = o->len;
+  ui->focus_visible = true;
+  var at: int64 = -1;
+  for i: int64 in 0..n {
+    if (o->data[i].id == ui->focus_id && reachable(ui, &o->data[i])) { at = i; }
+  }
+  var cg: uint64 = 0;
+  if (at >= 0) { cg = o->data[at].group; }
+  var step: int64 = 1;
+  if (back) { step = n - 1; }
+  var j: int64 = at;
+  if (at < 0) {
+    if (back) {
+      j = 0;
+    } else {
+      j = n - 1;
+    }
+  }
+  for k: int64 in 0..n {
+    j = (j + step) % n;
+    if (!reachable(ui, &o->data[j])) { continue; }
+    var g: uint64 = o->data[j].group;
+    if (g != 0 && g == cg) { continue; }
+    ui->focus_id = o->data[group_stop(o, j)].id;
+    return;
+  }
+  if (at < 0) { ui->focus_id = ui->pop.keys; }
+}
+
+fn reachable(ui: MythicUi*, e: MythicFocusEnt*) -> bool {
+  return ui->pop.keys == 0 || e->popup == ui->pop.keys;
+}
+
+fn focus_flags(ui: MythicUi*) -> int32 {
+  if (ui->focus_id == 0) { return 0; }
+  var e: MythicFocusEnt* = mythic_focus_prev_ent(ui, ui->focus_id);
+  return if (e != 0 && reachable(ui, e)) e->flags else 0;
+}
+
+// keyboard focus at frame begin, against last frame's order. a Tab that moves focus is dropped
+// so the widget it lands on never sees it
+export fn mythic_ctx_focus_keys(ui: MythicUi*) {
+  ui->activate_id = 0;
+  var kept: int64 = 0;
+  for i: int64 in 0..ui->in.keys.len {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    ui->in.keys.data[kept] = k;
+    kept = kept + 1;
+    var plain: bool = (k.mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) == 0;
+    if (k.key == MYTHIC_KEY_TAB && plain) {
+      if ((focus_flags(ui) & MYTHIC_FOCUS_WANTS_TAB) == 0) {
+        tab_move(ui, (k.mods & MYTHIC_MOD_SHIFT) != 0);
+        kept = kept - 1;
+      }
+    } else if ((k.key == MYTHIC_KEY_SPACE || k.key == MYTHIC_KEY_ENTER) && plain) {
+      var need: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER;
+      if (k.key == MYTHIC_KEY_SPACE) { need = MYTHIC_FOCUS_ACTIVATE_SPACE; }
+      if ((focus_flags(ui) & need) != 0 && !k.repeat) { ui->activate_id = ui->focus_id; }
+    }
+  }
+  ui->in.keys.len = kept;
+}

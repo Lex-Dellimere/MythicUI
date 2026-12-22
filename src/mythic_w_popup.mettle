@@ -1,0 +1,149 @@
+// popups for any content, and the raised root that menus and select lists share
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_layout";
+import "mythic_w_basic";
+
+const FADE: int32 = 0 | MYTHIC_ANIM_COLOR;
+const PAD: float32 = 12.0;
+const GAP: float32 = 8.0;
+
+/// a popup place under or beside item, where presses on zone are not outside presses
+export fn mythic_ctx_popup_by_item(mode: int32, item: uint64, zone: uint64) -> MythicPopupPlace {
+  var place: MythicPopupPlace = { mode: mode, item: item, zone: zone };
+  return place;
+}
+
+export fn mythic_ctx_popup_at_pointer(ui: MythicUi*) -> MythicPopupPlace {
+  var place: MythicPopupPlace = { mode: MYTHIC_POPUP_AT_POINT };
+  place.rect.x = ui->in.mouse.x;
+  place.rect.y = ui->in.mouse.y;
+  return place;
+}
+
+fn floating(ui: MythicUi*, place: MythicPopupPlace) -> MythicFloat {
+  var f: MythicFloat = {
+    attach: MYTHIC_ATTACH_RECT,
+    rect: place.rect,
+    target_anchor: 6,
+    dy: 4.0,
+    z: mythic_ctx_popup_z(ui),
+    flip_y: true,
+    clamp_margin: 4.0
+  };
+  if (place.item != 0) {
+    f.attach = MYTHIC_ATTACH_ELEMENT;
+    f.target = place.item;
+  }
+  if (place.mode == MYTHIC_POPUP_AT_POINT) {
+    f.target_anchor = 0;
+    f.dx = 2.0;
+    f.dy = 2.0;
+    f.flip_x = true;
+  } else if (place.mode == MYTHIC_POPUP_BESIDE) {
+    // up by the menu's padding, so its first row is level with the row it opens from
+    f.target_anchor = 2;
+    f.dx = 4.0;
+    f.dy = -4.0;
+    f.flip_x = true;
+    f.flip_y = false;
+  }
+  return f;
+}
+
+/// opens the raised root of an open popup and enters its scope. mythic_end closes both, unless the
+/// caller sets another end_cb, which then has to call mythic_ctx_popup_root_end
+export fn mythic_ctx_popup_root_begin(
+  ui: MythicUi*,
+  id: uint64,
+  b: MythicBox,
+  match_width: bool,
+  menu: bool
+) {
+  var t: MythicTheme* = mythic_theme(ui);
+  var st: MythicPopupState* = mythic_ctx_popup_state(ui, id);
+  if ((st->flags & MYTHIC_POPUP_NEW) != 0) { mythic_anim_set(ui, id, FADE, 0.0); }
+  var a: float32 =
+      mythic_anim_timed(ui, id, FADE, 1.0, t->motion.tooltip_in_ms, MYTHIC_CURVE_OUT);
+  var box: MythicBox = b;
+  box.id = id;
+  box.bg = t->colors.bg_surface_raised;
+  box.radius = mythic_radius(t->radius.lg);
+  box.floating = floating(ui, st->place);
+  box.floating.match_width = match_width;
+  var before: MythicNode* = ui->last_node;
+  mythic_opacity_push(ui, a);
+  mythic_card_begin_ex(ui, box, { elevation: 4 });
+  ui->cur->last_before = before;
+  if (!mythic_reduced_motion(ui) && st->place.mode != MYTHIC_POPUP_BESIDE) {
+    ui->cur->float_shift = t->motion.tooltip_shift * (1.0 - a);
+  }
+  ui->cur->end_cb = &mythic_ctx_popup_root_end;
+  mythic_ctx_popup_enter(ui, id, menu);
+}
+
+export fn mythic_ctx_popup_root_end(ui: MythicUi*, n: MythicNode*) {
+  mythic_ctx_popup_leave(ui);
+  mythic_opacity_pop(ui);
+}
+
+fn open_at_last(ui: MythicUi*, id: uint64) {
+  var item: uint64 = ui->last.id;
+  if (item == 0) {
+    mythic_ctx_popup_open(ui, id, mythic_ctx_popup_at_pointer(ui), 0);
+    return;
+  }
+  var flags: int32 = if (ui->activate_id == item) MYTHIC_POPUP_KEYBOARD else 0;
+  var place: MythicPopupPlace = mythic_ctx_popup_by_item(MYTHIC_POPUP_BELOW, item, item);
+  mythic_ctx_popup_open(ui, id, place, flags);
+}
+
+/// opens under the last item, or at the pointer when there is none. like every popup call it
+/// needs the ID scope that mythic_popup_begin runs in
+export fn mythic_popup_open(ui: MythicUi*, id_label: string) {
+  open_at_last(ui, mythic_id(ui, id_label));
+}
+
+/// opens with its top left corner at p, in logical px
+export fn mythic_popup_open_at(ui: MythicUi*, id_label: string, p: MythicVec2) {
+  var place: MythicPopupPlace = { mode: MYTHIC_POPUP_AT_POINT };
+  place.rect.x = p.x;
+  place.rect.y = p.y;
+  mythic_ctx_popup_open(ui, mythic_id(ui, id_label), place, 0);
+}
+
+/// opens under r, in logical px
+export fn mythic_popup_open_rect(ui: MythicUi*, id_label: string, r: MythicRect) {
+  var place: MythicPopupPlace = { mode: MYTHIC_POPUP_AT_RECT, rect: r };
+  mythic_ctx_popup_open(ui, mythic_id(ui, id_label), place, 0);
+}
+
+export fn mythic_popup_toggle(ui: MythicUi*, id_label: string) {
+  var id: uint64 = mythic_id(ui, id_label);
+  if (mythic_ctx_popup_is_open(ui, id)) {
+    mythic_ctx_popup_close(ui, id);
+  } else {
+    open_at_last(ui, id);
+  }
+}
+
+/// closes the popup and the ones opened from it. focus inside goes back to where it was
+export fn mythic_popup_close(ui: MythicUi*, id_label: string) {
+  mythic_ctx_popup_close(ui, mythic_id(ui, id_label));
+}
+
+export fn mythic_popup_is_open(ui: MythicUi*, id_label: string) -> bool {
+  return mythic_ctx_popup_is_open(ui, mythic_id(ui, id_label));
+}
+
+/// true while the popup is open, and then its content and mythic_end follow. call it every frame:
+/// a popup that is not declared closes
+export fn mythic_popup_begin(ui: MythicUi*, id_label: string) -> bool {
+  var id: uint64 = mythic_id(ui, id_label);
+  if (!mythic_ctx_popup_is_open(ui, id)) { return false; }
+  var b: MythicBox = { pad: mythic_pad(PAD), gap: GAP };
+  mythic_ctx_popup_root_begin(ui, id, b, false, false);
+  return true;
+}

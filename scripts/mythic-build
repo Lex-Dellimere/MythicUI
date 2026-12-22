@@ -2,7 +2,8 @@
 # Build one MythicUI app for Linux (default) or Windows (cross-build with mingw).
 # usage: mythic-build [--windows] [--console] [--release] app.mettle -o out
 #   Linux:   mettle --build -lc app.mettle -o out (libc for dlopen: Glint loads GL at run time)
-#   Windows: app -> COFF, runtime string.mettle -> COFF (cached in build/winrt/),
+#   Windows: app -> COFF, runtime string.mettle and atomics.c, windows_panic.mettle -> COFF
+#            (cached in build/winrt/),
 #            linked by x86_64-w64-mingw32-gcc with user32/gdi32/kernel32; -mwindows unless --console.
 # Env: METTLE (compiler path), MINGW_CC (linker).
 set -euo pipefail
@@ -44,16 +45,28 @@ case "$out" in *.exe) ;; *) out="$out.exe" ;; esac
 
 winrt="$ROOT/build/winrt"
 mkdir -p "$winrt"
+stale() { [ ! -f "$1" ] || [ "$2" -nt "$1" ] || [ "$METTLE" -nt "$1" ]; }
+# mv is atomic: concurrent builds never link a half-written runtime
 rt="$winrt/rt_string.obj"
-if [ ! -f "$rt" ] || [ "$RT_DIR/string.mettle" -nt "$rt" ] || [ "$METTLE" -nt "$rt" ]; then
+if stale "$rt" "$RT_DIR/string.mettle"; then
   "$METTLE" --target x86_64-windows "$RT_DIR/string.mettle" -o "$rt.$$.obj"
-  mv -f "$rt.$$.obj" "$rt"   # atomic: concurrent builds never link a half-written runtime
+  mv -f "$rt.$$.obj" "$rt"
+fi
+rt_atomics="$winrt/rt_atomics.obj"
+if stale "$rt_atomics" "$RT_DIR/atomics.c"; then
+  "$MINGW_CC" -O2 -c "$RT_DIR/atomics.c" -o "$rt_atomics.$$.obj"
+  mv -f "$rt_atomics.$$.obj" "$rt_atomics"
+fi
+rt_panic="$winrt/rt_panic.obj"
+if stale "$rt_panic" "$ROOT/scripts/windows_panic.mettle"; then
+  "$METTLE" --target x86_64-windows "$ROOT/scripts/windows_panic.mettle" -o "$rt_panic.$$.obj"
+  mv -f "$rt_panic.$$.obj" "$rt_panic"
 fi
 
 obj="$out.obj"
 "$METTLE" --target x86_64-windows "${mflags[@]}" "$src" -o "$obj"
 lflags=(-luser32 -lgdi32 -lkernel32)
 [ "$console" = 1 ] || lflags+=(-mwindows)
-"$MINGW_CC" "$obj" "$rt" -o "$out" "${lflags[@]}"
+"$MINGW_CC" "$obj" "$rt" "$rt_atomics" "$rt_panic" -o "$out" "${lflags[@]}"
 rm -f "$obj"
 echo "Built executable '$out'"

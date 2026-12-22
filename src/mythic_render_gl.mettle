@@ -574,7 +574,7 @@ fn path_cov(
       if (g->acc_base != 0) { free((rawptr)g->acc_base); }
       a->cap = need * 2;
       if (a->cap < 4096) { a->cap = 4096; }
-      g->acc_base = (float32*)malloc((a->cap + 4) * 4);
+      g->acc_base = (float32*)mythic_malloc((a->cap + 4) * 4);
       a->acc = g->acc_base + (int64)4;
     }
     mythic_r_acc_reset(a, w, h);
@@ -601,7 +601,7 @@ fn path_cov(
   if (need > g->path_cap) {
     if (g->path_buf != 0) { free((rawptr)g->path_buf); }
     g->path_cap = need * 2;
-    g->path_buf = (float32*)malloc(g->path_cap * 4);
+    g->path_buf = (float32*)mythic_malloc(g->path_cap * 4);
   }
   var buf: float32* = g->path_buf;
   memset((rawptr)buf, 0, need * 4);
@@ -751,6 +751,10 @@ fn clip_info(g: MythicGLRenderer*, dl: MythicDrawList*, ci: int32) -> uint32 {
   return ((uint32)(*cf - 1) << (uint32)8) | (uint32)mythic_mini(ns, 255);
 }
 
+fn takes_texture(b: GlBatch*, tex: uint32) -> bool {
+  return b->big == 0 && (tex == 0 || b->tex == 0 || b->tex == tex);
+}
+
 fn push_inst(
   g: MythicGLRenderer*,
   b: MythicRectI,
@@ -773,13 +777,11 @@ fn push_inst(
   q.color = color;
   q.clip = clip;
   var n: int32 = (int32)g->insts.len;
-  var last: GlBatch* = (GlBatch*)0;
-  if (g->batches.len > 0) { last = &g->batches.data[g->batches.len - 1]; }
-  if (last == 0 || last->big != 0
-      || (tex != (uint32)0 && last->tex != (uint32)0 && last->tex != tex)) {
+  if (g->batches.len == 0 || !takes_texture(&g->batches.data[g->batches.len - 1], tex)) {
     var nb: GlBatch = { first: n, count: 0, tex: tex, big: 0 };
-    last = mythic_vec_push<GlBatch>(&g->batches, nb);
+    mythic_vec_push<GlBatch>(&g->batches, nb);
   }
+  var last: GlBatch* = &g->batches.data[g->batches.len - 1];
   if (tex != (uint32)0) { last->tex = tex; }
   last->count = last->count + 1;
   return mythic_vec_push<GlInst>(&g->insts, q);

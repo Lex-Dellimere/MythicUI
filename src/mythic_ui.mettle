@@ -1,0 +1,377 @@
+// the state of one window and the nodes, input and responses it is made of
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_fonts";
+import "mythic_image";
+import "mythic_text";
+import "mythic_dl";
+import "mythic_paint";
+
+export const MYTHIC_FOCUS_ACTIVATE_SPACE: int32 = 1;
+export const MYTHIC_FOCUS_ACTIVATE_ENTER: int32 = 2;
+export const MYTHIC_FOCUS_WANTS_TEXT: int32 = 4;
+export const MYTHIC_FOCUS_WANTS_ARROWS: int32 = 8;
+export const MYTHIC_FOCUS_WANTS_TAB: int32 = 16;
+export const MYTHIC_FOCUS_WANTS_ENTER: int32 = 32;  // Enter does not press the default button
+export const MYTHIC_SENSE_HOVER: int32 = 256;
+export const MYTHIC_SENSE_CLICK: int32 = 512;
+export const MYTHIC_SENSE_DRAG: int32 = 1024;
+
+// Tab order entry. A nonzero group is one Tab stop, at its selected member.
+export struct MythicFocusEnt {
+  id: uint64;
+  flags: int32;
+  group: uint64;
+  value: int64;
+  selected: bool;
+  popup: uint64;  // innermost popup it is in, 0 for the page
+}
+
+export struct MythicWState {
+  last_frame: int64;
+  flags: int32;
+  i: int64[2];
+  f: float32[4];
+}
+
+// the app owns it and a zeroed buffer is empty. MythicUI grows it with malloc.
+export struct MythicTextBuf {
+  data: uint8*;
+  len: int64;
+  cap: int64;
+  max_len: int64;
+}
+
+// A malloc'd copy of a buffer for undo, 0 when empty.
+export struct MythicEditSnap {
+  data: uint8*;
+  len: int64;
+  cursor: int64;
+  anchor: int64;
+}
+
+// undo ring: entries [0, undo_count) start at slot undo_first. Those before undo_pos are undo
+// states and the rest are redo states.
+export struct MythicEditState {
+  id: uint64;
+  cursor: int64;
+  anchor: int64;
+  scroll_x: float32;
+  blink_t0: int64;
+  last_input_us: int64;
+  undo: MythicEditSnap[32];
+  undo_first: int32;
+  undo_count: int32;
+  undo_pos: int32;
+  run_kind: int32;
+  run_us: int64;
+  drag_mode: int32;
+  word_a: int64;
+  word_b: int64;
+}
+
+export struct MythicKeyEvent {
+  key: int32;
+  mods: int32;
+  repeat: bool;
+}
+
+export struct MythicInput {
+  mouse: MythicVec2;     // logical px
+  mouse_down: bool[4];   // index = MythicEvent.button
+  mouse_pressed: bool[4];
+  mouse_released: bool[4];
+  wheel: MythicVec2;     // notches, +y = up (Shift+wheel arrives as x)
+  wheel_px: MythicVec2;  // touchpad deltas in logical px, applied unsmoothed
+  mods: int32;
+  keys: MythicVec<MythicKeyEvent>;
+  text: MythicVec<uint32>;
+  mouse_inside: bool;
+  key_downs: int32;      // key presses fed this frame, including ones a widget consumed
+  moved: bool;           // pointer moved this frame
+}
+
+export struct MythicResp {
+  id: uint64;
+  rect: MythicRect;
+  hovered: bool;
+  pressed: bool;
+  clicked: bool;
+  right_clicked: bool;
+  click_count: int32;
+  focused: bool;
+  changed: bool;
+  submitted: bool;
+  drag: MythicVec2;        // motion this frame, sums to pointer - drag_start
+  drag_start: MythicVec2;  // pointer at the press, window px
+  pointer: MythicVec2;
+  dragging: bool;          // true through the release frame
+  released: bool;          // also when the window loses focus mid press
+  press_count: int32;      // 1 to 3 on the press frame
+}
+
+export const MYTHIC_NODE_BOX: int32 = 0;
+export const MYTHIC_NODE_TEXT: int32 = 1;
+export const MYTHIC_NODE_SPACER: int32 = 2;
+export const MYTHIC_NODE_IMAGE: int32 = 3;
+
+// float32 rounds to whole px past 16 million, so positions in long content are float64
+export struct MythicPos {
+  x: float64;
+  y: float64;
+}
+
+// layout node, allocated in the frame arena
+export struct MythicNode {
+  box: MythicBox;
+  kind: int32;
+  parent: MythicNode*;
+  first: MythicNode*;
+  last: MythicNode*;
+  next: MythicNode*;
+  child_count: int32;
+  rect: MythicRect;        // logical px
+  clip: MythicRect;
+  content: MythicPos;
+  nid: uint64;             // box.id, or hash(parent nid, child index) when anonymous
+  hit_id: uint64;          // nonzero once mythic_interact made the node hit-testable
+  fit: MythicVec2;         // content plus padding
+  minc: MythicVec2;        // smallest size it can shrink to (wrap or ellipsis)
+  opacity: float32;        // opacity stack value when declared
+  text: string;            // TEXT, frame arena copy
+  style: MythicTextStyle;  // TEXT
+  color: uint32;           // TEXT
+  runs: MythicTextRun*;    // TEXT, frame arena copy, 0 for plain text
+  run_count: int32;
+  image: int32;            // IMAGE
+  paint: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void;  // set by mythic_node_paint
+  paint_data: rawptr;
+  frozen: bool;            // scratch for grow distribution
+  scroll: MythicVec2;      // children's offset, whole device px
+  lead: MythicPos;         // content before the first child, left out of scroll
+  trail: MythicPos;        // content after the last child
+  own_scroll: bool;        // mythic_scrollbars was called on it
+  over: MythicNode*;       // overlay children such as scrollbars, drawn above the node
+  end_cb: fn(MythicUi*, MythicNode*) -> void;  // run by mythic_end
+  ext: rawptr;             // open container's widget data, frame arena
+  last_before: MythicNode*;  // popup root: stays the last node once the popup is closed
+  hidden: bool;            // skips layout and drawing inside a floating root whose target is gone
+  shift: MythicVec2;       // overlay child: offset from its place in the parent
+  float_shift: float32;    // floating root's extra dy after flipping
+}
+
+export struct MythicHit {
+  id: uint64;
+  rect: MythicRect;
+  root: uint64;  // floating root it is in, 0 for the main tree
+}
+
+// base is where the smoothing step started, so a settle pass never moves the offset twice.
+export struct MythicScrollState {
+  last_frame: int64;                     // must be first: the GC stamp gc_keep reads
+  off: MythicPos;
+  target: MythicPos;
+  base: MythicPos;
+  base_frame: int64;
+  content: MythicPos;
+  view: MythicVec2;
+  own: bool;                             // the app keeps the position, mythic_scrollbars draws it
+  rect: MythicRect;
+  vis: MythicRect;
+  root: uint64;                          // floating root it is in, 0 for the main tree
+  laid: MythicPos;
+  shown_us: int64;                       // auto-hide counts from the last scroll, bar hover or drag
+  // dragged thumb axis (1 = x, 2 = y), pointer offset into it
+  drag: int32;
+  grab: float32;
+  // focus scrolled into view, focus waiting for its rect
+  into_view: uint64;
+  into_wait: uint64;
+  // list
+  active: int64;
+  count: int64;
+  row_h: float32;
+  sel: int64;
+  sel_next: int64;
+}
+
+// where a popup opens
+export const MYTHIC_POPUP_BELOW: int32 = 0;   // under an item
+export const MYTHIC_POPUP_BESIDE: int32 = 1;  // right of a menu row, as its submenu
+export const MYTHIC_POPUP_AT_POINT: int32 = 2;
+export const MYTHIC_POPUP_AT_RECT: int32 = 3;
+
+export struct MythicPopupPlace {
+  mode: int32;
+  item: uint64;      // BELOW and BESIDE
+  rect: MythicRect;  // AT_POINT and AT_RECT, logical px
+  zone: uint64;      // a press on this item is not an outside press
+}
+
+// MythicPopupState.flags
+export const MYTHIC_POPUP_NEW: int32 = 1;        // not laid out yet
+export const MYTHIC_POPUP_KEYBOARD: int32 = 2;   // opened with a key
+export const MYTHIC_POPUP_NO_FOCUS: int32 = 4;   // leaves the focus where it is
+export const MYTHIC_POPUP_MODAL: int32 = 8;
+export const MYTHIC_POPUP_CANCELLED: int32 = 16;  // Escape on a modal, which closes itself
+
+// the highlighted row of an open menu or select list
+export struct MythicPopupRows {
+  active: int32;    // -1 for none
+  by_key: bool;     // a key moved it last, so a resting pointer does not take it back
+  since_us: int64;  // when the pointer moved it
+  sub_seen: bool;   // its submenu was open, so resting on it does not open it again
+  chosen: int32;    // row Enter chose, told to the app in the next pass, -1 for none
+  icons: bool;      // a row has an icon, so every row keeps the column
+  reveal: int32;    // row to scroll to once the list has a size, -1 for none
+}
+
+// letters typed to jump to a row
+export struct MythicTyped {
+  buf: uint8[32];
+  len: int32;
+  last_us: int64;
+}
+
+export struct MythicPopupState {
+  last_frame: int64;     // must be first: the GC stamp gc_keep reads
+  open: bool;
+  flags: int32;
+  place: MythicPopupPlace;
+  level: int64;          // 1 when opened from the page, one more inside each popup
+  opened_frame: int64;
+  opener: uint64;        // gets the focus back
+  first_focus: uint64;   // a dialog's default button
+  rows: MythicPopupRows;
+  typed: MythicTyped;
+}
+
+export struct MythicPopupEnt {
+  id: uint64;
+  outer: uint64;      // popup it is in, 0 for the page
+  menu: bool;         // holds the focus itself
+  node: MythicNode*;  // this frame only
+  last: MythicResp;   // mythic_last before the popup
+}
+
+export struct MythicPopups {
+  states: MythicMap<MythicPopupState>;
+  open: MythicVec<uint64>;           // in opening order
+  ents: MythicVec<MythicPopupEnt>;   // declared in the latest pass, outer before inner
+  scope: MythicVec<int64>;           // popups being declared, as indices into ents
+  here: uint64;                      // innermost of them, 0 for the page
+  keys: uint64;                      // popup that has the keyboard, 0 when none is open
+  pressed: uint64;                   // popup under this frame's press
+  no_wheel: bool;                    // the pointer is not over a popup it can use
+  inert: int32;                      // depth of closing dialogs, where nothing reacts
+  cancelled: bool;                   // Escape closed the dialog declared last
+}
+
+// per-ID tween for mythic_anim
+export struct MythicTween {
+  last_frame: int64;
+  value: float32;
+  from: float32;
+  target: float32;
+  t0_us: int64;
+  duration_ms: float32;
+}
+
+export struct MythicUi {
+  frame: int64;
+  arenas: MythicArena[2];                 // alternate per frame
+  arena: MythicArena*;
+  plat: MythicPlatform*;
+  fonts: MythicFonts*;
+  images: MythicImages*;
+  dl: MythicDrawList*;
+  theme: MythicTheme;                     // set by mythic_set_theme
+  theme_stack: MythicVec<MythicTheme*>;
+  scale: float32;
+  size: MythicVec2;                       // window size, logical px
+  // window size, device px
+  dev_w: int32;
+  dev_h: int32;
+  time_us: int64;
+  last_time_us: int64;
+  dt: float32;                            // seconds
+  renderer: int32;                        // MYTHIC_RENDERER_GL or _CPU
+  frame_ms: float32;
+  next_frame_us: int64;                   // 0 = none requested
+  quit: bool;
+  close_requested: bool;
+  close_cancelled: bool;
+  close_forced: bool;                     // the platform died (CLOSE with repeat set)
+  repass: bool;
+  pass: int32;                            // 0 = first UI pass of this frame
+  cursor: int32;
+  in: MythicInput;
+  id_stack: MythicVec<uint64>;
+  states: MythicMap<MythicWState>;
+  scrolls: MythicMap<MythicScrollState>;
+  scroll_ids: MythicVec<uint64>;          // scroll views of the latest layout, outermost first
+  wheel_id: uint64;                       // scroll view that takes this frame's wheel
+  scroll_hover_id: uint64;                // topmost scroll view under the pointer
+  tweens: MythicMap<MythicTween>;
+  anim_active: bool;                      // a tween moved this frame
+  anim_prev: bool;                        // a tween moved last frame
+  hits_a: MythicVec<MythicHit>;
+  hits_b: MythicVec<MythicHit>;
+  hits_cur: MythicVec<MythicHit>*;        // built after layout of each pass
+  hits_prev: MythicVec<MythicHit>*;       // last frame's, to hit-test at frame begin
+  hovered_id: uint64;
+  active_id: uint64;
+  active_seen: bool;
+  focus_id: uint64;
+  focus_seen: bool;
+  focus_claimed: bool;
+  pass_focus: uint64;                     // focus_id when this pass began
+  activate_id: uint64;
+  focus_visible: bool;
+  focus_rect: MythicRect;                 // unclipped rect of the focused node in the latest layout
+  focus_rect_id: uint64;
+  focus_a: MythicVec<MythicFocusEnt>;
+  focus_b: MythicVec<MythicFocusEnt>;
+  focus_cur: MythicVec<MythicFocusEnt>*;   // rebuilt every pass
+  focus_prev: MythicVec<MythicFocusEnt>*;  // last frame's, for Tab at frame begin
+  op_stack: float32[32];                  // mythic_opacity_push values
+  op_n: int32;
+  opacity_base: float32;  // product of the opacity stack
+  opacity: float32;       // times the disabled alpha in a disabled scope
+  dis_alpha: float32;     // taken at the outermost mythic_disabled_begin
+  disabled_depth: int32;
+  dis_levels: bool[32];
+  dis_n: int32;
+  last: MythicResp;
+  last_node: MythicNode*;
+  edit: MythicEditState;
+  root: MythicNode*;
+  cur: MythicNode*;
+  last_click_us: int64;
+  last_click_pos: MythicVec2;
+  click_count: int32;
+  mouse_prev: MythicVec2;                 // pointer at the last frame begin
+  drag_on: bool;                          // the held press moved past DRAG_SLOP
+  drag_delta: MythicVec2;
+  dropped: MythicBytes;                   // paths of this frame, each ended by a zero byte
+  wheel_claims_a: MythicVec<uint64>;      // nodes that called mythic_wheel_take
+  wheel_claims_b: MythicVec<uint64>;
+  wheel_claims_cur: MythicVec<uint64>*;
+  wheel_claims_prev: MythicVec<uint64>*;
+  wheel_taker: uint64;                    // the claiming node under the pointer
+  drop_over: bool;                        // files are held over the window
+  files: rawptr;                          // the open file dialog, 0 for none
+  mythic_files_free_cb: fn(rawptr) -> void;
+  trace: bool;                            // MYTHIC_TRACE=1
+  reduced_motion: bool;                   // ORed with theme.reduced_motion
+  debug: bool;                            // MYTHIC_DEBUG=1
+  floats: MythicVec<MythicNode*>;         // floating roots of this pass, declaration order
+  float_order: MythicNode**;              // floats sorted by z, then declaration order
+  deactivated: bool;                      // between FOCUS_OUT and FOCUS_IN
+  tip_open: uint64;                       // tooltip shown in frame tip_open_frame (warm mode)
+  tip_open_frame: int64;
+  tip_closed_us: int64;                   // when the last shown tooltip closed
+  pop: MythicPopups;
+  alt_alone: bool;                        // Alt is down and nothing else happened since
+}

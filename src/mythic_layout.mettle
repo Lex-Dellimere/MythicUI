@@ -1,8 +1,10 @@
 // layout tree and its passes: fit, resolve, wrap, position, then floating roots
+import "std/mem";
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
 import "mythic_paint";
+import "mythic_paint_runs";
 import "mythic_text";
 import "mythic_dl";
 import "mythic_fonts";
@@ -21,6 +23,19 @@ export fn mythic_box_begin(ui: MythicUi*, b: MythicBox) {
   ui->cur = n;
 }
 
+/// a box over the open one's children, shift px from its corner and outside its layout. close it
+/// with mythic_end
+export fn mythic_overlay_begin(ui: MythicUi*, b: MythicBox, shift: MythicVec2) {
+  var n: MythicNode* = mythic_ctx_overlay_add(ui);
+  n->box = b;
+  n->shift = shift;
+  if (b.id != 0) {
+    n->nid = b.id;
+    mythic_vec_push<uint64>(&ui->id_stack, b.id);
+  }
+  ui->cur = n;
+}
+
 /// closes the innermost box, card, scroll view or list
 export fn mythic_end(ui: MythicUi*) {
   var n: MythicNode* = ui->cur;
@@ -31,7 +46,7 @@ export fn mythic_end(ui: MythicUi*) {
     mythic_end_cb(ui, n);
   }
   if (n->box.id != 0) { mythic_pop_id(ui); }
-  ui->last_node = n;
+  ui->last_node = if (n->last_before != 0) n->last_before else n;
   ui->cur = n->parent;
 }
 
@@ -93,7 +108,26 @@ export fn mythic_radius(r: float32) -> MythicCorners {
 /// copies s. Its min width is the longest word with MYTHIC_TEXT_WRAP, 0 with
 /// MYTHIC_TEXT_ELLIPSIS, else the widest line.
 export fn mythic_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: uint32) {
+  mythic_text_runs(ui, s, style, color, (MythicTextRun*)0, 0);
+}
+
+/// mythic_text with colors, fonts and lines on parts of s. color covers the bytes outside every
+/// run. copies s and runs
+export fn mythic_text_runs(
+  ui: MythicUi*,
+  s: string,
+  style: MythicTextStyle,
+  color: uint32,
+  runs: MythicTextRun*,
+  count: int32
+) {
   var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_TEXT);
+  if (count > 0) {
+    var bytes: int64 = (int64)count * sizeof(MythicTextRun);
+    n->runs = (MythicTextRun*)mythic_arena_alloc(ui->arena, bytes);
+    memcpy((rawptr)n->runs, (rawptr)runs, bytes);
+    n->run_count = count;
+  }
   n->text = mythic_arena_str(ui->arena, s);
   n->style = style;
   n->color = color;
@@ -103,11 +137,11 @@ export fn mythic_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: u
     var sc: float32 = ui->scale;
     if (sc <= 0.0) { sc = 1.0; }
     var sp: MythicTextSpec = mythic_paint_text_spec(sc, style);
-    w = mythic_text_width(ui->fonts, sp, s) / sc;
+    var l: MythicTextLayout* = mythic_text_layout_runs(ui->fonts, sp, s, runs, count);
+    w = l->width / sc;
     mw = w;
     if ((style.flags & MYTHIC_TEXT_WRAP) != 0) {
-      var l: MythicTextLayout* = mythic_text_layout(ui->fonts, sp, s);
-      if (l != 0) { mw = mythic_minf(w, l->min_width / sc); }
+      mw = mythic_minf(w, l->min_width / sc);
     } else if ((style.flags & MYTHIC_TEXT_ELLIPSIS) != 0) {
       mw = 0.0;
     }
@@ -433,7 +467,8 @@ fn wrap_pass(n: MythicNode*, fonts: MythicFonts*, scale: float32) {
         && n->rect.w < n->fit.x - 0.01) {
       var sp: MythicTextSpec = mythic_paint_text_spec(scale, n->style);
       sp.max_width = n->rect.w * scale + 0.5;
-      var l: MythicTextLayout* = mythic_text_layout(fonts, sp, n->text);
+      var l: MythicTextLayout* =
+          mythic_text_layout_runs(fonts, sp, n->text, n->runs, n->run_count);
       if (l != 0) {
         var lines: float32 = (float32)mythic_maxi(1, l->line_count);
         n->fit.y = lines * n->style.line_height;
@@ -470,10 +505,17 @@ fn position_over(n: MythicNode*, cc: MythicRect) {
     else if (c->box.align_x == MYTHIC_ALIGN_END) { c->rect.x = r.x + r.w - c->rect.w; }
     if (c->box.align_y == MYTHIC_ALIGN_CENTER) { c->rect.y = r.y + (r.h - c->rect.h) / 2.0; }
     else if (c->box.align_y == MYTHIC_ALIGN_END) { c->rect.y = r.y + r.h - c->rect.h; }
+    c->rect.x = c->rect.x + c->shift.x;
+    c->rect.y = c->rect.y + c->shift.y;
     c->clip = cc;
     position_pass(c);
     c = c->next;
   }
+}
+
+fn extent(lead: float64, fit: float32, trail: float64, view: float32) -> float64 {
+  var all: float64 = lead + fit + trail;
+  return if (all > view) all else (float64)view;
 }
 
 fn position_pass(n: MythicNode*) {
@@ -483,8 +525,8 @@ fn position_pass(n: MythicNode*) {
   if (n->box.scroll_x || n->box.scroll_y) {
     n->content.x = r.w;
     n->content.y = r.h;
-    if (n->box.scroll_x) { n->content.x = mythic_maxf(r.w, n->fit.x); }
-    if (n->box.scroll_y) { n->content.y = mythic_maxf(r.h, n->fit.y); }
+    if (n->box.scroll_x) { n->content.x = extent(n->lead.x, n->fit.x, n->trail.x, r.w); }
+    if (n->box.scroll_y) { n->content.y = extent(n->lead.y, n->fit.y, n->trail.y, r.h); }
   }
   if (n->over != 0) { position_over(n, cc); }
   if (n->first == 0) { return; }
@@ -601,6 +643,7 @@ fn place(
 }
 
 fn flip_anchor(a: int32) -> int32 { return (2 - a / 3) * 3 + a % 3; }
+fn mirror_anchor(a: int32) -> int32 { return a / 3 * 3 + 2 - a % 3; }
 
 // how far [y, y + h] sticks out of [lo, hi]
 fn overflow(y: float32, h: float32, lo: float32, hi: float32) -> float32 {
@@ -621,6 +664,7 @@ fn float_lay(ui: MythicUi*, n: MythicNode*, sc: float32) {
   var win: MythicRect = ui->root->rect;
   var t: MythicRect = win;
   if (f.attach == MYTHIC_ATTACH_PARENT) { t = n->parent->rect; }
+  else if (f.attach == MYTHIC_ATTACH_RECT) { t = f.rect; }
   else if (f.attach == MYTHIC_ATTACH_ELEMENT) {
     // the target's rect from this pass, in the main tree or an earlier floating root
     var tn: MythicNode* = 0;
@@ -639,6 +683,7 @@ fn float_lay(ui: MythicUi*, n: MythicNode*, sc: float32) {
     var vis: MythicRect = isect(t, tn->clip);
     if (vis.w > 0.0 && vis.h > 0.0) { t = vis; }
   }
+  if (f.match_width) { n->box.width.min = mythic_maxf(n->box.width.min, t.w); }
   fit_pass(n, 0);
   float_size(n, 0, win.w);
   resolve_pass(n, 0);
@@ -664,6 +709,19 @@ fn float_lay(ui: MythicUi*, n: MythicNode*, sc: float32) {
     }
   }
   pos.y = pos.y + shift;
+  if (f.flip_x) {
+    var out: float32 = overflow(pos.x, w, win.x + m, win.x + win.w - m);
+    var left: float32 = place(
+      t,
+      mirror_anchor(f.target_anchor),
+      mirror_anchor(f.self_anchor),
+      -f.dx,
+      f.dy,
+      w,
+      h
+    ).x;
+    if (overflow(left, w, win.x + m, win.x + win.w - m) < out) { pos.x = left; }
+  }
   // clamp inside the window less the margin, and a bigger box sticks to the near edge
   pos.x = mythic_maxf(win.x + m, mythic_minf(pos.x, win.x + win.w - m - w));
   pos.y = mythic_maxf(win.y + m, mythic_minf(pos.y, win.y + win.h - m - h));
@@ -736,6 +794,8 @@ fn paint_node(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
     if (b->border_width > 0.0) {
       mythic_paint_stroke(p, n->rect, b->radius, b->border_width, b->border_color);
     }
+  } else if (n->kind == MYTHIC_NODE_TEXT && n->runs != 0) {
+    mythic_paint_text_runs_box(p, n->rect, n->text, n->style, n->color, n->runs, n->run_count);
   } else if (n->kind == MYTHIC_NODE_TEXT) {
     if ((n->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
       mythic_paint_text_box(p, n->text, n->style, n->rect, n->color);

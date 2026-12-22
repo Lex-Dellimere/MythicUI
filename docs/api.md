@@ -74,6 +74,12 @@ fn mythic_text_input_ex(
 fn mythic_scroll_begin(ui: MythicUi*, id_label: string, b: MythicBox)
 fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox)
 fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool
+fn mythic_list_item_ex(
+  ui: MythicUi*,
+  label: string,
+  selected: bool,
+  o: MythicListItemOpts
+) -> bool
 fn mythic_list_visible_range(
   ui: MythicUi*,
   row_h: float32,
@@ -83,7 +89,7 @@ fn mythic_list_visible_range(
 )
 ```
 
-`mythic_scroll_begin` opens a scroll view and `mythic_list_begin` opens a list. Close both with `mythic_end`. `mythic_list_item` adds a row and returns true when clicked. Call `mythic_list_visible_range` right after `mythic_list_begin` and declare only the rows from `first` up to `last`:
+`mythic_scroll_begin` opens a scroll view and `mythic_list_begin` opens a list. Close both with `mythic_end`. `mythic_list_item` adds a row and returns true when clicked. `mythic_list_item_ex` takes an `icon` and a `text`, which is shown as it is while the label only makes the ID. Call `mythic_list_visible_range` right after `mythic_list_begin` and declare only the rows from `first` up to `last`:
 
 ```mettle
 mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_grow() });
@@ -98,6 +104,262 @@ mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_grow() });
 mythic_end(ui);
 ```
 
+## Document tabs
+
+```mettle
+fn mythic_doc_tabs(
+  ui: MythicUi*,
+  id_label: string,
+  tabs: MythicDocTab*,
+  n: int32,
+  selected: int32*
+) -> MythicDocTabsEvent
+```
+
+A strip of tabs for open files. Your app owns the list: each `MythicDocTab` has an `id` of its own, a `label` and `changed`, which shows a dot until the file is saved. Tabs that do not fit scroll with the wheel, and the selected one comes into view.
+
+The result tells what the user did. `selected` is true when `*selected` changed. `close` is the tab to close, or -1: the user clicked its cross, middle-clicked it or pressed Delete. `from` and `to` ask you to move a tab to a new place in your list, or are -1. `*selected` already fits the list after the move.
+
+```mettle
+var ev: MythicDocTabsEvent = mythic_doc_tabs(ui, "docs", &app->tabs[0], app->count, &app->current);
+if (ev.close >= 0) { close_file(app, ev.close); }
+if (ev.from >= 0) { move_file(app, ev.from, ev.to); }
+```
+
+## Popups and menus
+
+```mettle
+fn mythic_popup_open(ui: MythicUi*, id_label: string)
+fn mythic_popup_open_at(ui: MythicUi*, id_label: string, p: MythicVec2)
+fn mythic_popup_open_rect(ui: MythicUi*, id_label: string, r: MythicRect)
+fn mythic_popup_toggle(ui: MythicUi*, id_label: string)
+fn mythic_popup_close(ui: MythicUi*, id_label: string)
+fn mythic_popup_is_open(ui: MythicUi*, id_label: string) -> bool
+fn mythic_popup_begin(ui: MythicUi*, id_label: string) -> bool
+```
+
+`mythic_popup_open` opens a popup under the last item, `mythic_popup_open_at` at a point and `mythic_popup_open_rect` under a rect, both in logical px. `mythic_popup_toggle` also closes it. Call `mythic_popup_begin` every frame, in the same ID scope. While it returns true, declare the content and close it with `mythic_end`.
+
+A popup moves to stay inside the window and takes the focus, which goes back when it closes. A press outside closes it and does not reach the page. Escape closes the top popup, and Tab stays inside. While a popup has the keyboard, `mythic_key_pressed` returns false outside it.
+
+```mettle
+fn mythic_menubar_begin(ui: MythicUi*)
+fn mythic_menu_begin(ui: MythicUi*, label: string) -> bool
+fn mythic_menu_popup_begin(ui: MythicUi*, id_label: string) -> bool
+fn mythic_context_menu_begin(ui: MythicUi*, id_label: string) -> bool
+fn mythic_menu_item(ui: MythicUi*, label: string, shortcut: string, icon: int32) -> bool
+fn mythic_menu_separator(ui: MythicUi*)
+```
+
+`mythic_menubar_begin` opens a menu bar, and Alt or F10 moves the focus there. `mythic_menu_begin` adds a menu to the bar, or a submenu inside a menu. `mythic_menu_popup_begin` is a menu that the `mythic_popup_open` calls open. `mythic_context_menu_begin` goes right after an item and opens on a right click there. Close the bar, and each menu that returns true, with `mythic_end`.
+
+`mythic_menu_item` returns true when the user chooses the row, and its menus close. The app handles the `shortcut` key itself. `icon` is a `MYTHIC_ICON_*` value or 0. Rows between `mythic_disabled_begin(ui, true)` and `mythic_disabled_end(ui)` cannot be chosen. In an open menu the arrows, Home, End and typed letters move, and Enter and Space choose.
+
+```mettle
+fn mythic_select(
+  ui: MythicUi*,
+  label: string,
+  items: string[],
+  count: int32,
+  selected: int32*
+) -> bool
+fn mythic_select_ex(
+  ui: MythicUi*,
+  label: string,
+  items: string[],
+  count: int32,
+  selected: int32*,
+  o: MythicSelectOpts
+) -> bool
+```
+
+`mythic_select` shows `items[*selected]` and opens a list of the first `count` items. It returns true when the user changed `*selected`. `mythic_select_ex` takes the options `size`, `width`, `max_height` of the open list and `placeholder`, which shows while `*selected` is out of range.
+
+```mettle
+fn mythic_dialog_begin(ui: MythicUi*, title: string, open: bool*) -> bool
+fn mythic_dialog_buttons_begin(ui: MythicUi*)
+fn mythic_dialog_default(ui: MythicUi*)
+fn mythic_dialog_cancelled(ui: MythicUi*) -> bool
+```
+
+`mythic_dialog_begin` shows a dialog while `*open` is true, and the page under it gets no input. It also returns true while the dialog fades out. Set `*open` to false to close it. Escape does the same, and `mythic_dialog_cancelled` is then true in that frame. `mythic_dialog_buttons_begin` opens the row of buttons, and `mythic_end` closes it. `mythic_dialog_default` goes right after the button that Enter presses. The first text field gets the focus, or else the default button.
+
+```mettle
+mythic_menubar_begin(ui);
+  if (mythic_menu_begin(ui, "File")) {
+    if (mythic_menu_item(ui, "Save", "Ctrl+S", 0)) { save(app); }
+    if (mythic_menu_item(ui, "Quit", "", 0)) { app->asking = true; }
+    mythic_end(ui);
+  }
+mythic_end(ui);
+if (mythic_dialog_begin(ui, "Quit without saving?", &app->asking)) {
+  mythic_dialog_buttons_begin(ui);
+    if (mythic_button(ui, "Cancel")) { app->asking = false; }
+    if (mythic_button(ui, "Quit")) { mythic_quit(ui); }
+    mythic_dialog_default(ui);
+  mythic_end(ui);
+  mythic_end(ui);
+}
+```
+
+## File dialog
+
+```mettle
+fn mythic_file_dialog(ui: MythicUi*, kind: int32, open: bool*, path: MythicTextBuf*) -> bool
+```
+
+Shows while `*open` is true. `kind` is `MYTHIC_FILE_OPEN`, `MYTHIC_FILE_SAVE` or `MYTHIC_FILE_FOLDER`. The dialog starts at `path`, or in the folder the program runs in when `path` is empty. It returns true once when the user chose, with the full path in `path`. Saving over a file asks first. The dialog reads folders but never writes a file.
+
+```mettle
+if (mythic_button(ui, "Open")) { app->opening = true; }
+if (mythic_file_dialog(ui, MYTHIC_FILE_OPEN, &app->opening, &app->path)) {
+  load(app, mythic_textbuf_str(&app->path));
+}
+```
+
+## Splitters
+
+```mettle
+fn mythic_split_begin(
+  ui: MythicUi*,
+  id_label: string,
+  dir: int32,
+  pos: float32*,
+  b: MythicBox
+)
+fn mythic_split_begin_ex(
+  ui: MythicUi*,
+  id_label: string,
+  dir: int32,
+  pos: float32*,
+  b: MythicBox,
+  o: MythicSplitOpts
+)
+fn mythic_split_next(ui: MythicUi*)
+fn mythic_split_end(ui: MythicUi*) -> bool
+```
+
+A splitter shows two panes with a divider the user drags. `dir` is `MYTHIC_DIR_ROW` for panes side by side or `MYTHIC_DIR_COLUMN` for one above the other, and `*pos` is the first pane's share from 0 to 1. With `pixels` set in the options, `*pos` is its size in logical px and stays the same when the window grows. `min_a` and `min_b` are the smallest pane sizes, 48 px unless you set them. `mythic_split_end` returns true when the user moved the divider.
+
+```mettle
+var all: MythicBox = { width: mythic_grow(), height: mythic_grow() };
+mythic_split_begin(ui, "main", MYTHIC_DIR_ROW, &app->share, all);
+  mythic_label(ui, "Files");
+mythic_split_next(ui);
+  mythic_label(ui, "Editor");
+mythic_split_end(ui);
+```
+
+## Styled text
+
+```mettle
+fn mythic_text_runs(
+  ui: MythicUi*,
+  s: string,
+  style: MythicTextStyle,
+  color: uint32,
+  runs: MythicTextRun*,
+  count: int32
+)
+fn mythic_paint_text_runs(
+  p: MythicPainter*,
+  pos: MythicVec2,
+  s: string,
+  style: MythicTextStyle,
+  color: uint32,
+  runs: MythicTextRun*,
+  n: int32
+)
+fn mythic_text_layout_runs(
+  f: MythicFonts*,
+  spec: MythicTextSpec,
+  text: string,
+  runs: MythicTextRun*,
+  n: int32
+) -> MythicTextLayout*
+```
+
+A `MythicTextRun` styles the bytes from `start` up to `end` with a `color`, a `font` (-1 keeps the style's font) and a `deco` made of `MYTHIC_DECO_UNDERLINE`, `MYTHIC_DECO_WAVY` and `MYTHIC_DECO_STRIKE`. `deco_color` 0 uses the run's color. Sort the runs and do not let them overlap. `color` covers the bytes outside every run. `mythic_text_runs` adds a text node and `mythic_paint_text_runs` draws from a paint callback. A run's color does not change the layout, so recoloring text costs no new layout.
+
+## Custom nodes
+
+```mettle
+fn mythic_box_begin(ui: MythicUi*, b: MythicBox)
+fn mythic_id(ui: MythicUi*, label: string) -> uint64
+fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp
+fn mythic_node_paint(
+  ui: MythicUi*,
+  mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void,
+  data: rawptr
+)
+fn mythic_focusable(ui: MythicUi*, id: uint64, flags: int32)
+fn mythic_focus_move(ui: MythicUi*, back: bool)
+fn mythic_key_pressed(ui: MythicUi*, key: int32, mods: int32) -> bool
+```
+
+Open a box whose `id` comes from `mythic_id`, then call `mythic_interact` with the same ID. `mythic_focusable` adds the box to the Tab order. With `MYTHIC_FOCUS_WANTS_TAB` the focused box also receives Tab and Shift+Tab as keys and focus stays, and `mythic_focus_move` moves it on.
+
+Pass `MYTHIC_SENSE_DRAG` to `mythic_interact` to fill the drag fields of `MythicResp`. A drag starts 3 px from the press and goes on outside the box.
+
+- `press_count` is 1, 2 or 3 on the frame of a single, double or triple press.
+- `dragging` stays true through the frame of the release.
+- `drag` is the motion of this frame, and its sum is always `pointer - drag_start`.
+- `released` is true on the frame the press ends, also when the window loses focus.
+
+```mettle
+var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
+if (r.dragging) { width += r.drag.x; }
+```
+
+Two calls are for views that keep their own scroll position:
+
+```mettle
+fn mythic_wheel_take(ui: MythicUi*, id: uint64) -> MythicWheel
+fn mythic_scrollbars(ui: MythicUi*, pos: MythicPos*, content: MythicPos) -> bool
+```
+
+`mythic_wheel_take` gives a box the wheel while the pointer is over it, so the scroll views around it stay still. Call it every frame. It returns whole `notches` and touchpad `px`, both with +y up. `mythic_scrollbars` draws the usual bars on the open box for a position in float64, and returns true when the user dragged one and `*pos` changed.
+
+`ui->in.mods` always holds the modifier keys that are down.
+
+## Waking the app
+
+```mettle
+fn mythic_wake(ui: MythicUi*)
+fn mythic_watch(ui: MythicUi*, handle: int64) -> bool
+fn mythic_unwatch(ui: MythicUi*, handle: int64)
+fn mythic_watch_ready(ui: MythicUi*, handle: int64) -> bool
+```
+
+The app sleeps until there is input. `mythic_wake` runs a frame from any thread. `mythic_watch` runs one whenever a handle is ready: on Linux a file descriptor with data or a closed far end, on Windows a signaled `HANDLE`. In that frame `mythic_watch_ready` is true for the handle. Read a descriptor until it would block, or the app keeps waking. An app can watch 32 handles. Unwatch a handle before you close it. Windows cannot wait on an anonymous pipe, so read it in a thread that calls `mythic_wake`.
+
+## Dropped files
+
+```mettle
+fn mythic_dropped_files(ui: MythicUi*) -> string[]
+fn mythic_drop_over(ui: MythicUi*) -> bool
+```
+
+`mythic_dropped_files` returns the paths of files dropped on the window this frame, and copy the ones you keep. The pointer is where they landed, so `mythic_in_rect(r, ui->in.mouse)` tells which part of the window they belong to. `mythic_drop_over` is true while files are held over the window. Windows reports only the drop.
+
 ## Fonts
 
 Geist Serif sets body text, Geist Sans sets labels, buttons and titles, and JetBrains Mono sets monospace text. All three are built in. To use IBM Plex Mono for monospace text, set `mythic_theme(ui)->type.mono.font = MYTHIC_FONT_MONO_ALT;`.
+
+```mettle
+fn mythic_font_load(ui: MythicUi*, path: string) -> int32
+fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32
+fn mythic_font_fallback(ui: MythicUi*, font: int32, other: int32)
+```
+
+`mythic_font_load` reads a `.ttf` file and returns the font to put in `MythicTextStyle.font`, or -1 when the file has no TrueType outlines. `mythic_font_add` does the same for bytes your app keeps. A character a font lacks comes from another font: the built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, and `mythic_font_fallback` puts a font of yours in front of them.
+
+A tab character moves to the next multiple of 4 spaces, or of `MythicTextStyle.tab` spaces when that is set.
+
+## Memory
+
+```mettle
+fn mythic_on_out_of_memory(mythic_oom_cb: fn() -> void)
+```
+
+When memory runs out, MythicUI ends the program with a message. The function you give here runs first, once, so an app can save its work. It should not allocate.

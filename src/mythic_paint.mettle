@@ -143,7 +143,8 @@ export fn mythic_paint_text_spec(scale: float32, style: MythicTextStyle) -> Myth
     size_px: style.size * scale,
     line_height_px: style.line_height * scale,
     tracking_px: style.tracking * scale,
-    flags: style.flags
+    flags: style.flags,
+    tab: style.tab
   };
   return sp;
 }
@@ -153,6 +154,11 @@ fn luminance(c: uint32) -> float32 {
   var g: float32 = (float32)((c >> 8) & (uint32)255);
   var b: float32 = (float32)(c & (uint32)255);
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+}
+
+/// whether text this small and dark takes the darker gamma
+export fn mythic_paint_darkens(style: MythicTextStyle, color: uint32) -> bool {
+  return style.size <= 15.0 && luminance(color) < 0.5;
 }
 
 /// baseline_dev is in whole device px and x in logical px. Small dark text gets darkened.
@@ -172,7 +178,7 @@ export fn mythic_paint_text_baseline(
   var lb0: float32 = 0.0;
   if (l->line_count > 0 && l->line_baseline != 0) { lb0 = l->line_baseline[0]; }
   var origin: MythicVec2 = { x: x * p->scale, y: baseline_dev - lb0 };
-  var darken: bool = style.size <= 15.0 && luminance(color) < 0.5;
+  var darken: bool = mythic_paint_darkens(style, color);
   mythic_text_emit(p->dl, p->fonts, l, sp, origin, c, darken);
 }
 
@@ -212,6 +218,22 @@ export fn mythic_paint_control_baseline(
     if (m.cap_height > 0.0) { cap = m.cap_height; }
   }
   return mythic_roundf(top * p->scale) + mythic_roundf((h * p->scale + cap) / 2.0);
+}
+
+/// one line centered in a control of rect r, cut with an ellipsis where it does not fit
+export fn mythic_paint_text_row(
+  p: MythicPainter*,
+  s: string,
+  style: MythicTextStyle,
+  r: MythicRect,
+  color: uint32
+) {
+  var down: float32 = mythic_paint_control_baseline(p, style, r.y, r.h)
+      - mythic_paint_line_baseline(p, style, r.y);
+  var line: MythicRect = { x: r.x, y: r.y + down / p->scale, w: r.w, h: style.line_height };
+  var st: MythicTextStyle = style;
+  st.flags = MYTHIC_TEXT_ELLIPSIS;
+  if (r.w > 0.0) { mythic_paint_text_box(p, s, st, line, color); }
 }
 
 export fn mythic_paint_text(
@@ -366,6 +388,6 @@ export fn mythic_paint_text_box(
   if (l->line_count > 0 && l->line_baseline != 0) { lb0 = l->line_baseline[0]; }
   var base: float32 = mythic_paint_line_baseline(p, style, r.y);
   var origin: MythicVec2 = { x: r.x * p->scale, y: base - lb0 };
-  var darken: bool = style.size <= 15.0 && luminance(color) < 0.5;
+  var darken: bool = mythic_paint_darkens(style, color);
   mythic_text_emit(p->dl, p->fonts, l, sp, origin, c, darken);
 }

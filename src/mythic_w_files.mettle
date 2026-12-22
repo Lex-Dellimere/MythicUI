@@ -1,0 +1,282 @@
+// the dialog that picks a file or folder
+import "mythic_base";
+import "mythic_memory";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_folder";
+import "mythic_icons";
+import "mythic_layout";
+import "mythic_w_basic";
+import "mythic_w_dialog";
+import "mythic_w_scroll";
+import "mythic_w_text_input";
+
+export const MYTHIC_FILE_OPEN: int32 = 0;
+export const MYTHIC_FILE_SAVE: int32 = 1;
+export const MYTHIC_FILE_FOLDER: int32 = 2;
+
+const WIDTH: float32 = 432.0;
+const ROW_H: float32 = 28.0;
+const MAX_ROWS: float32 = 8.0;
+const MIN_ROWS: float32 = 2.0;
+const AROUND_LIST: float32 = 334.0;  // the rest of the dialog with a note, and the window margins
+
+const NOTE_NONE: int32 = 0;
+const NOTE_NO_FILE: int32 = 1;
+const NOTE_NO_FOLDER: int32 = 2;
+const NOTE_EXISTS: int32 = 3;
+
+struct FileDialog {
+  owner: bool*;     // the open flag it was shown with
+  open: bool;
+  kind: int32;
+  folder: MythicFolder;
+  name: MythicTextBuf;
+  selected: int64;
+  note: int32;
+  to_top: bool;     // the list shows another folder now
+}
+
+fn dialog_free(data: rawptr) {
+  var d: FileDialog* = (FileDialog*)data;
+  mythic_folder_free(&d->folder);
+  mythic_textbuf_free(&d->name);
+  free(data);
+}
+
+fn close(ui: MythicUi*) {
+  dialog_free(ui->files);
+  ui->files = 0;
+}
+
+fn show_folder(d: FileDialog*, path: string) {
+  mythic_folder_read(&d->folder, path);
+  d->selected = -1;
+  d->note = NOTE_NONE;
+  d->to_top = true;
+}
+
+// from the folder path is in, or the program's when that is gone
+fn start(ui: MythicUi*, kind: int32, open: bool*, path: string) -> FileDialog* {
+  if (ui->files != 0) { close(ui); }
+  var d: FileDialog* = (FileDialog*)mythic_calloc(1, sizeof(FileDialog));
+  ui->files = (rawptr)d;
+  ui->mythic_files_free_cb = &dialog_free;
+  d->owner = open;
+  d->kind = kind;
+  d->folder.folders_only = kind == MYTHIC_FILE_FOLDER;
+  var here: string = mythic_path_current(ui->arena);
+  var full: string = mythic_path_full(ui->arena, here, path);
+  if (mythic_path_kind(full) == 2) {
+    show_folder(d, full);
+    return d;
+  }
+  var cut: int64 = mythic_path_parent(full);
+  var folder: string = mythic_arena_strn(ui->arena, full, cut);
+  show_folder(d, if (mythic_path_kind(folder) == 2) folder else here);
+  var from: int64 = mythic_path_name(full);
+  mythic_textbuf_set(&d->name, mythic_str_view((uint8*)full.chars + from, full.length - from));
+  return d;
+}
+
+fn title_of(kind: int32) -> string {
+  if (kind == MYTHIC_FILE_SAVE) { return "Save file"; }
+  return if (kind == MYTHIC_FILE_FOLDER) "Open folder" else "Open file";
+}
+
+fn note_text(note: int32) -> string {
+  if (note == NOTE_EXISTS) { return "This file exists. Save again to replace it."; }
+  return if (note == NOTE_NO_FILE) "There is no such file." else "There is no such folder.";
+}
+
+// the end of path that fits into width
+fn path_end(ui: MythicUi*, path: string, st: MythicTextStyle, width: float32) -> string {
+  if (mythic_text_size(ui, path, st).x <= width) { return mythic_arena_str(ui->arena, path); }
+  var room: float32 = width - mythic_text_size(ui, "...", st).x;
+  var from: int64 = 1;
+  while (from < path.length) {
+    var rest: string = mythic_str_view((uint8*)path.chars + from, path.length - from);
+    var starts: bool = ((uint8)path.chars[from] & 0xC0) != 0x80;
+    if (starts && mythic_text_size(ui, rest, st).x <= room) { break; }
+    from = from + 1;
+  }
+  var out: uint8* = (uint8*)mythic_arena_alloc(ui->arena, path.length + 3);
+  for i: int64 in 0..3 { out[i] = 46; }
+  for i: int64 in from..path.length { out[3 + i - from] = (uint8)path.chars[i]; }
+  return mythic_str_view(out, 3 + path.length - from);
+}
+
+fn folder_row(ui: MythicUi*, d: FileDialog*) {
+  var t: MythicTheme* = mythic_theme(ui);
+  var path: string = mythic_folder_path(&d->folder);
+  var up: int64 = mythic_path_parent(path);
+  mythic_row_begin(ui, { width: mythic_fixed(WIDTH), gap: 8, align_y: MYTHIC_ALIGN_CENTER });
+  mythic_disabled_begin(ui, up == path.length);
+  var o: MythicButtonOpts = {
+    size: MYTHIC_CTRL_SM,
+    icon: MYTHIC_ICON_CHEVRON_UP,
+    icon_only: true
+  };
+  var clicked: bool = mythic_button_ex(ui, "Parent folder", o);
+  mythic_disabled_end(ui);
+  var shown: string = path_end(ui, path, t->type.body, WIDTH - 40.0);
+  mythic_text(ui, shown, t->type.body, t->colors.text_secondary);
+  mythic_end(ui);
+  if (clicked) { show_folder(d, mythic_arena_strn(ui->arena, path, up)); }
+}
+
+fn list_to_top(ui: MythicUi*, d: FileDialog*) {
+  d->to_top = false;
+  var id: uint64 = mythic_id(ui, "entries");
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, false);
+  if (st == 0) { return; }
+  var top: MythicPos;
+  st->off = top;
+  st->base = top;
+  st->target = top;
+  st->active = 0;
+}
+
+// a click picks the row's name. true when a file is to be taken at once
+fn row_clicked(ui: MythicUi*, d: FileDialog*, i: int64, at_once: bool) -> bool {
+  var folder: bool = d->folder.items.data[i].folder;
+  var name: string = mythic_folder_name(&d->folder, i);
+  d->selected = i;
+  d->note = NOTE_NONE;
+  var keep: bool = d->kind == MYTHIC_FILE_SAVE && folder;
+  if (!keep) { mythic_textbuf_set(&d->name, name); }
+  if (!at_once || !folder) { return at_once; }
+  if (!keep) { mythic_textbuf_set(&d->name, ""); }
+  show_folder(d, mythic_path_join(ui->arena, mythic_folder_path(&d->folder), name));
+  return false;
+}
+
+// fewer rows in a short window, so the buttons stay in it
+fn list_height(ui: MythicUi*) -> float32 {
+  var rows: float32 = mythic_floorf((mythic_window_size(ui).y - AROUND_LIST) / ROW_H);
+  return mythic_clampf(rows, MIN_ROWS, MAX_ROWS) * ROW_H + 8.0;
+}
+
+fn entries(ui: MythicUi*, d: FileDialog*) -> bool {
+  var t: MythicTheme* = mythic_theme(ui);
+  if (d->to_top) { list_to_top(ui, d); }
+  // Enter is for the row the keyboard lit, and for the dialog's button when there is none
+  var enter: bool = ui->activate_id == mythic_id(ui, "entries");
+  var lit: bool = ui->focus_visible && d->folder.items.len > 0;
+  mythic_list_begin(
+    ui,
+    "entries",
+    {
+      width: mythic_fixed(WIDTH),
+      height: mythic_fixed(list_height(ui)),
+      border_color: t->colors.border_default,
+      border_width: 1.0,
+      radius: mythic_radius(t->radius.md)
+    }
+  );
+  var n: int64 = d->folder.items.len;
+  if (n == 0) {
+    var empty: string = "This folder cannot be read.";
+    if (d->folder.readable) { empty = "This folder is empty."; }
+    mythic_label_ex(ui, empty, { tone: MYTHIC_TONE_SECONDARY });
+  }
+  var first: int64 = 0;
+  var last: int64 = 0;
+  mythic_list_visible_range(ui, ROW_H, n, &first, &last);
+  var clicked: int64 = -1;
+  var at_once: bool = false;
+  for i: int64 in first..last {
+    var o: MythicListItemOpts = {
+      text: mythic_folder_name(&d->folder, i),
+      icon: if (d->folder.items.data[i].folder) MYTHIC_ICON_FOLDER else MYTHIC_ICON_FILE
+    };
+    mythic_push_id_int(ui, i);
+    if (mythic_list_item_ex(ui, "entry", i == d->selected, o)) {
+      clicked = i;
+      // Enter gives no click count
+      at_once = mythic_last(ui).click_count != 1;
+    }
+    mythic_pop_id(ui);
+  }
+  mythic_list_end(ui);
+  if (enter && !lit) { return true; }
+  return clicked >= 0 && row_clicked(ui, d, clicked, at_once);
+}
+
+// puts the choice into path, or goes into the folder that was typed, or says what is wrong
+fn accept(ui: MythicUi*, d: FileDialog*, path: MythicTextBuf*) -> bool {
+  var typed: string = mythic_textbuf_str(&d->name);
+  if (typed.length == 0 && d->kind != MYTHIC_FILE_FOLDER) { return false; }
+  var full: string = mythic_path_full(ui->arena, mythic_folder_path(&d->folder), typed);
+  var there: int32 = mythic_path_kind(full);
+  var warned: bool = d->note == NOTE_EXISTS;
+  d->note = NOTE_NONE;
+  if (d->kind == MYTHIC_FILE_FOLDER) {
+    if (there != 2) { d->note = NOTE_NO_FOLDER; }
+  } else if (there == 2) {
+    mythic_textbuf_set(&d->name, "");
+    show_folder(d, full);
+    return false;
+  } else if (d->kind == MYTHIC_FILE_OPEN) {
+    if (there == 0) { d->note = NOTE_NO_FILE; }
+  } else if (there == 1) {
+    if (!warned) { d->note = NOTE_EXISTS; }
+  } else {
+    var folder: string = mythic_arena_strn(ui->arena, full, mythic_path_parent(full));
+    if (mythic_path_kind(folder) != 2) { d->note = NOTE_NO_FOLDER; }
+  }
+  if (d->note != NOTE_NONE) { return false; }
+  mythic_textbuf_set(path, full);
+  return true;
+}
+
+fn content(ui: MythicUi*, d: FileDialog*, open: bool*) -> bool {
+  folder_row(ui, d);
+  var take: bool = entries(ui, d);
+  var label: string = "File name";
+  if (d->kind == MYTHIC_FILE_FOLDER) { label = "Folder name"; }
+  if (mythic_text_input(ui, label, &d->name)) {
+    d->note = NOTE_NONE;
+    d->selected = -1;
+  }
+  if (d->note != NOTE_NONE) {
+    var tone: int32 = if (d->note == NOTE_EXISTS) MYTHIC_TONE_WARNING else MYTHIC_TONE_DANGER;
+    mythic_label_ex(ui, note_text(d->note), { tone: tone });
+  }
+  mythic_dialog_buttons_begin(ui);
+  if (mythic_button(ui, "Cancel")) { *open = false; }
+  var verb: string = "Open";
+  if (d->kind == MYTHIC_FILE_SAVE) { verb = "Save"; }
+  if (mythic_button_ex(ui, verb, { variant: MYTHIC_BTN_PRIMARY })) { take = true; }
+  mythic_dialog_default(ui);
+  mythic_end(ui);
+  return take;
+}
+
+/// shown while *open. it starts at path, and puts the full path of the choice there when it
+/// returns true. kind is MYTHIC_FILE_*. saving over a file asks first
+export fn mythic_file_dialog(
+  ui: MythicUi*,
+  kind: int32,
+  open: bool*,
+  path: MythicTextBuf*
+) -> bool {
+  var d: FileDialog* = (FileDialog*)ui->files;
+  if (*open && (d == 0 || d->owner != open || !d->open)) {
+    d = start(ui, kind, open, mythic_textbuf_str(path));
+  }
+  if (d == 0 || d->owner != open) { return false; }
+  var shown: bool = mythic_dialog_begin(ui, title_of(d->kind), open);
+  d->open = *open;
+  if (!shown) {
+    close(ui);
+    return false;
+  }
+  var take: bool = content(ui, d, open);
+  mythic_end(ui);
+  if (!take || !*open) { return false; }
+  mythic_request_repass(ui);
+  if (!accept(ui, d, path)) { return false; }
+  *open = false;
+  return true;
+}

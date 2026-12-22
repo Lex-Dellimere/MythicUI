@@ -1,0 +1,99 @@
+// folders and files through kernel32
+import "std/io";
+import "std/mem";
+import "mythic_memory";
+import "mythic_utf16" as utf16;
+
+extern fn FindFirstFileW(path: uint16*, data: uint8*) -> int64 = "FindFirstFileW";
+extern fn FindNextFileW(find: int64, data: uint8*) -> int32 = "FindNextFileW";
+extern fn FindClose(find: int64) -> int32 = "FindClose";
+extern fn GetFileAttributesW(path: uint16*) -> uint32 = "GetFileAttributesW";
+extern fn GetCurrentDirectoryW(n: uint32, out: uint16*) -> uint32 = "GetCurrentDirectoryW";
+extern fn wfopen(path: uint16*, mode: uint16*) -> cstring = "_wfopen";
+
+const HIDDEN: uint32 = 2;
+const FOLDER: uint32 = 16;
+const MISSING: uint32 = 0xFFFFFFFF;
+const NAME_AT: int64 = 44;      // in WIN32_FIND_DATAW
+const NAME_MAX: int64 = 260;
+
+export const SEPARATOR: uint8 = 92;
+
+/// 0 for nothing there, 1 for a file, 2 for a folder
+export fn kind_of(path: string) -> int32 {
+  var p: uint16* = utf16.from_utf8((uint8*)path.chars, path.length);
+  var a: uint32 = GetFileAttributesW(p);
+  free(p);
+  if (a == MISSING) { return 0; }
+  return if ((a & FOLDER) != 0) 2 else 1;
+}
+
+/// calls mythic_entry_cb with each name in the folder. false when it cannot be read
+export fn each_entry(
+  path: string,
+  mythic_entry_cb: fn(rawptr, uint8*, int64, bool) -> void,
+  data: rawptr
+) -> bool {
+  var all: uint8* = (uint8*)mythic_malloc(path.length + 3);
+  memcpy((rawptr)all, (rawptr)path.chars, path.length);
+  all[path.length] = SEPARATOR;
+  all[path.length + 1] = 42;
+  var p: uint16* = utf16.from_utf8(all, path.length + 2);
+  free(all);
+  var found: uint8[600];
+  var find: int64 = FindFirstFileW(p, &found[0]);
+  free(p);
+  if (find == -1) { return false; }
+  var more: bool = true;
+  while (more) {
+    var wide: uint16* = (uint16*)&found[NAME_AT];
+    var units: int64 = 0;
+    while (units < NAME_MAX && wide[units] != 0) { units = units + 1; }
+    var name: uint8[784];
+    var len: int64 = utf16.to_utf8(wide, units, &name[0]);
+    var a: uint32 = *(uint32*)&found[0];
+    if ((a & HIDDEN) == 0) { mythic_entry_cb(data, &name[0], len, (a & FOLDER) != 0); }
+    more = FindNextFileW(find, &found[0]) != 0;
+  }
+  FindClose(find);
+  return true;
+}
+
+/// the folder the program runs in. out holds n bytes, returns the length
+export fn current_folder(out: uint8*, n: int64) -> int64 {
+  var wide: uint16[1024];
+  var units: int64 = (int64)GetCurrentDirectoryW(1024, &wide[0]);
+  if (units == 0 || units * 3 >= n) { return 0; }
+  return utf16.to_utf8(&wide[0], units, out);
+}
+
+export fn is_separator(c: uint8) -> bool { return c == SEPARATOR || c == 47; }
+
+fn has_drive(path: string) -> bool {
+  return path.length >= 3 && path.chars[1] == 58 && is_separator(path.chars[2]);
+}
+
+fn on_server(path: string) -> bool {
+  return path.length > 2 && is_separator(path.chars[0]) && is_separator(path.chars[1]);
+}
+
+export fn is_absolute(path: string) -> bool { return has_drive(path) || on_server(path); }
+
+/// length of the part of an absolute path that has no parent: a drive, or a server and share
+export fn root_length(path: string) -> int64 {
+  if (!on_server(path)) { return if (has_drive(path)) 3 else 1; }
+  var i: int64 = 2;
+  for part: int32 in 0..2 {
+    while (i < path.length && !is_separator(path.chars[i])) { i = i + 1; }
+    if (i < path.length) { i = i + 1; }
+  }
+  return i;
+}
+
+export fn open_read(path: string) -> cstring {
+  var p: uint16* = utf16.from_utf8((uint8*)path.chars, path.length);
+  var mode: uint16[3] = [114, 98, 0];
+  var fp: cstring = wfopen(p, &mode[0]);
+  free(p);
+  return fp;
+}

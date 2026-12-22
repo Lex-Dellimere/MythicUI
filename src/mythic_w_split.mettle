@@ -1,0 +1,187 @@
+// two panes with a divider the user drags
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+
+const LINE: float32 = 1.0;
+const GRAB: float32 = 7.0;
+const MIN_PANE: float32 = 48.0;
+
+export struct MythicSplitOpts {
+  min_a: float32;  // logical px, 0 for 48
+  min_b: float32;
+  pixels: bool;    // *pos is the first pane's size in logical px, not its share
+}
+
+struct Split {
+  id: uint64;
+  row: bool;
+  pos: float32*;
+  opts: MythicSplitOpts;
+  room: float32;  // both panes together
+  size: float32;  // first pane
+  line: uint32;
+  thick: float32;
+}
+
+fn first_size(s: Split*, scale: float32) -> float32 {
+  var size: float32 = *s->pos;
+  if (!s->opts.pixels) { size = size * s->room; }
+  size = limit(s, size);
+  return mythic_roundf(size * scale) / scale;
+}
+
+fn limit(s: Split*, size: float32) -> float32 {
+  var most: float32 = mythic_maxf(s->opts.min_a, s->room - s->opts.min_b);
+  return mythic_clampf(size, s->opts.min_a, most);
+}
+
+// panes are sized from the last layout, so a new size needs another pass
+fn settle(ui: MythicUi*, s: Split*) {
+  var st: MythicWState* = mythic_state(ui, s->id);
+  var resized: bool = st->f[1] != ui->size.x || st->f[2] != ui->size.y;
+  if (s->room == st->f[0] && !resized) { return; }
+  st->f[0] = s->room;
+  st->f[1] = ui->size.x;
+  st->f[2] = ui->size.y;
+  ui->repass = true;
+  if (ui->pass >= 2) { mythic_request_frame_in(ui, 1); }
+}
+
+fn pane_begin(ui: MythicUi*, s: Split*, main: MythicSize) {
+  var pane: MythicBox = { width: mythic_grow(), height: mythic_grow(), clip: true };
+  if (s->row) {
+    pane.width = main;
+  } else {
+    pane.height = main;
+  }
+  mythic_box_begin(ui, pane);
+}
+
+fn split_of(ui: MythicUi*) -> Split* { return (Split*)ui->cur->ext; }
+
+/// opens a split and its first pane. dir is MYTHIC_DIR_ROW or MYTHIC_DIR_COLUMN and *pos the first
+/// pane's share, 0 to 1. then mythic_split_next and mythic_split_end
+export fn mythic_split_begin(
+  ui: MythicUi*,
+  id_label: string,
+  dir: int32,
+  pos: float32*,
+  b: MythicBox
+) {
+  mythic_split_begin_ex(ui, id_label, dir, pos, b, { });
+}
+
+export fn mythic_split_begin_ex(
+  ui: MythicUi*,
+  id_label: string,
+  dir: int32,
+  pos: float32*,
+  b: MythicBox,
+  o: MythicSplitOpts
+) {
+  var box: MythicBox = b;
+  box.id = mythic_id(ui, id_label);
+  box.dir = dir;
+  box.gap = 0.0;
+  mythic_box_begin(ui, box);
+  var s: Split* = (Split*)mythic_arena_alloc_zero(ui->arena, sizeof(Split));
+  ui->cur->ext = (rawptr)s;
+  s->id = box.id;
+  s->row = dir == MYTHIC_DIR_ROW;
+  s->pos = pos;
+  s->opts = o;
+  if (o.min_a <= 0.0) { s->opts.min_a = MIN_PANE; }
+  if (o.min_b <= 0.0) { s->opts.min_b = MIN_PANE; }
+  var r: MythicRect = mythic_interact(ui, s->id, 0).rect;
+  s->room = r.h - b.pad.t - b.pad.b - LINE;
+  if (s->row) { s->room = r.w - b.pad.l - b.pad.r - LINE; }
+  s->room = mythic_maxf(0.0, s->room);
+  settle(ui, s);
+  s->size = first_size(s, ui->scale);
+  pane_begin(ui, s, mythic_fixed(s->size));
+}
+
+/// closes the first pane and opens the second
+export fn mythic_split_next(ui: MythicUi*) {
+  mythic_end(ui);
+  var s: Split* = split_of(ui);
+  var line: MythicBox = { width: mythic_grow(), height: mythic_grow() };
+  if (s->row) {
+    line.width = mythic_fixed(LINE);
+  } else {
+    line.height = mythic_fixed(LINE);
+  }
+  line.bg = mythic_theme(ui)->colors.border_default;
+  mythic_box_begin(ui, line);
+  mythic_end(ui);
+  pane_begin(ui, s, mythic_grow());
+}
+
+fn paint_grip(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var s: Split* = (Split*)data;
+  var bar: MythicRect = r;
+  if (s->row) {
+    bar.x = r.x + (r.w - s->thick) / 2.0;
+    bar.w = s->thick;
+  } else {
+    bar.y = r.y + (r.h - s->thick) / 2.0;
+    bar.h = s->thick;
+  }
+  mythic_paint_fill(p, bar, mythic_radius(0.0), s->line);
+}
+
+// over both panes and declared last, so it takes the pointer before them
+fn grip_begin(ui: MythicUi*, s: Split*, id: uint64) {
+  var at: float32 = s->size + (LINE - GRAB) / 2.0;
+  var grip: MythicBox = { id: id, width: mythic_grow(), height: mythic_grow() };
+  var shift: MythicVec2;
+  if (s->row) {
+    grip.width = mythic_fixed(GRAB);
+    shift.x = ui->cur->box.pad.l + at;
+  } else {
+    grip.height = mythic_fixed(GRAB);
+    shift.y = ui->cur->box.pad.t + at;
+  }
+  mythic_overlay_begin(ui, grip, shift);
+}
+
+fn drag_to(ui: MythicUi*, s: Split*, r: MythicResp) -> bool {
+  var st: MythicWState* = mythic_state(ui, r.id);
+  if (r.press_count > 0) { st->f[0] = s->size; }
+  if (!r.pressed && !r.released) { return false; }
+  var moved: float32 = r.pointer.y - r.drag_start.y;
+  if (s->row) { moved = r.pointer.x - r.drag_start.x; }
+  var size: float32 = limit(s, st->f[0] + moved);
+  if (mythic_absf(size - s->size) * ui->scale < 0.5 || s->room <= 0.0) { return false; }
+  *s->pos = size;
+  if (!s->opts.pixels) { *s->pos = size / s->room; }
+  ui->repass = true;
+  return true;
+}
+
+/// closes the split. true when the user moved the divider
+export fn mythic_split_end(ui: MythicUi*) -> bool {
+  mythic_end(ui);
+  var s: Split* = split_of(ui);
+  var id: uint64 = mythic_id(ui, "##grip");
+  grip_begin(ui, s, id);
+  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
+  var hot: MythicStateAnim = mythic_anim_states(ui, id, r);
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  s->line = mythic_color_lerp(colors->border_default, colors->accent, hot.hover);
+  s->thick = LINE + hot.hover;
+  if (r.hovered || r.pressed) {
+    mythic_set_cursor(ui, MYTHIC_CURSOR_RESIZE_V);
+    if (s->row) { mythic_set_cursor(ui, MYTHIC_CURSOR_RESIZE_H); }
+  }
+  mythic_end(ui);
+  mythic_node_paint(ui, &paint_grip, (rawptr)s);
+  var moved: bool = drag_to(ui, s, r);
+  mythic_end(ui);
+  return moved;
+}

@@ -1,0 +1,159 @@
+// the modal dialog: a scrim over the window and a panel in the middle
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_layout";
+import "mythic_w_basic";
+
+const FADE: int32 = 0 | MYTHIC_ANIM_COLOR;
+const IN_MS: float32 = 160.0;
+const OUT_MS: float32 = 120.0;
+const RISE: float32 = 8.0;
+const SCRIM_SALT: uint64 = 0x7363726D;
+const SCRIM_LIGHT: uint32 = 0x52000000;
+const SCRIM_DARK: uint32 = 0x99000000;
+
+// an open dialog, kept on its panel until mythic_end
+struct DialogRun {
+  id: uint64;
+  closing: bool;
+  default_id: uint64;
+}
+
+fn dialog_end(ui: MythicUi*, n: MythicNode*) {
+  var run: DialogRun* = (DialogRun*)n->ext;
+  mythic_ctx_popup_state(ui, run->id)->first_focus = run->default_id;
+  if (run->closing) {
+    ui->pop.inert = ui->pop.inert - 1;
+  } else {
+    mythic_ctx_popup_leave(ui);
+  }
+  mythic_opacity_pop(ui);
+}
+
+// follows *open, and tells the app through it when Escape closes the dialog
+fn sync_open(ui: MythicUi*, id: uint64, open: bool*) {
+  var st: MythicPopupState* = mythic_ctx_popup_state(ui, id);
+  ui->pop.cancelled = false;
+  if (st->open && (st->flags & MYTHIC_POPUP_CANCELLED) != 0) {
+    st->flags = st->flags & ~MYTHIC_POPUP_CANCELLED;
+    ui->pop.cancelled = *open;
+    *open = false;
+  }
+  if (*open == st->open) { return; }
+  if (!*open) {
+    mythic_ctx_popup_close(ui, id);
+    return;
+  }
+  var flags: int32 = MYTHIC_POPUP_MODAL;
+  if (ui->focus_visible) { flags = flags | MYTHIC_POPUP_KEYBOARD; }
+  mythic_ctx_popup_open(ui, id, mythic_ctx_popup_at_pointer(ui), flags);
+}
+
+fn scrim(ui: MythicUi*, id: uint64, closing: bool) {
+  var t: MythicTheme* = mythic_theme(ui);
+  var b: MythicBox = {
+    id: mythic_hash_u64(id, SCRIM_SALT),
+    width: mythic_grow(),
+    height: mythic_grow(),
+    bg: if (t->dark) SCRIM_DARK else SCRIM_LIGHT | (t->colors.shadow_color & (uint32)0x00FFFFFF)
+  };
+  b.floating.attach = MYTHIC_ATTACH_WINDOW;
+  b.floating.z = mythic_ctx_popup_z(ui);
+  b.floating.passthrough = closing;
+  mythic_box_begin(ui, b);
+  mythic_end(ui);
+}
+
+fn panel_begin(ui: MythicUi*, id: uint64, closing: bool) {
+  var t: MythicTheme* = mythic_theme(ui);
+  var b: MythicBox = {
+    id: id,
+    pad: mythic_pad(24.0),
+    gap: 16.0,
+    bg: t->colors.bg_surface_raised,
+    floating: {
+      attach: MYTHIC_ATTACH_WINDOW,
+      self_anchor: 4,
+      target_anchor: 4,
+      z: mythic_ctx_popup_z(ui),
+      passthrough: closing,
+      clamp_margin: 16.0
+    }
+  };
+  b.width.min = 320.0;
+  b.width.max = 480.0;
+  mythic_card_begin_ex(ui, b, { elevation: 4 });
+}
+
+// Enter presses the default button unless the focused widget uses Enter itself
+fn press_default(ui: MythicUi*, id: uint64) {
+  var button: uint64 = mythic_ctx_popup_state(ui, id)->first_focus;
+  if (ui->pass != 0 || ui->pop.keys != id || button == 0) { return; }
+  var e: MythicFocusEnt* = mythic_focus_prev_ent(ui, ui->focus_id);
+  var own: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_WANTS_ENTER;
+  if (e != 0 && (e->flags & own) != 0) { return; }
+  for i: int64 in 0..ui->in.keys.len {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    if (k.key != MYTHIC_KEY_ENTER || k.mods != 0 || k.repeat) { continue; }
+    ui->activate_id = button;
+    mythic_ctx_key_drop(ui, i);
+    return;
+  }
+}
+
+/// shown while *open, and nothing under it takes input. true while it shows, also while it fades
+/// out, and then its content and mythic_end follow. Escape sets *open to false
+export fn mythic_dialog_begin(ui: MythicUi*, title: string, open: bool*) -> bool {
+  var t: MythicTheme* = mythic_theme(ui);
+  var id: uint64 = mythic_id(ui, title);
+  sync_open(ui, id, open);
+  var closing: bool = !*open;
+  var a: float32 = mythic_anim_timed(
+    ui,
+    id,
+    FADE,
+    if (closing) 0.0 else 1.0,
+    if (closing) OUT_MS else IN_MS,
+    if (closing) MYTHIC_CURVE_LINEAR else MYTHIC_CURVE_OUT
+  );
+  if (closing && a <= 0.0) { return false; }
+  var before: MythicNode* = ui->last_node;
+  mythic_opacity_push(ui, a);
+  scrim(ui, id, closing);
+  panel_begin(ui, id, closing);
+  var run: DialogRun* = (DialogRun*)mythic_arena_alloc_zero(ui->arena, sizeof(DialogRun));
+  run->id = id;
+  run->closing = closing;
+  ui->cur->ext = (rawptr)run;
+  ui->cur->end_cb = &dialog_end;
+  ui->cur->last_before = before;
+  if (!mythic_reduced_motion(ui)) { ui->cur->float_shift = RISE * (1.0 - a); }
+  if (closing) {
+    ui->pop.inert = ui->pop.inert + 1;
+  } else {
+    mythic_ctx_popup_enter(ui, id, false);
+    press_default(ui, id);
+  }
+  var style: MythicTextStyle = t->type.title;
+  style.flags = MYTHIC_TEXT_WRAP;
+  var shown: string = mythic_arena_strn(ui->arena, title, mythic_label_len(title));
+  mythic_text(ui, shown, style, t->colors.text_primary);
+  return true;
+}
+
+/// a row at the bottom right for the buttons. close with mythic_end
+export fn mythic_dialog_buttons_begin(ui: MythicUi*) {
+  mythic_row_begin(ui, { width: mythic_grow(), align_x: MYTHIC_ALIGN_END, gap: 8, pad: { t: 8 } });
+}
+
+/// goes right after a button, which Enter then presses from anywhere in the dialog
+export fn mythic_dialog_default(ui: MythicUi*) {
+  var n: MythicNode* = ui->cur;
+  while (n != 0 && n->end_cb != &dialog_end) { n = n->parent; }
+  if (n != 0) { ((DialogRun*)n->ext)->default_id = ui->last.id; }
+}
+
+/// true once when Escape closed the dialog begun last
+export fn mythic_dialog_cancelled(ui: MythicUi*) -> bool { return ui->pop.cancelled; }

@@ -1,5 +1,6 @@
-// arena, MythicVec<T>, MythicMap<V>, hashing and float math, importing only std/mem
+// arena, MythicVec<T>, MythicMap<V>, hashing and float math, the base of every module
 import "std/mem";
+import "mythic_memory";
 
 // bump allocator in chunks that survive reset, so reset is O(1)
 export const MYTHIC_ARENA_CHUNK: int64 = 1048576;
@@ -21,7 +22,7 @@ fn arena_new_chunk(min_size: int64) -> MythicArenaChunk* {
   if (min_size > cap) { cap = min_size; }
   var c: MythicArenaChunk* = new MythicArenaChunk;
   c->cap = cap;
-  c->data = (uint8*)malloc(cap);
+  c->data = (uint8*)mythic_malloc(cap);
   return c;
 }
 
@@ -63,6 +64,14 @@ export fn mythic_arena_alloc_zero(a: MythicArena*, n: int64) -> rawptr {
 
 export fn mythic_arena_str(a: MythicArena*, s: string) -> string {
   return mythic_arena_strn(a, s, (int64)s.length);
+}
+
+/// len bytes at p as a string, valid as long as p is
+export fn mythic_str_view(p: uint8*, len: int64) -> string {
+  var s: string;
+  s.chars = (cstring)p;
+  s.length = len;
+  return s;
 }
 
 /// len is clamped to s. Taking a prefix this way avoids a view of a string parameter (Mettle#88).

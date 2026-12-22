@@ -1,10 +1,17 @@
 // font registry with the embedded faces, the glyph cache and the per-frame text arenas
+import "std/mem";
+import "std/io";
 import "mythic_types";
+import "mythic_folder";
 import "mythic_ttf";
 import "mythic_glyph";
 
 // IBM Plex Mono, renamed "Mythic Mono Alt" since "Plex" is a Reserved Font Name
 export const MYTHIC_FONT_MONO_ALT: int32 = 4;
+// box drawing, blocks and Powerline arrows, drawn by assets/fonts/build_box_font.py
+export const MYTHIC_FONT_BOX: int32 = 5;
+
+const FALLBACKS: int32 = 6;
 
 // Geist Serif ships one weight, so the medium and semibold roles (labels, buttons, titles) use
 // Geist Sans, which has the same vertical metrics.
@@ -13,6 +20,13 @@ var g_mythic_font_medium: string = import_str "../assets/fonts/Geist-Medium.ttf"
 var g_mythic_font_semibold: string = import_str "../assets/fonts/Geist-SemiBold.ttf";
 var g_mythic_font_mono: string = import_str "../assets/fonts/JetBrainsMono-Regular.ttf";
 var g_mythic_font_mono_alt: string = import_str "../assets/fonts/MythicMonoAlt-Regular.ttf";
+var g_mythic_font_box: string = import_str "../assets/fonts/MythicBox-Regular.ttf";
+
+// fonts tried in order for a glyph the first one lacks
+export struct MythicFallbacks {
+  font: int32[6];
+  n: int32;
+}
 
 export struct MythicFonts {
   count: int32;
@@ -24,6 +38,9 @@ export struct MythicFonts {
   arena1: MythicArena;
   cur_arena: int32;
   tnum: MythicVec<int32>;                   // per font: max digit advance (font units)
+  fallbacks: MythicVec<MythicFallbacks>;    // per font
+  chain_version: int32;                     // changes with any fallback, part of the layout key
+  files: MythicVec<uint8*>;                 // bytes of loaded files
   layouts: MythicMap<MythicTextCacheEnt>;     // text layout cache (mythic_text)
 }
 // a single malloc block owned by the cache
@@ -52,18 +69,35 @@ fn add_str(f: MythicFonts*, s: string) -> int32 {
   return mythic_fonts_add(f, (uint8*)s.chars, (int64)s.length);
 }
 
-export fn mythic_fonts_create() -> MythicFonts* {  // registers the embedded faces as ids 0..4
+// faces that share a look come first, the box font last
+fn chain(f: MythicFonts*, font: int32, order: int32[]) {
+  var c: MythicFallbacks* = &f->fallbacks.data[font];
+  c->n = 0;
+  for other in order {
+    c->font[c->n] = other;
+    c->n = c->n + 1;
+  }
+}
+
+export fn mythic_fonts_create() -> MythicFonts* {  // registers the embedded faces as ids 0..5
   var f: MythicFonts* = new MythicFonts;
   var se: string = g_mythic_font_serif;
   var md: string = g_mythic_font_medium;
   var sb: string = g_mythic_font_semibold;
   var mo: string = g_mythic_font_mono;
   var ma: string = g_mythic_font_mono_alt;
+  var bx: string = g_mythic_font_box;
   add_str(f, se);
   add_str(f, md);
   add_str(f, sb);
   add_str(f, mo);
   add_str(f, ma);
+  add_str(f, bx);
+  chain(f, MYTHIC_FONT_REGULAR, [1, 3, 4, 5]);
+  chain(f, MYTHIC_FONT_MEDIUM, [3, 4, 5]);
+  chain(f, MYTHIC_FONT_SEMIBOLD, [3, 4, 5]);
+  chain(f, MYTHIC_FONT_MONO, [5, 4, 1]);
+  chain(f, MYTHIC_FONT_MONO_ALT, [5, 3, 1]);
   return f;
 }
 
@@ -79,8 +113,70 @@ export fn mythic_fonts_add(f: MythicFonts*, data: uint8*, len: int64) -> int32 {
     if (a > tn) { tn = a; }
   }
   mythic_vec_push<int32>(&f->tnum, tn);
+  var none: MythicFallbacks;
+  mythic_vec_push<MythicFallbacks>(&f->fallbacks, none);
   f->count = f->count + 1;
-  return f->count - 1;
+  var id: int32 = f->count - 1;
+  if (id > MYTHIC_FONT_BOX) { chain(f, id, [3, 5, 1]); }
+  return id;
+}
+
+fn read_file(path: string, len: int64*) -> uint8* {
+  var fp: cstring = mythic_path_open(path);
+  if (fp == 0) { return (uint8*)0; }
+  var cap: int64 = 262144;
+  var n: int64 = 0;
+  var data: uint8* = (uint8*)malloc(cap);
+  while (data != 0) {
+    var got: int64 = fread((cstring)(data + n), 1, cap - n, fp);
+    if (got <= 0) { break; }
+    n = n + got;
+    if (n < cap) { continue; }
+    cap = cap * 2;
+    data = (uint8*)realloc((rawptr)data, cap);
+  }
+  fclose(fp);
+  *len = n;
+  return data;
+}
+
+/// loads a TrueType file (.ttf). -1 when it cannot be read or has no TrueType outlines
+export fn mythic_fonts_load(f: MythicFonts*, path: string) -> int32 {
+  var len: int64 = 0;
+  var data: uint8* = read_file(path, &len);
+  if (data == 0) { return -1; }
+  var id: int32 = mythic_fonts_add(f, data, len);
+  if (id < 0) {
+    free((rawptr)data);
+    return -1;
+  }
+  mythic_vec_push<uint8*>(&f->files, data);
+  return id;
+}
+
+/// glyphs that font lacks come from other, tried before the fallbacks it has. at most 6 are kept
+export fn mythic_fonts_fallback(f: MythicFonts*, font: int32, other: int32) {
+  if (font < 0 || font >= f->count || other < 0 || other >= f->count) { return; }
+  var c: MythicFallbacks* = &f->fallbacks.data[font];
+  c->n = mythic_mini(c->n + 1, FALLBACKS);
+  var i: int32 = c->n - 1;
+  while (i > 0) {
+    c->font[i] = c->font[i - 1];
+    i = i - 1;
+  }
+  c->font[0] = other;
+  f->chain_version = f->chain_version + 1;
+}
+
+/// the font that draws cp for text set in font: itself, a fallback, or itself when none has it
+export fn mythic_fonts_pick(f: MythicFonts*, font: int32, cp: uint32) -> int32 {
+  if (mythic_ttf_glyph_index(mythic_fonts_ttf(f, font), cp) != 0) { return font; }
+  if (font < 0 || font >= f->count) { return font; }
+  var c: MythicFallbacks* = &f->fallbacks.data[font];
+  for i: int32 in 0..c->n {
+    if (mythic_ttf_glyph_index(mythic_fonts_ttf(f, c->font[i]), cp) != 0) { return c->font[i]; }
+  }
+  return font;
 }
 
 /// font 0 for unknown ids
@@ -143,6 +239,9 @@ export fn mythic_fonts_destroy(f: MythicFonts*) {
   mythic_glyph_cache_free(&f->glyphs);
   mythic_vec_free<MythicTtf>(&f->ttfs);
   mythic_vec_free<int32>(&f->tnum);
+  mythic_vec_free<MythicFallbacks>(&f->fallbacks);
+  for i: int64 in 0..f->files.len { free((rawptr)f->files.data[i]); }
+  mythic_vec_free<uint8*>(&f->files);
   mythic_arena_free(&f->arena0);
   mythic_arena_free(&f->arena1);
   free((rawptr)f);

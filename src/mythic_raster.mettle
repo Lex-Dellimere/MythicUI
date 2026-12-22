@@ -1,4 +1,5 @@
 // tile damage and the scanline rasterizer: source-over in sRGB onto a premultiplied target
+import "mythic_memory";
 import "mythic_types";
 import "mythic_dl";
 import "mythic_ttf";
@@ -9,6 +10,9 @@ import "mythic_raster_path";
 import "mythic_raster_shadow";
 
 export const MYTHIC_TILE: int32 = 64;
+
+const LANES: uint64 = 0x00FF00FF00FF00FF;
+const LANE_HALF: uint64 = 0x0080008000800080;
 
 export struct MythicRenderer {
   fonts: MythicFonts*;
@@ -28,12 +32,15 @@ export struct MythicRenderer {
   dirty: MythicVec<MythicRectI>;
   dirty_tiles: uint8*;
   gamma: uint8*;                          // 256-entry small-text darkening LUT
+  cover: uint8*;                          // glyph coverage to blend alpha, for cover_key
+  cover_key: int32;                       // color alpha, plus 256 when darkened
   have_prev: bool;
   stat_tiles: int32;                      // dirty tile count of the last render
   shadows: MythicShadowCache;
   acc: MythicAccum;                         // path fill accumulation
   cov: float32*;                            // MYTHIC_TILE^2 coverage scratch for strokes
   prof: float32*;                           // 4 * MYTHIC_TILE profile scratch for shadows
+  alpha: uint32*;                           // MYTHIC_TILE blend alphas for one shadow row
   layer: uint32*;                           // MYTHIC_TILE^2 premultiplied layer for rounded clips
 }
 
@@ -48,26 +55,78 @@ fn blend1(d: uint32, c: uint32, a: uint32) -> uint32 {
   return rb | (ag << (uint32)8);
 }
 
-fn span(p: uint32*, n: int32, c: uint32, a: uint32) {
-  if (n <= 0 || a == (uint32)0) { return; }
-  if (a >= (uint32)255) {
-    var oc: uint32 = c | (uint32)0xFF000000;
-    for i: int32 in 0..n { p[i] = oc; }
-    return;
+fn fill16(p: uint32*, cc: uint64) {
+  var q: uint64* = (uint64*)p;
+  q[0] = cc;
+  q[1] = cc;
+  q[2] = cc;
+  q[3] = cc;
+  q[4] = cc;
+  q[5] = cc;
+  q[6] = cc;
+  q[7] = cc;
+}
+
+fn fill_box(p: uint32*, stride: int32, w: int32, h: int32, c: uint32) {
+  var cc: uint64 = (uint64)c * (uint64)0x100000001;
+  var last: int64 = (int64)w - 16;
+  var row: uint32* = p;
+  for y: int32 in 0..h {
+    if (last >= 0) {
+      var i: int64 = 0;
+      while (i < last) {
+        fill16(row + i, cc);
+        i = i + 16;
+      }
+      fill16(row + last, cc);
+    } else {
+      for x: int32 in 0..w { row[x] = c; }
+    }
+    row = row + (int64)stride;
   }
-  var ia: uint32 = (uint32)255 - a;
-  var crb: uint32 = (c & (uint32)0x00FF00FF) * a + (uint32)0x00800080;
-  var cag: uint32 = (((c >> (uint32)8) & (uint32)0xFF) | (uint32)0x00FF0000) * a +
-      (uint32)0x00800080;
-  var m: uint32 = (uint32)0x00FF00FF;
-  for i: int32 in 0..n {
-    var d: uint32 = p[i];
-    var rb: uint32 = crb + (d & m) * ia;
-    rb = ((rb + ((rb >> (uint32)8) & m)) >> (uint32)8) & m;
-    var ag: uint32 = cag + ((d >> (uint32)8) & m) * ia;
-    ag = ((ag + ((ag >> (uint32)8) & m)) >> (uint32)8) & m;
-    p[i] = rb | (ag << (uint32)8);
+}
+
+// blends two pixels per uint64, with 0 < a < 255
+fn blend_box(p: uint32*, stride: int32, w: int32, h: int32, c: uint32, a: uint32) {
+  var m: uint64 = LANES;
+  var ia: uint64 = (uint64)((uint32)255 - a);
+  var cc: uint64 = (uint64)(c | (uint32)0xFF000000) * (uint64)0x100000001;
+  var crb: uint64 = (cc & m) * (uint64)a + LANE_HALF;
+  var cag: uint64 = ((cc >> (uint64)8) & m) * (uint64)a + LANE_HALF;
+  var pairs: int32 = w / 2;
+  var row: uint32* = p;
+  for y: int32 in 0..h {
+    var q: uint64* = (uint64*)row;
+    for i: int32 in 0..pairs {
+      var d: uint64 = q[i];
+      var rb: uint64 = crb + (d & m) * ia;
+      rb = ((rb + ((rb >> (uint64)8) & m)) >> (uint64)8) & m;
+      var ag: uint64 = cag + ((d >> (uint64)8) & m) * ia;
+      ag = (ag + ((ag >> (uint64)8) & m)) & (uint64)0xFF00FF00FF00FF00;
+      q[i] = rb | ag;
+    }
+    if ((w & 1) != 0) {
+      var e: uint64 = (uint64)row[w - 1];
+      var erb: uint64 = crb + (e & m) * ia;
+      erb = ((erb + ((erb >> (uint64)8) & m)) >> (uint64)8) & m;
+      var eag: uint64 = cag + ((e >> (uint64)8) & m) * ia;
+      eag = (eag + ((eag >> (uint64)8) & m)) & (uint64)0xFF00FF00FF00FF00;
+      row[w - 1] = (uint32)(erb | eag);
+    }
+    row = row + (int64)stride;
   }
+}
+
+fn span_box(p: uint32*, stride: int32, w: int32, h: int32, c: uint32, a: uint32) {
+  if (w <= 0 || h <= 0 || a == (uint32)0) { return; }
+  if (a >= (uint32)255) { fill_box(p, stride, w, h, c | (uint32)0xFF000000); }
+  else { blend_box(p, stride, w, h, c, a); }
+}
+
+// the color's four channels in 16-bit lanes, alpha forced to 255
+fn color_lanes(c: uint32) -> uint64 {
+  var v: uint64 = (uint64)(c | (uint32)0xFF000000);
+  return (v | (v << (uint64)24)) & LANES;
 }
 
 fn ifloor(x: float32) -> int32 {
@@ -166,70 +225,217 @@ fn row_lr(s: RShape*, py: int32, left: bool) -> float32 {
   return r;
 }
 
-// fills `o` minus `in` (when has_in) clipped to [bx0,bx1) x [by0,by1)
+// one pixel row of a shape. An arc has dir -1 on the left, 1 on the right and 0 when the row
+// misses the corner. Columns [s0, s1) all have coverage cvy.
+struct Arc {
+  dir: float32;
+  cx: float32;
+  dy2: float32;
+  r: float32;
+}
+struct RowCov {
+  x0: float32;
+  x1: float32;
+  cvy: float32;
+  l: Arc;
+  r: Arc;
+  s0: int32;
+  s1: int32;
+  both: bool;                             // a side touches two arcs, only rr_cov orders them
+}
+
+// half width of the row's fully covered part, 0 when it has none
+fn solid_half(a: Arc*, cvy: float32) -> float32 {
+  if (cvy < 1.0 || a->r <= 1.0) { return 0.0; }
+  var k: float32 = a->r - 0.52;
+  return mythic_sqrtf(k * k - a->dy2);
+}
+
+fn row_cov(s: RShape*, py: int32, e: RowCov*) {
+  var fy: float32 = (float32)py;
+  var cy: float32 = fy + 0.5;
+  e->x0 = s->x0;
+  e->x1 = s->x1;
+  e->cvy = clamp01(mythic_minf(fy + 1.0, s->y1) - mythic_maxf(fy, s->y0));
+  e->l.dir = 0.0;
+  e->r.dir = 0.0;
+  e->s0 = iceil(s->x0);
+  e->s1 = ifloor(s->x1);
+  var tl: bool = cy < s->y0 + s->tl;
+  var tr: bool = cy < s->y0 + s->tr;
+  var br: bool = cy > s->y1 - s->br;
+  var bl: bool = cy > s->y1 - s->bl;
+  e->both = (tl && bl) || (tr && br);
+  if (tl || bl) {
+    var r: float32 = s->bl;
+    var dy: float32 = cy - (s->y1 - s->bl);
+    if (tl) {
+      r = s->tl;
+      dy = cy - (s->y0 + s->tl);
+    }
+    e->l.dir = -1.0;
+    e->l.cx = s->x0 + r;
+    e->l.dy2 = dy * dy;
+    e->l.r = r;
+    var hl: float32 = solid_half(&e->l, e->cvy);
+    e->s0 = iceil(e->l.cx);
+    if (hl > 0.0) { e->s0 = iceil(e->l.cx - hl - 0.5); }
+  }
+  if (tr || br) {
+    var r2: float32 = s->br;
+    var dy2: float32 = cy - (s->y1 - s->br);
+    if (tr) {
+      r2 = s->tr;
+      dy2 = cy - (s->y0 + s->tr);
+    }
+    e->r.dir = 1.0;
+    e->r.cx = s->x1 - r2;
+    e->r.dy2 = dy2 * dy2;
+    e->r.r = r2;
+    var hr: float32 = solid_half(&e->r, e->cvy);
+    e->s1 = ifloor(e->r.cx);
+    if (hr > 0.0) { e->s1 = ifloor(e->r.cx + hr + 0.5); }
+  }
+}
+
+// coverage at column x of a row that can only meet arc a
+fn arc_cov(e: RowCov*, a: Arc*, x: int32) -> float32 {
+  var fx: float32 = (float32)x;
+  var dx: float32 = fx + 0.5 - a->cx;
+  if (dx * a->dir > 0.0) {
+    var v: float32 = 0.5 - (mythic_sqrtf(dx * dx + a->dy2) - a->r);
+    if (v < 0.0) { return 0.0; }
+    if (v > 1.0) { return 1.0; }
+    return v;
+  }
+  var hi: float32 = fx + 1.0;
+  if (hi > e->x1) { hi = e->x1; }
+  if (fx < e->x0) { fx = e->x0; }
+  var w: float32 = hi - fx;
+  if (w < 0.0) { return 0.0; }
+  if (w > 1.0) { w = 1.0; }
+  return w * e->cvy;
+}
+
+fn put_cov(p: uint32*, cov: float32, ca: float32, color: uint32) {
+  if (cov <= 0.0) { return; }
+  var a: uint32 = (uint32)(int32)(ca * cov + 0.5);
+  if (a >= (uint32)255) { *p = color | (uint32)0xFF000000; }
+  else if (a > (uint32)0) { *p = blend1(*p, color, a); }
+}
+
+// s with the corners that columns [x0, x1) cannot reach made square
+fn near_corners(s: RShape*, x0: int32, x1: int32) -> RShape {
+  var n: RShape = *s;
+  if ((float32)x0 >= s->x0 + mythic_maxf(s->tl, s->bl)) {
+    n.tl = 0.0;
+    n.bl = 0.0;
+  }
+  if ((float32)x1 <= s->x1 - mythic_maxf(s->tr, s->br)) {
+    n.tr = 0.0;
+    n.br = 0.0;
+  }
+  return n;
+}
+
+// fills `outer` minus `inner` (when has_in) clipped to [bx0,bx1) x [by0,by1)
 fn draw_rrect(
   fb: MythicFramebuffer,
   bx0: int32,
   by0: int32,
   bx1: int32,
   by1: int32,
-  o: RShape*,
-  in: RShape*,
+  outer: RShape*,
+  inner: RShape*,
   has_in: bool,
   color: uint32
 ) {
+  var near_o: RShape = near_corners(outer, bx0, bx1);
+  var near_i: RShape = near_corners(inner, bx0, bx1);
+  var o: RShape* = &near_o;
+  var in: RShape* = &near_i;
   var ca: float32 = (float32)(color >> (uint32)24);
   var ry0: int32 = mythic_maxi(ifloor(o->y0), by0);
   var ry1: int32 = mythic_mini(iceil(o->y1), by1);
-  var ox0: int32 = ifloor(o->x0);
-  var ox1: int32 = iceil(o->x1);
+  var rx0: int32 = mythic_maxi(ifloor(o->x0), bx0);
+  var rx1: int32 = mythic_mini(iceil(o->x1), bx1);
+  if (rx0 >= rx1) { return; }
+  // rows [my0, my1) are whole and miss every corner, so they all look the same
+  var my0: int32 = iceil(o->y0 + mythic_maxf(o->tl, o->tr));
+  var my1: int32 = ifloor(o->y1 - mythic_maxf(o->bl, o->br));
+  if (has_in) {
+    my0 = mythic_maxi(my0, iceil(in->y0 + mythic_maxf(in->tl, in->tr)));
+    my1 = mythic_mini(my1, ifloor(in->y1 - mythic_maxf(in->bl, in->br)));
+  }
+  var oc: RowCov;
+  var ic: RowCov;
   var py: int32 = ry0;
   while (py < ry1) {
-    var fy: float32 = (float32)py;
+    var rows: int32 = 1;
+    if (py >= my0 && py < my1) { rows = mythic_mini(my1, ry1) - py; }
     var row: uint32* = fb.px + (int64)py * (int64)fb.stride;
-    var covy: float32 = clamp01(mythic_minf(fy + 1.0, o->y1) - mythic_maxf(fy, o->y0));
-    var mx0: int32 = iceil(o->x0 + row_lr(o, py, true));
-    var mx1: int32 = ifloor(o->x1 - row_lr(o, py, false));
+    row_cov(o, py, &oc);
+    var covy: float32 = oc.cvy;
+    var s0: int32 = oc.s0;
+    var s1: int32 = oc.s1;
     var row_in: bool = false;
+    var plain: bool = !oc.both;
     if (has_in) {
-      var ciy: float32 = clamp01(mythic_minf(fy + 1.0, in->y1) - mythic_maxf(fy, in->y0));
-      if (ciy > 0.0) {
+      row_cov(in, py, &ic);
+      if (ic.cvy > 0.0) {
         row_in = true;
-        covy = covy - ciy;
-        mx0 = mythic_maxi(mx0, iceil(in->x0 + row_lr(in, py, true)));
-        mx1 = mythic_mini(mx1, ifloor(in->x1 - row_lr(in, py, false)));
+        covy = covy - ic.cvy;
+        s0 = mythic_maxi(s0, ic.s0);
+        s1 = mythic_mini(s1, ic.s1);
+        plain = plain && !ic.both;
       }
     }
-    if (mx1 < mx0) {
-      mx0 = ox1;
-      mx1 = ox1;
+    // left of s0 only left arcs may reach, right of s1 only right arcs
+    if (s0 > s1) { plain = false; }
+    if (oc.r.dir != 0.0 && (float32)s0 > oc.r.cx) { plain = false; }
+    if (oc.l.dir != 0.0 && (float32)s1 < oc.l.cx) { plain = false; }
+    if (row_in) {
+      if (ic.r.dir != 0.0 && (float32)s0 > ic.r.cx) { plain = false; }
+      if (ic.l.dir != 0.0 && (float32)s1 < ic.l.cx) { plain = false; }
     }
-    var x: int32 = mythic_maxi(ox0, bx0);
-    var xe: int32 = mythic_mini(mx0, bx1);
-    var pass: int32 = 0;
-    while (pass < 2) {
-      while (x < xe) {
+    if (!plain) {
+      for x: int32 in rx0..rx1 {
         var cov: float32 = rr_cov(o, x, py);
         if (row_in) { cov = cov - rr_cov(in, x, py); }
-        if (cov > 0.0) {
-          var a: uint32 = (uint32)(int32)(ca * cov + 0.5);
-          if (a >= (uint32)255) { row[x] = color | (uint32)0xFF000000; }
-          else if (a > (uint32)0) { row[x] = blend1(row[x], color, a); }
+        put_cov(row + (int64)x, cov, ca, color);
+      }
+      py = py + 1;
+      continue;
+    }
+    var x0: int32 = mythic_mini(mythic_maxi(s0, rx0), rx1);
+    var x1: int32 = mythic_maxi(mythic_mini(s1, rx1), x0);
+    if (covy > 0.0) {
+      var a: uint32 = (uint32)(int32)(ca * covy + 0.5);
+      span_box(row + (int64)x0, fb.stride, x1 - x0, rows, color, a);
+    }
+    var side: int32 = 0;
+    var x: int32 = rx0;
+    var xe: int32 = x0;
+    var oa: Arc* = &oc.l;
+    var ia: Arc* = &ic.l;
+    while (side < 2) {
+      while (x < xe) {
+        var cov2: float32 = arc_cov(&oc, oa, x);
+        if (row_in) { cov2 = cov2 - arc_cov(&ic, ia, x); }
+        if (cov2 > 0.0) {
+          var a2: uint32 = (uint32)(int32)(ca * cov2 + 0.5);
+          if (rows == 1) { put_cov(row + (int64)x, cov2, ca, color); }
+          else { span_box(row + (int64)x, fb.stride, 1, rows, color, a2); }
         }
         x = x + 1;
       }
-      if (pass == 0) {
-        var s0: int32 = mythic_maxi(mx0, bx0);
-        var s1: int32 = mythic_mini(mx1, bx1);
-        if (s1 > s0 && covy > 0.0) {
-          span(row + (int64)s0, s1 - s0, color, (uint32)(int32)(ca * covy + 0.5));
-        }
-        x = mythic_maxi(mythic_maxi(mx1, mx0), bx0);
-        xe = mythic_mini(ox1, bx1);
-      }
-      pass = pass + 1;
+      x = x1;
+      xe = rx1;
+      oa = &oc.r;
+      ia = &ic.r;
+      side = side + 1;
     }
-    py = py + 1;
+    py = py + rows;
   }
 }
 
@@ -465,6 +671,29 @@ fn shadow_occluder(dl: MythicDrawList*, ci: int32, o: Occl*) -> bool {
   return false;
 }
 
+// blends color over n pixels with alpha ca * t[i] * q[i] * k. al is scratch for n alphas.
+fn shadow_run(
+  p: uint32*,
+  al: uint32*,
+  t: float32*,
+  q: float32*,
+  n: int32,
+  k: float32,
+  ca: float32,
+  lanes: uint64
+) {
+  for i: int32 in 0..n { al[i] = (uint32)(int32)(ca * (t[i] * q[i] * k) + 0.5); }
+  var m: uint64 = LANES;
+  for i: int32 in 0..n {
+    var a: uint64 = (uint64)al[i];
+    var d: uint64 = (uint64)p[i];
+    d = (d | (d << (uint64)24)) & m;
+    d = lanes * a + d * ((uint64)255 - a) + LANE_HALF;
+    d = ((d + ((d >> (uint64)8) & m)) >> (uint64)8) & m;
+    p[i] = (uint32)(d | (d >> (uint64)24));
+  }
+}
+
 fn draw_shadow(
   r: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -473,6 +702,7 @@ fn draw_shadow(
   has_oc: bool,
   oc: Occl*
 ) {
+  if (has_oc && b.y >= oc->y0 && b.h <= oc->y1 && b.x >= oc->x0 && b.w <= oc->x1) { return; }
   var spread: float32 = c->d;
   var sx0: float32 = q4(c->x + c->a - spread);
   var sy0: float32 = q4(c->y + c->b - spread);
@@ -543,25 +773,43 @@ fn draw_shadow(
   var fyt: int32 = fq(sy0);
   var fyb: int32 = (4 - fq(sy1)) & 3;
   var pl: MythicShadowTab = mythic_shadow_profile(cache, sq, fxl);
-  var pr: MythicShadowTab = mythic_shadow_profile(cache, sq, fxr);
-  var pt: MythicShadowTab = mythic_shadow_profile(cache, sq, fyt);
-  var pb: MythicShadowTab = mythic_shadow_profile(cache, sq, fyb);
+  var pr: MythicShadowTab = pl;
+  if (fxr != fxl) { pr = mythic_shadow_profile(cache, sq, fxr); }
+  var pt: MythicShadowTab = pl;
+  if (fyt != fxl) { pt = mythic_shadow_profile(cache, sq, fyt); }
+  var pb: MythicShadowTab = pt;
+  if (fyb != fyt) { pb = mythic_shadow_profile(cache, sq, fyb); }
   var ttl: MythicShadowTab = mythic_shadow_corner(cache, qtl, sq, fxl, fyt);
-  var ttr: MythicShadowTab = mythic_shadow_corner(cache, qtr, sq, fxr, fyt);
-  var tbr: MythicShadowTab = mythic_shadow_corner(cache, qbr, sq, fxr, fyb);
-  var tbl: MythicShadowTab = mythic_shadow_corner(cache, qbl, sq, fxl, fyb);
-  var cl: float32* = r->prof;
-  var cr: float32* = r->prof + (int64)MYTHIC_TILE;
-  var bw: int32 = b.w - b.x;
-  for i: int32 in 0..bw {
-    var x: int32 = b.x + i;
-    cl[i] = prof_at(pl, x - gl);
-    cr[i] = prof_at(pr, gr - x);
+  var ttr: MythicShadowTab = ttl;
+  if (qtr != qtl || fxr != fxl) { ttr = mythic_shadow_corner(cache, qtr, sq, fxr, fyt); }
+  var tbr: MythicShadowTab = ttr;
+  if (qbr != qtr || fyb != fyt) { tbr = mythic_shadow_corner(cache, qbr, sq, fxr, fyb); }
+  var tbl: MythicShadowTab = ttl;
+  if (qbl != qtl || fyb != fyt) { tbl = mythic_shadow_corner(cache, qbl, sq, fxl, fyb); }
+  // middle columns, past every corner tile and edge profile, have one alpha per row
+  var m0: int32 = mythic_maxi(gl + mythic_maxi(Stl, Sbl), b.x);
+  var m1: int32 = mythic_mini(gr + 1 - mythic_maxi(Str, Sbr), b.w);
+  if (m1 <= m0) {
+    m0 = b.w;
+    m1 = b.w;
   }
+  var cl: float32* = r->prof - (int64)b.x;
+  var cr: float32* = cl + (int64)MYTHIC_TILE;
+  for x: int32 in b.x..b.w {
+    if (x >= m0 && x < m1) { continue; }
+    cl[x] = 0.0;
+    if (x - gl >= pl.w) { cl[x] = 1.0; }
+    else if (x >= gl) { cl[x] = pl.a[x - gl]; }
+    cr[x] = 0.0;
+    if (gr - x >= pr.w) { cr[x] = 1.0; }
+    else if (x <= gr) { cr[x] = pr.a[gr - x]; }
+  }
+  var lanes: uint64 = color_lanes(color);
   for y: int32 in b.y..b.h {
     var row: uint32* = fb.px + (int64)y * (int64)fb.stride;
     var jt: int32 = y - gt;
     var jb: int32 = gb - y;
+    if (jt < 0 || jb < 0) { continue; }
     var rt: float32 = prof_at(pt, jt);
     var rb: float32 = prof_at(pb, jb);
     var vv: float32 = rt * rb;
@@ -582,26 +830,48 @@ fn draw_shadow(
         h1 = b.w;
       }
     }
-    // middle columns, past every corner tile and edge profile, are vv
-    var m0: int32 = gl + mythic_maxi(Stl, Sbl);
-    var m1: int32 = gr + 1 - mythic_maxi(Str, Sbr);
-    m0 = mythic_maxi(m0, b.x);
-    m1 = mythic_mini(m1, b.w);
     if (m1 > m0) {
       var av: uint32 = (uint32)(int32)(ca * vv + 0.5);
       if (h1 > h0 && h0 < m1 && h1 > m0) {
-        span(row + (int64)m0, mythic_maxi(mythic_mini(h0, m1), m0) - m0, color, av);
-        var t0: int32 = mythic_mini(mythic_maxi(h1, m0), m1);
-        span(row + (int64)t0, m1 - t0, color, av);
+        span_box(row + (int64)m0, 0, mythic_maxi(h0, m0) - m0, 1, color, av);
+        var t0: int32 = mythic_mini(h1, m1);
+        span_box(row + (int64)t0, 0, m1 - t0, 1, color, av);
       } else {
-        span(row + (int64)m0, m1 - m0, color, av);
+        span_box(row + (int64)m0, 0, m1 - m0, 1, color, av);
       }
-    } else {
-      m0 = b.w;
-      m1 = b.w;
     }
-    var x: int32 = b.x;
-    while (x < b.w) {
+    // columns [gl, x0) read a left corner tile, [x1, gr] a right one, between them the profiles
+    var x0: int32 = gl;
+    var tl: float32* = cl;
+    var kl: float32 = 0.0;
+    if (jt < Stl) {
+      x0 = gl + Stl;
+      tl = ttl.a + (int64)jt * (int64)Stl - (int64)gl;
+      kl = rb;
+    } else if (jb < Sbl) {
+      x0 = gl + Sbl;
+      tl = tbl.a + (int64)jb * (int64)Sbl - (int64)gl;
+      kl = rt;
+    }
+    var x1: int32 = gr + 1;
+    var tr: float32* = cr;
+    var kr: float32 = 0.0;
+    if (jt < Str) {
+      x1 = gr + 1 - Str;
+      tr = ttr.a + (int64)(Str + jt) * (int64)Str - (int64)x1;
+      kr = rb;
+    } else if (jb < Sbr) {
+      x1 = gr + 1 - Sbr;
+      tr = tbr.a + (int64)(Sbr + jb) * (int64)Sbr - (int64)x1;
+      kr = rt;
+    }
+    if (x1 < x0) {
+      if (jt < Stl) { x1 = x0; }
+      else { x0 = x1; }
+    }
+    var x: int32 = mythic_maxi(b.x, gl);
+    var xe: int32 = mythic_mini(b.w, gr + 1);
+    while (x < xe) {
       if (x >= m0 && x < m1) {
         x = m1;
         continue;
@@ -610,19 +880,34 @@ fn draw_shadow(
         x = h1;
         continue;
       }
-      var i: int32 = x - b.x;
-      x = x + 1;
-      var il: int32 = i + b.x - gl;
-      var ir: int32 = gr - (i + b.x);
-      var v: float32 = 0.0;
-      if (il < 0 || ir < 0 || jt < 0 || jb < 0) { continue; }
-      if (jt < Stl && il < Stl) { v = ttl.a[(int64)jt * (int64)Stl + (int64)il] * cr[i] * rb; }
-      else if (jt < Str && ir < Str) { v = ttr.a[(int64)jt * (int64)Str + (int64)ir] * cl[i] * rb; }
-      else if (jb < Sbr && ir < Sbr) { v = tbr.a[(int64)jb * (int64)Sbr + (int64)ir] * cl[i] * rt; }
-      else if (jb < Sbl && il < Sbl) { v = tbl.a[(int64)jb * (int64)Sbl + (int64)il] * cr[i] * rt; }
-      else { v = cl[i] * cr[i] * vv; }
-      var a: uint32 = (uint32)(int32)(ca * v + 0.5);
-      if (a > (uint32)0) { row[i + b.x] = blend1(row[i + b.x], color, a); }
+      var e: int32 = xe;
+      if (x < m0) { e = mythic_mini(e, m0); }
+      if (x < h0) { e = mythic_mini(e, h0); }
+      var t: float32* = cl;
+      var q: float32* = cr;
+      var k: float32 = vv;
+      if (x < x0) {
+        e = mythic_mini(e, x0);
+        t = tl;
+        k = kl;
+      } else if (x >= x1) {
+        t = tr;
+        q = cl;
+        k = kr;
+      } else {
+        e = mythic_mini(e, x1);
+      }
+      shadow_run(
+        row + (int64)x,
+        r->alpha,
+        t + (int64)x,
+        q + (int64)x,
+        e - x,
+        k,
+        ca,
+        lanes
+      );
+      x = e;
     }
   }
 }
@@ -748,6 +1033,21 @@ fn draw_path_stroke(
   }
 }
 
+fn cover_table(r: MythicRenderer*, ca: int32, darken: bool) -> uint8* {
+  var key: int32 = ca;
+  if (darken) { key = key + 256; }
+  if (key == r->cover_key) { return r->cover; }
+  r->cover_key = key;
+  var t: uint8* = r->cover;
+  var g: uint8* = r->gamma;
+  for i: int32 in 0..256 {
+    var v: int32 = i;
+    if (darken) { v = (int32)g[i]; }
+    t[i] = (uint8)((v * ca + 127) / 255);
+  }
+  return t;
+}
+
 fn draw_glyphs(
   r: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -766,15 +1066,15 @@ fn draw_glyphs(
   var gxmax: float32 = (float32)t->x_max * sc + 1.0;
   var gymax: float32 = (float32)t->y_max * sc + 1.0;
   var gymin: float32 = (float32)t->y_min * sc - 1.0;
-  var ca: uint32 = c->color >> (uint32)24;
-  var darken: bool = c->b != 0.0;
-  var lut: uint8* = r->gamma;
+  var cover: uint8* = cover_table(r, (int32)(c->color >> (uint32)24), c->b != 0.0);
   var cache: MythicGlyphCache* = &f->glyphs;
   var fbx0: float32 = (float32)b.x;
   var fbx1: float32 = (float32)b.w;
   var fby0: float32 = (float32)b.y;
   var fby1: float32 = (float32)b.h;
-  var color: uint32 = c->color;
+  var solid: uint32 = c->color | (uint32)0xFF000000;
+  var lanes: uint64 = color_lanes(c->color);
+  var m: uint64 = LANES;
   for k: int32 in 0..c->count {
     var gp: MythicGlyphPos = dl->glyphs.data[(int64)(c->first + k)];
     if (gp.x + gxmax < fbx0 || gp.x + gxmin > fbx1) { continue; }
@@ -795,20 +1095,27 @@ fn draw_glyphs(
     var y0: int32 = mythic_maxi(gy0, b.y);
     var y1: int32 = mythic_mini(gy0 + e.h, b.h);
     if (x0 >= x1 || y0 >= y1) { continue; }
-    var src: uint8* = cache->pages.data[e.page].px;
+    var srow: uint8* = cache->pages.data[e.page].px +
+        (int64)(e.y + y0 - gy0) * (int64)MYTHIC_ATLAS_SIZE + (int64)(e.x + x0 - gx0);
+    var drow: uint32* = fb.px + (int64)y0 * (int64)fb.stride + (int64)x0;
+    var gw: int64 = (int64)(x1 - x0);
     for y: int32 in y0..y1 {
-      var srow: uint8* = src + (int64)(e.y + y - gy0) * (int64)MYTHIC_ATLAS_SIZE +
-          (int64)(e.x - gx0);
-      var drow: uint32* = fb.px + (int64)y * (int64)fb.stride;
-      for x: int32 in x0..x1 {
-        var cv: uint32 = (uint32)srow[x];
-        if (cv != (uint32)0) {
-          if (darken) { cv = (uint32)lut[cv]; }
-          var a: uint32 = (cv * ca + (uint32)127) / (uint32)255;
-          if (a >= (uint32)255) { drow[x] = color | (uint32)0xFF000000; }
-          else if (a > (uint32)0) { drow[x] = blend1(drow[x], color, a); }
+      for x: int64 in 0..gw {
+        var cv: int64 = (int64)srow[x];
+        if (cv != 0) {
+          var a: uint64 = (uint64)cover[cv];
+          if (a == (uint64)255) { drow[x] = solid; }
+          else {
+            var d: uint64 = (uint64)drow[x];
+            d = (d | (d << (uint64)24)) & m;
+            d = lanes * a + d * ((uint64)255 - a) + LANE_HALF;
+            d = ((d + ((d >> (uint64)8) & m)) >> (uint64)8) & m;
+            drow[x] = (uint32)(d | (d >> (uint64)24));
+          }
         }
       }
+      srow = srow + (int64)MYTHIC_ATLAS_SIZE;
+      drow = drow + (int64)fb.stride;
     }
   }
 }
@@ -817,11 +1124,14 @@ export fn mythic_renderer_create(f: MythicFonts*, im: MythicImages*) -> MythicRe
   var r: MythicRenderer* = new MythicRenderer;
   r->fonts = f;
   r->images = im;
-  r->gamma = (uint8*)malloc(256);
+  r->gamma = (uint8*)mythic_malloc(256);
+  r->cover = (uint8*)mythic_malloc(256);
+  r->cover_key = -1;
   var T2: int64 = (int64)MYTHIC_TILE * (int64)MYTHIC_TILE;
-  r->cov = (float32*)malloc(T2 * 4);
-  r->prof = (float32*)malloc((int64)MYTHIC_TILE * 16);
-  r->layer = (uint32*)malloc(T2 * 4);
+  r->cov = (float32*)mythic_malloc(T2 * 4);
+  r->prof = (float32*)mythic_malloc((int64)MYTHIC_TILE * 16);
+  r->alpha = (uint32*)mythic_malloc((int64)MYTHIC_TILE * 4);
+  r->layer = (uint32*)mythic_malloc(T2 * 4);
   for i: int32 in 0..256 {
     var v: float32 = mythic_powf((float32)i / 255.0, 1.0 / 1.25);
     r->gamma[i] = (uint8)mythic_clampi(mythic_iround(v * 255.0), 0, 255);
@@ -856,13 +1166,22 @@ fn hmix(h: uint64, v: uint64) -> uint64 {
   return x ^ (x >> (uint64)29);
 }
 
-fn cmd_hash(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*) -> uint64 {
+fn clip_hash(dl: MythicDrawList*, ci: int32) -> uint64 {
   var h: uint64 = 0x243F6A8885A308D3;
-  var w: uint64* = (uint64*)c;
-  for i: int32 in 0..10 { h = hmix(h, w[i]); }
-  var ns: int32 = mythic_dl_clip_shape_count(dl, c->clip);
-  var cl: uint32* = (uint32*)&dl->clips.data[(int64)(c->clip - ns)];
+  var ns: int32 = mythic_dl_clip_shape_count(dl, ci);
+  var cl: uint32* = (uint32*)&dl->clips.data[(int64)(ci - ns)];
   for i: int32 in 0..5 * (ns + 1) { h = hmix(h, (uint64)cl[i]); }
+  return h;
+}
+
+// seed is the clip's hash
+fn cmd_hash(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*, seed: uint64) -> uint64 {
+  var h: uint64 = seed;
+  var w: uint64* = (uint64*)c;
+  for i: int32 in 0..10 {
+    h = (h ^ w[i]) * (uint64)0x9E3779B97F4A7C15;
+    h = h ^ (h >> (uint64)29);
+  }
   if (c->kind == MYTHIC_CMD_IMAGE) {
     var im: MythicImage* = mythic_images_get(r->images, c->res);
     if (im != 0) { h = hmix(h, (uint64)im->gen * (uint64)0x100000001 + (uint64)(int64)c->res); }
@@ -872,7 +1191,8 @@ fn cmd_hash(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*) -> uint64 {
     var n: int32 = c->count * 3;
     var i: int32 = 0;
     while (i + 1 < n) {
-      h = hmix(h, (uint64)gw[i] | ((uint64)gw[i + 1] << (uint64)32));
+      h = (h ^ *(uint64*)(gw + (int64)i)) * (uint64)0x9E3779B97F4A7C15;
+      h = h ^ (h >> (uint64)29);
       i = i + 2;
     }
     if (i < n) { h = hmix(h, (uint64)gw[i]); }
@@ -884,8 +1204,19 @@ fn cmd_hash(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*) -> uint64 {
   return h;
 }
 
-// clipped device box of a command as x0 y0 x1 y1 in x y w h, empty when x0 >= x1
-fn cmd_box(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*) -> MythicRectI {
+// a clip's device box cut to the screen, as x0 y0 x1 y1 in x y w h
+fn clip_box(r: MythicRenderer*, cl: MythicClip) -> MythicRectI {
+  var b: MythicRectI = {
+    x: mythic_maxi(mythic_iround(cl.x), 0),
+    y: mythic_maxi(mythic_iround(cl.y), 0),
+    w: mythic_mini(mythic_iround(cl.x + cl.w), r->w),
+    h: mythic_mini(mythic_iround(cl.y + cl.h), r->h)
+  };
+  return b;
+}
+
+// device box of a command inside clip box cb, as x0 y0 x1 y1 in x y w h, empty when x0 >= x1
+fn cmd_box(c: MythicCmd*, cb: MythicRectI) -> MythicRectI {
   var x0: float32 = c->x;
   var y0: float32 = c->y;
   var x1: float32 = c->x + c->w;
@@ -902,16 +1233,12 @@ fn cmd_box(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*) -> MythicRect
     x1 = x1 + 1.0;
     y1 = y1 + 1.0;
   }
-  var cl: MythicClip = dl->clips.data[(int64)c->clip];
-  var b: MythicRectI;
-  b.x = mythic_maxi(ifloor(x0), mythic_iround(cl.x));
-  b.y = mythic_maxi(ifloor(y0), mythic_iround(cl.y));
-  b.w = mythic_mini(iceil(x1), mythic_iround(cl.x + cl.w));
-  b.h = mythic_mini(iceil(y1), mythic_iround(cl.y + cl.h));
-  b.x = mythic_maxi(b.x, 0);
-  b.y = mythic_maxi(b.y, 0);
-  b.w = mythic_mini(b.w, r->w);
-  b.h = mythic_mini(b.h, r->h);
+  var b: MythicRectI = {
+    x: mythic_maxi(ifloor(x0), cb.x),
+    y: mythic_maxi(ifloor(y0), cb.y),
+    w: mythic_mini(iceil(x1), cb.w),
+    h: mythic_mini(iceil(y1), cb.h)
+  };
   return b;
 }
 
@@ -958,6 +1285,26 @@ fn box_hits_corners(s: RShape*, b: MythicRectI) -> bool {
   return false;
 }
 
+fn clip_hits_corners(dl: MythicDrawList*, ci: int32, b: MythicRectI) -> bool {
+  for i: int32 in 0..mythic_dl_clip_shape_count(dl, ci) {
+    var s: RShape = clip_rshape(mythic_dl_clip_shape(dl, ci, i));
+    if (box_hits_corners(&s, b)) { return true; }
+  }
+  return false;
+}
+
+// an opaque fill over the whole tile hides every command before it
+fn hides_tile(r: MythicRenderer*, dl: MythicDrawList*, ci: int32, tb: MythicRectI) -> bool {
+  var c: MythicCmd* = &dl->cmds.data[(int64)ci];
+  if (c->kind != MYTHIC_CMD_FILL || (c->color >> (uint32)24) != (uint32)255) { return false; }
+  var b: MythicRectI = r->boxes.data[(int64)ci];
+  if (b.x > tb.x || b.y > tb.y || b.w < tb.w || b.h < tb.h) { return false; }
+  var s: RShape = make_shape(c->x, c->y, c->w, c->h, c->radii);
+  if (s.x0 > (float32)tb.x || s.y0 > (float32)tb.y) { return false; }
+  if (s.x1 < (float32)tb.w || s.y1 < (float32)tb.h) { return false; }
+  return !box_hits_corners(&s, tb) && !clip_hits_corners(dl, c->clip, tb);
+}
+
 fn draw_cmd(
   r: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -973,16 +1320,11 @@ fn draw_cmd(
   b.w = mythic_mini(cb.w, tb.w);
   b.h = mythic_mini(cb.h, tb.h);
   if (b.x >= b.w || b.y >= b.h) { return; }
-  var ns: int32 = mythic_dl_clip_shape_count(dl, c->clip);
-  var masked: bool = false;
-  for i: int32 in 0..ns {
-    var s: RShape = clip_rshape(mythic_dl_clip_shape(dl, c->clip, i));
-    if (box_hits_corners(&s, b)) { masked = true; }
-  }
-  if (!masked) {
+  if (!clip_hits_corners(dl, c->clip, b)) {
     draw_kind(r, fb, dl, ci, c, b, false);
     return;
   }
+  var ns: int32 = mythic_dl_clip_shape_count(dl, c->clip);
   // rounded clip: draw into a transparent tile layer, then composite through the clip mask
   var T: int32 = MYTHIC_TILE;
   var lfb: MythicFramebuffer = {
@@ -991,10 +1333,7 @@ fn draw_cmd(
     h: fb.h,
     stride: T
   };
-  for y: int32 in b.y..b.h {
-    var lrow: uint32* = lfb.px + (int64)y * (int64)T;
-    for x: int32 in b.x..b.w { lrow[x] = (uint32)0; }
-  }
+  fill_box(lfb.px + (int64)b.y * (int64)T + (int64)b.x, T, b.w - b.x, b.h - b.y, 0);
   draw_kind(r, lfb, dl, ci, c, b, true);
   for y: int32 in b.y..b.h {
     var lrow2: uint32* = lfb.px + (int64)y * (int64)T;
@@ -1031,38 +1370,41 @@ fn damage_pass(
   var nt: int32 = r->ntiles;
   var cur: uint64* = r->hash_b;
   var prev: uint64* = r->hash_a;
-  for i: int32 in 0..nt {
-    cur[i] = (uint64)0x9E3779B97F4A7C15;
-    r->tile_start[i] = 0;
-  }
-  r->tile_start[nt] = 0;
+  for i: int32 in 0..nt { cur[i] = (uint64)0x9E3779B97F4A7C15; }
   mythic_vec_clear<MythicRectI>(&r->boxes);
   var ncmd: int32 = (int32)dl->cmds.len;
+  var clip: int32 = -1;
+  var cb: MythicRectI;
+  var seed: uint64 = 0;
   for ci: int32 in 0..ncmd {
     var c: MythicCmd* = &dl->cmds.data[(int64)ci];
-    var b: MythicRectI = cmd_box(r, dl, c);
+    if (c->clip != clip) {
+      clip = c->clip;
+      cb = clip_box(r, dl->clips.data[(int64)clip]);
+      seed = clip_hash(dl, clip);
+    }
+    var b: MythicRectI = cmd_box(c, cb);
     mythic_vec_push<MythicRectI>(&r->boxes, b);
     if (b.x >= b.w || b.y >= b.h) { continue; }
-    var h: uint64 = cmd_hash(r, dl, c);
+    var h: uint64 = cmd_hash(r, dl, c, seed);
     var tx0: int32 = b.x / T;
     var tx1: int32 = (b.w - 1) / T;
     var ty0: int32 = b.y / T;
     var ty1: int32 = (b.h - 1) / T;
     for ty: int32 in ty0..ty1 + 1 {
+      var hrow: uint64* = cur + (int64)(ty * tw);
       for tx: int32 in tx0..tx1 + 1 {
-        var ti: int32 = ty * tw + tx;
-        cur[ti] = hmix(cur[ti], h);
-        r->tile_start[ti + 1] += 1;
+        var x: uint64 = (hrow[tx] ^ h) * (uint64)0x9E3779B97F4A7C15;
+        hrow[tx] = x ^ (x >> (uint64)29);
       }
     }
   }
   var ndirty: int32 = 0;
+  var dirty: uint8* = r->dirty_tiles;
   for ti: int32 in 0..nt {
-    r->dirty_tiles[ti] = (uint8)0;
-    if (force || cur[ti] != prev[ti]) {
-      r->dirty_tiles[ti] = (uint8)1;
-      ndirty = ndirty + 1;
-    }
+    var changed: bool = force || cur[ti] != prev[ti];
+    dirty[ti] = (uint8)changed;
+    if (changed) { ndirty = ndirty + 1; }
   }
   return ndirty;
 }
@@ -1076,6 +1418,7 @@ fn damage_finish(r: MythicRenderer*, ndirty: int32) -> int32 {
   r->hash_a = cur;
   r->have_prev = true;
   mythic_vec_clear<MythicRectI>(&r->dirty);
+  if (ndirty == 0) { return 0; }
   var row_begin: int64 = 0;
   for ty: int32 in 0..r->th {
     var this_row: int64 = r->dirty.len;
@@ -1117,6 +1460,63 @@ fn damage_finish(r: MythicRenderer*, ndirty: int32) -> int32 {
   return (int32)r->dirty.len;
 }
 
+// tile ti's commands become bins[tile_start[ti] .. tile_start[ti + 1]], empty for clean tiles
+fn bin_dirty(r: MythicRenderer*, ncmd: int32) {
+  var T: int32 = MYTHIC_TILE;
+  var tw: int32 = r->tw;
+  var nt: int32 = r->ntiles;
+  var start: int32* = r->tile_start;
+  var fill: int32* = r->tile_fill;
+  var dirty: uint8* = r->dirty_tiles;
+  // tile bounds of the dirty tiles, inclusive
+  var dx0: int32 = tw;
+  var dx1: int32 = -1;
+  var dy0: int32 = r->th;
+  var dy1: int32 = -1;
+  for ti: int32 in 0..nt {
+    fill[ti] = 0;
+    if (dirty[ti] != (uint8)0) {
+      dx0 = mythic_mini(dx0, ti % tw);
+      dx1 = mythic_maxi(dx1, ti % tw);
+      dy0 = mythic_mini(dy0, ti / tw);
+      dy1 = ti / tw;
+    }
+  }
+  var px0: int32 = dx0 * T;
+  var px1: int32 = (dx1 + 1) * T;
+  var py0: int32 = dy0 * T;
+  var py1: int32 = (dy1 + 1) * T;
+  for pass: int32 in 0..2 {
+    var bins: int32* = r->bins.data;
+    for ci: int32 in 0..ncmd {
+      var b: MythicRectI* = &r->boxes.data[(int64)ci];
+      if (b->x >= px1 || b->w <= px0 || b->y >= py1 || b->h <= py0) { continue; }
+      if (b->x >= b->w || b->y >= b->h) { continue; }
+      var tx0: int32 = mythic_maxi(b->x / T, dx0);
+      var tx1: int32 = mythic_mini((b->w - 1) / T, dx1);
+      var ty0: int32 = mythic_maxi(b->y / T, dy0);
+      var ty1: int32 = mythic_mini((b->h - 1) / T, dy1);
+      for ty: int32 in ty0..ty1 + 1 {
+        for ti: int32 in ty * tw + tx0..ty * tw + tx1 + 1 {
+          if (dirty[ti] == (uint8)0) { continue; }
+          if (pass == 1) { bins[fill[ti]] = ci; }
+          fill[ti] += 1;
+        }
+      }
+    }
+    if (pass == 1) { break; }
+    var sum: int32 = 0;
+    for i: int32 in 0..nt {
+      start[i] = sum;
+      sum = sum + fill[i];
+      fill[i] = start[i];
+    }
+    start[nt] = sum;
+    mythic_vec_reserve<int32>(&r->bins, (int64)sum + 1);
+    r->bins.len = (int64)sum;
+  }
+}
+
 /// returns the number of dirty rects. force_full redraws every tile.
 export fn mythic_renderer_render(
   r: MythicRenderer*,
@@ -1126,31 +1526,11 @@ export fn mythic_renderer_render(
 ) -> int32 {
   if (r->shadows.bytes > MYTHIC_SHADOW_CACHE_MAX) { mythic_shadow_cache_clear(&r->shadows); }
   var ndirty: int32 = damage_pass(r, dl, fb.w, fb.h, force_full);
+  if (ndirty == 0) { return damage_finish(r, 0); }
   var T: int32 = MYTHIC_TILE;
   var tw: int32 = r->tw;
   var nt: int32 = r->ntiles;
-  var ncmd: int32 = (int32)dl->cmds.len;
-  for i: int32 in 0..nt {
-    r->tile_start[i + 1] += r->tile_start[i];
-    r->tile_fill[i] = r->tile_start[i];
-  }
-  mythic_vec_reserve<int32>(&r->bins, (int64)r->tile_start[nt] + 1);
-  r->bins.len = (int64)r->tile_start[nt];
-  for ci: int32 in 0..ncmd {
-    var b: MythicRectI = r->boxes.data[(int64)ci];
-    if (b.x >= b.w || b.y >= b.h) { continue; }
-    var tx0: int32 = b.x / T;
-    var tx1: int32 = (b.w - 1) / T;
-    var ty0: int32 = b.y / T;
-    var ty1: int32 = (b.h - 1) / T;
-    for ty: int32 in ty0..ty1 + 1 {
-      for tx: int32 in tx0..tx1 + 1 {
-        var ti: int32 = ty * tw + tx;
-        r->bins.data[(int64)r->tile_fill[ti]] = ci;
-        r->tile_fill[ti] += 1;
-      }
-    }
-  }
+  bin_dirty(r, (int32)dl->cmds.len);
   for ti: int32 in 0..nt {
     if (r->dirty_tiles[ti] == (uint8)0) { continue; }
     var tb: MythicRectI;
@@ -1161,12 +1541,12 @@ export fn mythic_renderer_render(
     var s: int32 = r->tile_start[ti];
     var e: int32 = r->tile_start[ti + 1];
     if (s == e) {
-      for y: int32 in tb.y..tb.h {
-        var row: uint32* = fb.px + (int64)y * (int64)fb.stride;
-        for x: int32 in tb.x..tb.w { row[x] = (uint32)0xFF000000; }
-      }
+      var tp: uint32* = fb.px + (int64)tb.y * (int64)fb.stride + (int64)tb.x;
+      fill_box(tp, fb.stride, tb.w - tb.x, tb.h - tb.y, 0xFF000000);
     }
-    for k: int32 in s..e { draw_cmd(r, fb, dl, r->bins.data[(int64)k], tb); }
+    var k0: int32 = e - 1;
+    while (k0 > s && !hides_tile(r, dl, r->bins.data[(int64)k0], tb)) { k0 = k0 - 1; }
+    for k: int32 in mythic_maxi(k0, s)..e { draw_cmd(r, fb, dl, r->bins.data[(int64)k], tb); }
   }
   return damage_finish(r, ndirty);
 }
@@ -1210,8 +1590,10 @@ export fn mythic_renderer_destroy(r: MythicRenderer*) {
   mythic_shadow_cache_free(&r->shadows);
   if (r->acc.acc != 0) { free((rawptr)r->acc.acc); }
   free((rawptr)r->gamma);
+  free((rawptr)r->cover);
   free((rawptr)r->cov);
   free((rawptr)r->prof);
+  free((rawptr)r->alpha);
   free((rawptr)r->layer);
   free((rawptr)r);
 }

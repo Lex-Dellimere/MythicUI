@@ -1,0 +1,283 @@
+// platform events to one frame of input, drags and key queries
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_utf8";
+import "mythic_ui";
+
+export fn mythic_ctx_input_begin(ui: MythicUi*) {
+  for i: int32 in 0..4 {
+    ui->in.mouse_pressed[i] = false;
+    ui->in.mouse_released[i] = false;
+  }
+  ui->in.wheel.x = 0.0;
+  ui->in.wheel.y = 0.0;
+  ui->in.wheel_px.x = 0.0;
+  ui->in.wheel_px.y = 0.0;
+  mythic_vec_clear<MythicKeyEvent>(&ui->in.keys);
+  mythic_vec_clear<uint32>(&ui->in.text);
+  ui->in.key_downs = 0;
+  ui->in.moved = false;
+  drop_clear(ui);
+}
+
+fn drop_clear(ui: MythicUi*) {
+  if (ui->dropped.data != 0) { free(ui->dropped.data); }
+  ui->dropped.data = (uint8*)0;
+  ui->dropped.len = 0;
+}
+
+fn drop_event(ui: MythicUi*, ev: MythicEvent*, s: float32) {
+  ui->drop_over = ev->kind == MYTHIC_EV_DROP_MOVE;
+  ui->in.mouse_inside = ev->kind != MYTHIC_EV_DROP_LEAVE;
+  if (ev->kind == MYTHIC_EV_DROP_LEAVE) { return; }
+  ui->in.mouse.x = ev->x / s;
+  ui->in.mouse.y = ev->y / s;
+  if (ev->kind != MYTHIC_EV_DROP || ui->plat->take_drop == 0) { return; }
+  drop_clear(ui);
+  ui->plat->take_drop(ui->plat->self, &ui->dropped);
+}
+
+fn button_changed(ui: MythicUi*) -> bool {
+  for i: int32 in 0..4 { if (ui->in.mouse_pressed[i] || ui->in.mouse_released[i]) { return true; } }
+  return false;
+}
+
+fn any_button_down(ui: MythicUi*) -> bool {
+  for i: int32 in 0..4 { if (ui->in.mouse_down[i]) { return true; } }
+  return false;
+}
+
+fn scaled(p: MythicVec2, f: float32) -> MythicVec2 {
+  var o: MythicVec2 = { x: p.x * f, y: p.y * f };
+  return o;
+}
+
+fn key_push(ui: MythicUi*, key: int32, mods: int32, repeat: bool) {
+  var k: MythicKeyEvent = { key: key, mods: mods, repeat: repeat };
+  mythic_vec_push<MythicKeyEvent>(&ui->in.keys, k);
+  ui->in.key_downs = ui->in.key_downs + 1;
+}
+
+/// takes one button change per frame, so a press hit-tests where it happened. It returns false
+/// when the event must wait for the next frame, and the caller keeps it.
+export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
+  var k: int32 = ev->kind;
+  var s: float32 = ui->scale;
+  if (s <= 0.0) { s = 1.0; }
+  if (k == MYTHIC_EV_MOUSE_MOVE) {
+    if (button_changed(ui)) { return false; }
+    ui->in.mouse.x = ev->x / s;
+    ui->in.mouse.y = ev->y / s;
+    ui->in.mouse_inside = true;
+    ui->in.moved = true;
+  } else if (k == MYTHIC_EV_MOUSE_DOWN || k == MYTHIC_EV_MOUSE_UP) {
+    var b: int32 = ev->button;
+    if (b < 1 || b > 3) { return true; }
+    if (ui->in.mouse_pressed[b] || ui->in.mouse_released[b]) { return false; }
+    if (ui->in.moved && any_button_down(ui)) { return false; }
+    ui->in.mouse.x = ev->x / s;
+    ui->in.mouse.y = ev->y / s;
+    ui->in.mouse_inside = true;
+    ui->in.mods = ev->mods;
+    if (k == MYTHIC_EV_MOUSE_DOWN) {
+      ui->alt_alone = false;
+      if (ui->in.mouse_down[b]) { return true; }
+      ui->in.mouse_down[b] = true;
+      ui->in.mouse_pressed[b] = true;
+      if (b == 1) {
+        var t: int64 = ev->time_us;
+        if (t == 0) { t = ui->time_us; }
+        var dx: float32 = ui->in.mouse.x - ui->last_click_pos.x;
+        var dy: float32 = ui->in.mouse.y - ui->last_click_pos.y;
+        if (ui->click_count > 0 && t - ui->last_click_us < 400000 && dx * dx + dy * dy <= 16.0) {
+          ui->click_count = ui->click_count + 1;
+        } else {
+          ui->click_count = 1;
+        }
+        ui->last_click_us = t;
+        ui->last_click_pos = ui->in.mouse;
+      }
+    } else {
+      if (!ui->in.mouse_down[b]) { return true; }
+      ui->in.mouse_down[b] = false;
+      ui->in.mouse_released[b] = true;
+    }
+  } else if (k == MYTHIC_EV_WHEEL) {
+    var wx: float32 = ev->wheel_x;
+    var wy: float32 = ev->wheel_y;
+    if ((ev->mods & MYTHIC_MOD_SHIFT) != 0 && wx == 0.0) {
+      wx = -wy;
+      wy = 0.0;
+    }
+    if (ev->precise) {
+      ui->in.wheel_px.x = ui->in.wheel_px.x + wx / s;
+      ui->in.wheel_px.y = ui->in.wheel_px.y + wy / s;
+    } else {
+      ui->in.wheel.x = ui->in.wheel.x + wx;
+      ui->in.wheel.y = ui->in.wheel.y + wy;
+    }
+  } else if (k == MYTHIC_EV_KEY_DOWN) {
+    // Tab is handled at frame begin, so it waits behind keys and text already fed
+    if (ev->key == MYTHIC_KEY_TAB && (ui->in.keys.len > 0 || ui->in.text.len > 0)) { return false; }
+    ui->in.mods = ev->mods;
+    if (ev->key == MYTHIC_KEY_ALT) {
+      if (!ev->repeat) { ui->alt_alone = (ev->mods & ~MYTHIC_MOD_ALT) == 0; }
+      return true;
+    }
+    ui->alt_alone = false;
+    key_push(ui, ev->key, ev->mods, ev->repeat);
+  } else if (k == MYTHIC_EV_KEY_UP) {
+    ui->in.mods = ev->mods;
+    if (ev->key == MYTHIC_KEY_ALT && ui->alt_alone) {
+      ui->alt_alone = false;
+      key_push(ui, MYTHIC_KEY_ALT, 0, false);
+    }
+  } else if (k == MYTHIC_EV_TEXT) {
+    // text is applied before keys, so text typed after an editing key waits a frame
+    for i: int64 in 0..ui->in.keys.len {
+      var ke: MythicKeyEvent = ui->in.keys.data[i];
+      if (ke.key >= 256 || (ke.mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) != 0) {
+        return false;
+      }
+    }
+    mythic_vec_push<uint32>(&ui->in.text, ev->codepoint);
+  } else if (k == MYTHIC_EV_RESIZE) {
+    ui->dev_w = ev->width;
+    ui->dev_h = ev->height;
+    ui->size.x = (float32)ev->width / s;
+    ui->size.y = (float32)ev->height / s;
+  } else if (k == MYTHIC_EV_SCALE) {
+    if (ev->scale > 0.0) {
+      var f: float32 = s / ev->scale;
+      ui->in.mouse = scaled(ui->in.mouse, f);
+      ui->mouse_prev = scaled(ui->mouse_prev, f);
+      ui->last_click_pos = scaled(ui->last_click_pos, f);
+      ui->scale = ev->scale;
+      ui->size.x = (float32)ui->dev_w / ev->scale;
+      ui->size.y = (float32)ui->dev_h / ev->scale;
+    }
+  } else if (k == MYTHIC_EV_MOUSE_LEAVE) {
+    if (button_changed(ui)) { return false; }   // a click just before leaving still lands
+    ui->in.mouse_inside = false;
+  } else if (k == MYTHIC_EV_FOCUS_OUT) {
+    ui->in.mouse_inside = false;
+    ui->alt_alone = false;
+    ui->deactivated = true;
+    ui->in.mods = 0;
+    for i: int32 in 0..4 { ui->in.mouse_down[i] = false; }
+  } else if (k == MYTHIC_EV_MODS) {
+    // keys and clicks of this frame are still read with the modifiers they had
+    if (ui->in.keys.len > 0 || ui->in.text.len > 0 || button_changed(ui)) { return false; }
+    ui->in.mods = ev->mods;
+  } else if (k >= MYTHIC_EV_DROP && k <= MYTHIC_EV_DROP_LEAVE) {
+    if (button_changed(ui)) { return false; }
+    drop_event(ui, ev, s);
+  } else if (k == MYTHIC_EV_FOCUS_IN) {
+    ui->deactivated = false;
+  } else if (k == MYTHIC_EV_CLOSE) {
+    ui->close_requested = true;
+    if (ev->repeat) { ui->close_forced = true; }
+  }
+  return true;
+}
+
+const DRAG_SLOP: float32 = 3.0;
+
+// the first delta past the slop covers all motion since the press
+export fn mythic_ctx_drag_track(ui: MythicUi*) {
+  var from: MythicVec2 = ui->mouse_prev;
+  var now: MythicVec2 = ui->in.mouse;
+  var none: MythicVec2;
+  ui->mouse_prev = now;
+  ui->drag_delta = none;
+  if (ui->active_id == 0 || ui->in.mouse_pressed[1]) {
+    ui->drag_on = false;
+    return;
+  }
+  if (!ui->drag_on) { from = ui->last_click_pos; }
+  var d: MythicVec2 = { x: now.x - from.x, y: now.y - from.y };
+  if (!ui->drag_on && d.x * d.x + d.y * d.y < DRAG_SLOP * DRAG_SLOP) { return; }
+  ui->drag_on = true;
+  ui->drag_delta = d;
+}
+
+/// false while the keyboard belongs to a popup the declaration point is not in
+export fn mythic_ctx_keys_here(ui: MythicUi*) -> bool {
+  if (ui->pop.inert > 0) { return false; }
+  if (ui->pop.keys == 0) { return true; }
+  for i: int64 in 0..ui->pop.scope.len {
+    if (ui->pop.ents.data[ui->pop.scope.data[i]].id == ui->pop.keys) { return true; }
+  }
+  return false;
+}
+
+/// true when `key` was pressed this frame with exactly `mods` (mods < 0 = any)
+export fn mythic_key_pressed(ui: MythicUi*, key: int32, mods: int32) -> bool {
+  if (!mythic_ctx_keys_here(ui)) { return false; }
+  for i: int64 in 0..ui->in.keys.len {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    if (k.key == key && (mods < 0 || k.mods == mods)) { return true; }
+  }
+  return false;
+}
+/// like mythic_key_pressed, but removes the matching key event so later widgets do not see it
+export fn mythic_key_consume(ui: MythicUi*, key: int32, mods: int32) -> bool {
+  if (!mythic_ctx_keys_here(ui)) { return false; }
+  for i: int64 in 0..ui->in.keys.len {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    if (k.key == key && (mods < 0 || k.mods == mods)) {
+      mythic_ctx_key_drop(ui, i);
+      return true;
+    }
+  }
+  return false;
+}
+
+export fn mythic_ctx_key_drop(ui: MythicUi*, at: int64) {
+  ui->in.keys.len = ui->in.keys.len - 1;
+  for i: int64 in at..ui->in.keys.len { ui->in.keys.data[i] = ui->in.keys.data[i + 1]; }
+}
+export fn mythic_edit_clear(ui: MythicUi*) {
+  for i: int32 in 0..32 {
+    if (ui->edit.undo[i].data != 0) { free((rawptr)ui->edit.undo[i].data); }
+  }
+  var z: MythicEditState;
+  ui->edit = z;
+}
+/// consumes this frame's typed text, an arena copy in UTF-8
+export fn mythic_take_text(ui: MythicUi*) -> string {
+  if (!mythic_ctx_keys_here(ui)) { return ""; }
+  var n: int64 = ui->in.text.len;
+  var p: uint8* = (uint8*)mythic_arena_alloc(ui->arena, n * 4 + 1);
+  var o: int64 = 0;
+  for i: int64 in 0..n {
+    var c: uint32 = ui->in.text.data[i];
+    if (c < (uint32)0x80) {
+      p[o] = (uint8)c;
+      o = o + 1;
+    }
+    else if (c < (uint32)0x800) {
+      p[o] = (uint8)((uint32)0xC0 | (c >> 6));
+      p[o + 1] = (uint8)((uint32)0x80 | (c & (uint32)0x3F));
+      o = o + 2;
+    } else if (c < (uint32)0x10000) {
+      p[o] = (uint8)((uint32)0xE0 | (c >> 12));
+      p[o + 1] = (uint8)((uint32)0x80 | ((c >> 6) & (uint32)0x3F));
+      p[o + 2] = (uint8)((uint32)0x80 | (c & (uint32)0x3F));
+      o = o + 3;
+    } else {
+      p[o] = (uint8)((uint32)0xF0 | (c >> 18));
+      p[o + 1] = (uint8)((uint32)0x80 | ((c >> 12) & (uint32)0x3F));
+      p[o + 2] = (uint8)((uint32)0x80 | ((c >> 6) & (uint32)0x3F));
+      p[o + 3] = (uint8)((uint32)0x80 | (c & (uint32)0x3F));
+      o = o + 4;
+    }
+  }
+  p[o] = (uint8)0;
+  mythic_vec_clear<uint32>(&ui->in.text);
+  var s: string;
+  s.chars = (cstring)p;
+  s.length = (int64)o;
+  return s;
+}

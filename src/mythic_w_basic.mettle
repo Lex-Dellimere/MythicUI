@@ -164,6 +164,60 @@ export fn mythic_button(ui: MythicUi*, label: string) -> bool {
   return mythic_button_ex(ui, label, o);
 }
 
+// what a button is drawn on, also used by the select field
+export struct MythicButtonFace {
+  bg: uint32;
+  border: uint32;     // 0 for none
+  highlight: uint32;  // 1 px light edge at the top, 0 for none
+  radius: float32;
+  shadow: bool;
+}
+
+export fn mythic_ctx_paint_face(
+  ui: MythicUi*,
+  p: MythicPainter*,
+  r: MythicRect,
+  f: MythicButtonFace
+) {
+  var rad: MythicCorners = mythic_radius(f.radius);
+  if (f.shadow) {
+    var e: MythicElevLevel = mythic_theme(ui)->elevation.e1;
+    for i: int32 in 0..e.count { mythic_paint_shadow(p, r, rad, e.s[i]); }
+  }
+  if (f.highlight != 0 && (f.bg >> 24) == (uint32)255) {
+    // the highlight color, then the base fill inset by one hairline at the top
+    mythic_paint_fill(p, r, rad, mythic_color_over(f.bg, f.highlight));
+    var hair: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
+    var ir: MythicRect = { x: r.x, y: r.y + hair, w: r.w, h: r.h - hair };
+    mythic_paint_fill(p, ir, rad, f.bg);
+  } else {
+    mythic_paint_fill(p, r, rad, f.bg);
+  }
+  if (f.border != 0) { mythic_paint_stroke(p, r, rad, 1.0, f.border); }
+}
+
+/// hover and press go from 0 to 1
+export fn mythic_ctx_secondary_face(
+  ui: MythicUi*,
+  hover: float32,
+  press: float32
+) -> MythicButtonFace {
+  var c: MythicColors* = &mythic_theme(ui)->colors;
+  var f: MythicButtonFace;
+  f.bg = mythic_color_lerp(
+    mythic_color_lerp(c->btn_secondary_bg, c->btn_secondary_bg_hover, hover),
+    c->btn_secondary_bg_pressed,
+    press
+  );
+  f.border = mythic_color_lerp(
+    mythic_color_lerp(c->btn_secondary_border, c->btn_secondary_border_hover, hover),
+    c->btn_secondary_border_pressed,
+    press
+  );
+  f.highlight = c->highlight_secondary;
+  return f;
+}
+
 struct BtnPaint {
   text: string;
   style: MythicTextStyle;
@@ -171,12 +225,8 @@ struct BtnPaint {
   icon: int32;
   icon_size: float32;
   icon_gap: float32;
-  bg: uint32;
-  border: uint32;
+  face: MythicButtonFace;
   fg: uint32;
-  highlight: uint32;
-  radius: float32;
-  shadow: bool;
   alpha: float32;
   focus: float32;
   focus_color: uint32;
@@ -184,24 +234,9 @@ struct BtnPaint {
 
 fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: BtnPaint* = (BtnPaint*)data;
-  var t: MythicTheme* = mythic_theme(ui);
   var saved: float32 = p->opacity;
   p->opacity = saved * d->alpha;
-  var rad: MythicCorners = mythic_radius(d->radius);
-  if (d->shadow) {
-    var e: MythicElevLevel = t->elevation.e1;
-    for i: int32 in 0..e.count { mythic_paint_shadow(p, r, rad, e.s[i]); }
-  }
-  if (d->highlight != 0 && (d->bg >> 24) == (uint32)255) {
-    // top highlight: the highlight color, then the base fill inset by one hairline at the top
-    mythic_paint_fill(p, r, rad, mythic_color_over(d->bg, d->highlight));
-    var hair: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
-    var ir: MythicRect = { x: r.x, y: r.y + hair, w: r.w, h: r.h - hair };
-    mythic_paint_fill(p, ir, rad, d->bg);
-  } else {
-    mythic_paint_fill(p, r, rad, d->bg);
-  }
-  if (d->border != 0) { mythic_paint_stroke(p, r, rad, 1.0, d->border); }
+  mythic_ctx_paint_face(ui, p, r, d->face);
   var cw: float32 = d->text_w;
   if (d->icon != 0) { cw = cw + d->icon_size + d->icon_gap; }
   var x: float32 = r.x + (r.w - cw) / 2.0;
@@ -217,7 +252,7 @@ fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
     var base: float32 = mythic_paint_control_baseline(p, d->style, r.y, r.h);
     mythic_paint_text_baseline(p, d->text, d->style, x, base, d->fg);
   }
-  mythic_paint_focus_ring(p, r, d->radius, d->focus_color, d->focus);
+  mythic_paint_focus_ring(p, r, d->face.radius, d->focus_color, d->focus);
   p->opacity = saved;
 }
 
@@ -234,7 +269,6 @@ export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) ->
   var d: BtnPaint* = (BtnPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BtnPaint));
   d->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   d->style = cs.text;
-  d->radius = cs.radius;
   var sc: float32 = ui->scale;
   if (sc <= 0.0) { sc = 1.0; }
   if (o.icon_only) { d->text = mythic_arena_str(ui->arena, ""); }
@@ -278,37 +312,26 @@ export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) ->
   d->focus_color = t->colors.focus_ring;
   var c: MythicColors* = &t->colors;
   d->alpha = 1.0;
-  d->shadow = true;
   if (o.variant == MYTHIC_BTN_PRIMARY) {
-    d->bg =
+    d->face.bg =
         mythic_color_lerp(mythic_color_lerp(c->accent, c->accent_hover, h), c->accent_pressed, pr);
     d->fg = c->text_on_accent;
-    d->highlight = c->highlight_accent;
+    d->face.highlight = c->highlight_accent;
   } else if (o.variant == MYTHIC_BTN_DANGER) {
-    d->bg =
+    d->face.bg =
         mythic_color_lerp(mythic_color_lerp(c->danger, c->danger_hover, h), c->danger_pressed, pr);
     d->fg = c->text_on_accent;
-    d->highlight = c->highlight_accent;
+    d->face.highlight = c->highlight_accent;
   } else if (o.variant == MYTHIC_BTN_GHOST) {
     var clear: uint32 = c->bg_hover & (uint32)0x00FFFFFF;
-    d->bg = mythic_color_lerp(mythic_color_lerp(clear, c->bg_hover, h), c->bg_pressed, pr);
+    d->face.bg = mythic_color_lerp(mythic_color_lerp(clear, c->bg_hover, h), c->bg_pressed, pr);
     d->fg = mythic_color_lerp(c->text_secondary, c->text_primary, mythic_maxf(h, pr));
-    d->shadow = false;
   } else {
-    d->bg = mythic_color_lerp(
-      mythic_color_lerp(c->btn_secondary_bg, c->btn_secondary_bg_hover, h),
-      c->btn_secondary_bg_pressed,
-      pr
-    );
-    d->border = mythic_color_lerp(
-      mythic_color_lerp(c->btn_secondary_border, c->btn_secondary_border_hover, h),
-      c->btn_secondary_border_pressed,
-      pr
-    );
+    d->face = mythic_ctx_secondary_face(ui, h, pr);
     d->fg = c->text_primary;
-    d->highlight = c->highlight_secondary;
   }
-  if (ui->disabled_depth > 0) { d->shadow = false; }
+  d->face.radius = cs.radius;
+  d->face.shadow = o.variant != MYTHIC_BTN_GHOST && ui->disabled_depth == 0;
   mythic_end(ui);
   mythic_node_paint(ui, &btn_paint, (rawptr)d);
   if (r.clicked && ui->trace) { println("trace: click id={id} label=\"{d->text}\""); }

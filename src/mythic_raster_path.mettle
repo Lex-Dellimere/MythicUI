@@ -1,4 +1,5 @@
 // signed area coverage accumulation, in the font-rs style, for glyphs and paths
+import "mythic_memory";
 import "mythic_types";
 
 export struct MythicAccum {
@@ -19,7 +20,7 @@ export fn mythic_r_acc_reset(a: MythicAccum*, w: int32, h: int32) {
     if (a->acc != 0) { free((rawptr)a->acc); }
     var nc: int64 = need * 2;
     if (nc < 4096) { nc = 4096; }
-    a->acc = (float32*)malloc(nc * 4);
+    a->acc = (float32*)mythic_malloc(nc * 4);
     a->cap = nc;
   }
   memset((rawptr)a->acc, 0, need * 4);

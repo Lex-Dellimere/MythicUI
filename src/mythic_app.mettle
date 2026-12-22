@@ -36,6 +36,7 @@ export const MYTHIC_RENDERER_GL: int32 = 2;
 
 export struct MythicApp {
   plat: MythicPlatform*;
+  owns_plat: bool;
   ui: MythicUi*;
   renderer: MythicRenderer*;
   dl: MythicDrawList;
@@ -222,7 +223,9 @@ fn gl_poll(app: MythicApp*) -> bool {
     if (!app->headless) { mythic_plat_gl_active(app->plat, true); }
     mythic_renderer_destroy(app->renderer);
     app->renderer = (MythicRenderer*)0;
-    if (app->ui->trace) { println("trace: gl program ready after {app->frames} cpu frames (warm-up {warm_ms} ms)"); }
+    if (app->ui->trace) {
+      println("trace: gl program ready after {app->frames} cpu frames (warm-up {warm_ms} ms)");
+    }
     return true;
   }
   var why: cstring = mythic_gl_error();
@@ -401,6 +404,7 @@ fn run_frame(
   if (ui->trace) {
     if (skip) { println("trace: frame {app->frames} dirty=0 ms={ms} hidden"); }
     else { println("trace: frame {app->frames} dirty={n} ms={ms}"); }
+    fflush(get_stdout());   // buffered when it goes to a file
   }
 }
 
@@ -485,6 +489,11 @@ export fn mythic_run(
   return code;
 }
 
+fn owning_plat(app: MythicApp*) -> MythicApp* {
+  if (app != 0) { app->owns_plat = true; }
+  return app;
+}
+
 /// for custom platforms and tests. scale is device px per logical px until a SCALE event.
 export fn mythic_app_create_on(
   desc: MythicAppDesc,
@@ -495,7 +504,7 @@ export fn mythic_app_create_on(
 }
 
 export fn mythic_app_create(desc: MythicAppDesc) -> MythicApp* {
-  return app_create_on(desc, mythic_plat_native_create(), false, 1.0);
+  return owning_plat(app_create_on(desc, mythic_plat_native_create(), false, 1.0));
 }
 
 /// virtual clock, with scale in device px per logical px
@@ -506,12 +515,9 @@ export fn mythic_app_create_headless(desc: MythicAppDesc, scale: float32) -> Myt
   var h: float32 = desc.height;
   if (w <= 0.0) { w = 960.0; }
   if (h <= 0.0) { h = 640.0; }
-  return app_create_on(
-    desc,
-    mythic_plat_headless_create(mythic_iround(w * s), mythic_iround(h * s), s),
-    true,
-    s
-  );
+  var plat: MythicPlatform* =
+      mythic_plat_headless_create(mythic_iround(w * s), mythic_iround(h * s), s);
+  return owning_plat(app_create_on(desc, plat, true, s));
 }
 
 /// one loop iteration. With wait it blocks while idle. Returns false once the app should exit.
@@ -566,7 +572,7 @@ export fn mythic_app_save_png(app: MythicApp*, path: string) -> bool {
     var w: int32 = app->fb_w;
     var h: int32 = app->fb_h;
     if (w <= 0 || h <= 0) { return false; }
-    var px: uint32* = (uint32*)malloc((int64)w * (int64)h * 4);
+    var px: uint32* = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
     var shot: MythicFramebuffer = { px: px, w: w, h: h, stride: w };
     mythic_gl_snapshot(app->gl, &app->dl, shot);
     var ok: bool = mythic_png_write(path, px, w, h, w);
@@ -594,6 +600,7 @@ export fn mythic_app_destroy(app: MythicApp*) {
   // before the window goes, since Glint frees only part of it after the X server dies
   if (app->gl != 0) { gl_drop(app); }
   app->plat->close(app->plat->self);
+  if (app->owns_plat) { free(app->plat->self); }
   mythic_ctx_destroy(app->ui);
   mythic_renderer_destroy(app->renderer);
   mythic_fonts_destroy(app->fonts);

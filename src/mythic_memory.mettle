@@ -1,0 +1,25 @@
+// allocation that never hands out a null pointer
+import "std/mem";
+
+var g_mythic_oom_cb: fn() -> void = 0;
+
+/// runs once when memory is used up, before the program ends, so an app can save its work
+export fn mythic_on_out_of_memory(mythic_oom_cb: fn() -> void) { g_mythic_oom_cb = mythic_oom_cb; }
+
+// p, unless it is null: then the hook runs and the program ends
+fn checked(p: rawptr) -> rawptr {
+  if (p != 0) { return p; }
+  var mythic_oom_cb: fn() -> void = g_mythic_oom_cb;
+  g_mythic_oom_cb = 0;
+  if (mythic_oom_cb != 0) { mythic_oom_cb(); }
+  panic("MythicUI: out of memory");
+  return p;
+}
+
+export fn mythic_malloc(n: int64) -> rawptr { return checked(malloc(n)); }
+
+export fn mythic_calloc(count: int64, size: int64) -> rawptr {
+  return checked(calloc(count, size));
+}
+
+export fn mythic_realloc(old: rawptr, n: int64) -> rawptr { return checked(realloc(old, n)); }

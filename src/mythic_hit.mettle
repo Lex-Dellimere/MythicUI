@@ -1,0 +1,247 @@
+// what is under the pointer: hit list, interaction, wheel routing
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+
+// the topmost hit under the pointer, all zero for none
+fn top_hit(ui: MythicUi*, hits: MythicVec<MythicHit>*) -> MythicHit {
+  var none: MythicHit;
+  if (!ui->in.mouse_inside) { return none; }
+  var i: int64 = hits->len - 1;
+  while (i >= 0) {
+    if (mythic_in_rect(hits->data[i].rect, ui->in.mouse)) { return hits->data[i]; }
+    i = i - 1;
+  }
+  return none;
+}
+
+export fn mythic_ctx_hit_test(ui: MythicUi*, hits: MythicVec<MythicHit>*) -> uint64 {
+  var found: uint64 = top_hit(ui, hits).id;
+  // while a widget holds the mouse, only it can be hovered
+  if (ui->active_id != 0 && ui->in.mouse_down[1] && found != ui->active_id) { return 0; }
+  return found;
+}
+
+export fn mythic_clip_rect(r: MythicRect, c: MythicRect) -> MythicRect {
+  var x0: float32 = mythic_maxf(r.x, c.x);
+  var y0: float32 = mythic_maxf(r.y, c.y);
+  var x1: float32 = mythic_minf(r.x + r.w, c.x + c.w);
+  var y1: float32 = mythic_minf(r.y + r.h, c.y + c.h);
+  var o: MythicRect = { x: x0, y: y0, w: mythic_maxf(0.0, x1 - x0), h: mythic_maxf(0.0, y1 - y0) };
+  return o;
+}
+
+export fn mythic_in_rect(r: MythicRect, p: MythicVec2) -> bool {
+  return p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+}
+
+// keeps a laid-out scroll view's sizes for wheel routing and clamping
+fn scroll_placed(st: MythicScrollState*, n: MythicNode*) {
+  st->view.x = n->rect.w;
+  st->view.y = n->rect.h;
+  st->rect = n->rect;
+  st->vis = mythic_clip_rect(n->rect, n->clip);
+}
+
+fn scroll_laid(ui: MythicUi*, n: MythicNode*, root: uint64) {
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, n->box.id, false);
+  if (st == 0) { return; }
+  if (n->own_scroll) {
+    if (st->view.x != n->rect.w || st->view.y != n->rect.h) { ui->repass = true; }
+    scroll_placed(st, n);
+    return;
+  }
+  mythic_vec_push<uint64>(&ui->scroll_ids, n->box.id);
+  var mx: float64 = n->content.x - n->rect.w;
+  var my: float64 = n->content.y - n->rect.h;
+  // new or resized view, or offset past the end: lay out again
+  if (st->view.x != n->rect.w || st->view.y != n->rect.h || st->off.x > mx + 0.01
+      || st->off.y > my + 0.01) {
+    ui->repass = true;
+  }
+  st->content = n->content;
+  st->root = root;
+  st->laid.x = n->lead.x + n->scroll.x;
+  st->laid.y = n->lead.y + n->scroll.y;
+  scroll_placed(st, n);
+}
+
+/// root is the floating root n is in, 0 for the main tree
+export fn mythic_ctx_collect_hits(ui: MythicUi*, n: MythicNode*, hits: bool, root: uint64) {
+  if (hits && n->hit_id != 0) {
+    var c: MythicRect = mythic_clip_rect(n->rect, n->clip);
+    if (c.w > 0.0 && c.h > 0.0) {
+      var h: MythicHit = { id: n->hit_id, rect: c, root: root };
+      mythic_vec_push<MythicHit>(ui->hits_cur, h);
+    }
+  }
+  if (ui->focus_id != 0 && (n->nid == ui->focus_id || n->hit_id == ui->focus_id)) {
+    ui->focus_rect = n->rect;
+    ui->focus_rect_id = ui->focus_id;
+  }
+  var scrolls: bool = n->box.scroll_x || n->box.scroll_y || n->own_scroll;
+  if (n->box.id != 0 && scrolls) { scroll_laid(ui, n, root); }
+  var ch: MythicNode* = n->first;
+  while (ch != 0) {
+    mythic_ctx_collect_hits(ui, ch, hits, root);
+    ch = ch->next;
+  }
+  ch = n->over;
+  while (ch != 0) {
+    mythic_ctx_collect_hits(ui, ch, hits, root);
+    ch = ch->next;
+  }
+}
+
+// floating roots paint above the main tree. Each one blocks hits below it unless passthrough.
+export fn mythic_ctx_collect_float_hits(ui: MythicUi*) {
+  if (ui->float_order == 0) { return; }
+  for i: int64 in 0..ui->floats.len {
+    var n: MythicNode* = ui->float_order[i];
+    if (n->hidden) { continue; }
+    var hits: bool = !n->box.floating.passthrough;
+    if (hits && n->hit_id == 0) {
+      var c: MythicRect = mythic_clip_rect(n->rect, n->clip);
+      if (c.w > 0.0 && c.h > 0.0) {
+        var h: MythicHit = { id: n->nid, rect: c, root: n->nid };
+        mythic_vec_push<MythicHit>(ui->hits_cur, h);
+      }
+    }
+    mythic_ctx_collect_hits(ui, n, hits, n->nid);
+  }
+}
+
+fn claims_wheel(ui: MythicUi*, id: uint64) -> bool {
+  for i: int64 in 0..ui->wheel_claims_prev->len {
+    if (ui->wheel_claims_prev->data[i] == id) { return true; }
+  }
+  return false;
+}
+
+// the topmost claiming node under the pointer, also when the pointer is on something inside it.
+// what is on top decides the floating root, a claim under it does not count
+fn wheel_claimer(ui: MythicUi*) -> uint64 {
+  var root: uint64 = top_hit(ui, ui->hits_prev).root;
+  var i: int64 = ui->hits_prev->len - 1;
+  while (i >= 0) {
+    var h: MythicHit = ui->hits_prev->data[i];
+    if (h.root == root && mythic_in_rect(h.rect, ui->in.mouse) && claims_wheel(ui, h.id)) {
+      return h.id;
+    }
+    i = i - 1;
+  }
+  return 0;
+}
+
+export struct MythicWheel {
+  notches: MythicVec2;  // +y up
+  px: MythicVec2;       // touchpads, logical px, +y up
+}
+
+/// gives node id the wheel while the pointer is over it, so the views around it stay still. call
+/// it every frame. it counts from the second one
+export fn mythic_wheel_take(ui: MythicUi*, id: uint64) -> MythicWheel {
+  var w: MythicWheel;
+  mythic_vec_push<uint64>(ui->wheel_claims_cur, id);
+  if (ui->pass > 0 || ui->wheel_taker != id) { return w; }
+  w.notches = ui->in.wheel;
+  w.px = ui->in.wheel_px;
+  return w;
+}
+
+// the wheel goes to the topmost scroll view under the pointer that can still move that way, and
+// stays inside a floating root the pointer is over
+export fn mythic_ctx_scroll_route(ui: MythicUi*) {
+  ui->wheel_id = 0;
+  ui->scroll_hover_id = 0;
+  ui->wheel_taker = 0;
+  if (!ui->in.mouse_inside || ui->pop.no_wheel) { return; }
+  if (ui->hovered_id != 0) { ui->wheel_taker = wheel_claimer(ui); }
+  if (ui->wheel_taker != 0) { return; }
+  // direction of the offset change: +x = right, +y = down
+  var dx: float32 = ui->in.wheel.x + ui->in.wheel_px.x;
+  var dy: float32 = -(ui->in.wheel.y + ui->in.wheel_px.y);
+  var root: uint64 = top_hit(ui, ui->hits_prev).root;
+  var i: int64 = ui->scroll_ids.len - 1;
+  while (i >= 0) {
+    var id: uint64 = ui->scroll_ids.data[i];
+    var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, false);
+    if (st != 0 && st->root == root && mythic_in_rect(st->vis, ui->in.mouse)) {
+      if (ui->scroll_hover_id == 0) { ui->scroll_hover_id = id; }
+      if (dx == 0.0 && dy == 0.0) { return; }
+      var mx: float64 = st->content.x - st->view.x;
+      var my: float64 = st->content.y - st->view.y;
+      if ((dy < 0.0 && st->target.y > 0.0) || (dy > 0.0 && st->target.y < my)
+          || (dx < 0.0 && st->target.x > 0.0) || (dx > 0.0 && st->target.x < mx)) {
+        ui->wheel_id = id;
+        return;
+      }
+    }
+    i = i - 1;
+  }
+}
+
+/// the visible part of id's rect, zero when id is not in hits
+export fn mythic_ctx_hit_rect(hits: MythicVec<MythicHit>*, id: uint64) -> MythicRect {
+  var none: MythicRect;
+  for i: int64 in 0..hits->len {
+    if (hits->data[i].id == id) { return hits->data[i].rect; }
+  }
+  return none;
+}
+
+/// hits of the latest completed layout, while widgets are declared
+export fn mythic_ctx_laid_hits(ui: MythicUi*) -> MythicVec<MythicHit>* {
+  return if (ui->pass > 0) ui->hits_cur else ui->hits_prev;
+}
+
+/// makes the last declared node with box.id == id (or the open container) interactive. The
+/// response uses the previous frame's rects.
+export fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp {
+  var r: MythicResp;
+  r.id = id;
+  r.pointer = ui->in.mouse;
+  var n: MythicNode* = ui->last_node;
+  if (n == 0 || n->box.id != id) {
+    if (ui->cur != 0 && ui->cur->box.id == id) { n = ui->cur; }
+  }
+  var off: bool = ui->disabled_depth > 0 || ui->pop.inert > 0;
+  if (n != 0 && !off) { n->hit_id = id; }
+  r.rect = mythic_ctx_hit_rect(mythic_ctx_laid_hits(ui), id);
+  if (id == ui->active_id) { ui->active_seen = true; }
+  if (off || id == 0) {
+    ui->last = r;
+    return r;
+  }
+  if (id == ui->focus_id) {
+    ui->focus_seen = true;
+    r.focused = true;
+  }
+  r.hovered = ui->hovered_id == id;
+  if (r.hovered && ui->in.mouse_pressed[1]) {
+    ui->active_id = id;
+    ui->active_seen = true;
+    r.press_count = (ui->click_count - 1) % 3 + 1;
+  }
+  if (r.hovered && ui->in.mouse_pressed[3]) { r.right_clicked = true; }
+  if (ui->active_id == id) {
+    r.pressed = ui->in.mouse_down[1];
+    if (ui->in.mouse_released[1]) {
+      r.clicked = r.hovered;
+      if (r.clicked) { r.click_count = ui->click_count; }
+    }
+    if ((flags & MYTHIC_SENSE_DRAG) != 0) {
+      r.drag_start = ui->last_click_pos;
+      r.drag = ui->drag_delta;
+      r.dragging = ui->drag_on;
+      r.released = !ui->in.mouse_down[1];
+    }
+  }
+  if (ui->activate_id == id) {
+    r.clicked = true;
+    r.click_count = 1;
+  }
+  ui->last = r;
+  return r;
+}
+export fn mythic_last(ui: MythicUi*) -> MythicResp { return ui->last; }

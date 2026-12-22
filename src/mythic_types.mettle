@@ -75,11 +75,15 @@ export struct MythicFloat {
   flip_y: bool;
   passthrough: bool;
   clamp_margin: float32;
+  rect: MythicRect;   // target of MYTHIC_ATTACH_RECT, logical px
+  flip_x: bool;
+  match_width: bool;  // at least as wide as the target
 }
 export const MYTHIC_ATTACH_NONE: int32 = 0;
 export const MYTHIC_ATTACH_PARENT: int32 = 1;
 export const MYTHIC_ATTACH_ELEMENT: int32 = 2;
 export const MYTHIC_ATTACH_WINDOW: int32 = 3;
+export const MYTHIC_ATTACH_RECT: int32 = 4;
 // anchors: 0 TL, 1 T, 2 TR, 3 L, 4 C, 5 R, 6 BL, 7 B, 8 BR
 
 export struct MythicBox {
@@ -109,6 +113,7 @@ export struct MythicTextStyle {
   line_height: float32;
   tracking: float32;
   flags: int32;
+  tab: int32;  // spaces per tab stop, 0 for 4
 }
 export const MYTHIC_TEXT_WRAP: int32 = 1;
 export const MYTHIC_TEXT_ELLIPSIS: int32 = 2;
@@ -199,6 +204,8 @@ export struct MythicEvent {
   scale: float32;                         // SCALE
   time_us: int64;
 }
+// logical px one wheel notch scrolls
+export const MYTHIC_WHEEL_NOTCH: float32 = 48.0;
 export const MYTHIC_EV_MOUSE_MOVE: int32 = 1;
 export const MYTHIC_EV_MOUSE_DOWN: int32 = 2;
 export const MYTHIC_EV_MOUSE_UP: int32 = 3;
@@ -213,6 +220,11 @@ export const MYTHIC_EV_FOCUS_OUT: int32 = 11;
 export const MYTHIC_EV_MOUSE_LEAVE: int32 = 12;
 export const MYTHIC_EV_CLOSE: int32 = 13;
 export const MYTHIC_EV_EXPOSE: int32 = 14;
+export const MYTHIC_EV_WAKE: int32 = 15;  // a wake call or a ready watched handle
+export const MYTHIC_EV_DROP: int32 = 16;        // files dropped at x, y
+export const MYTHIC_EV_DROP_MOVE: int32 = 17;   // files held over x, y
+export const MYTHIC_EV_MODS: int32 = 19;         // modifier keys changed, mods holds them now
+export const MYTHIC_EV_DROP_LEAVE: int32 = 18;  // the drag left or was given up
 export const MYTHIC_MOD_SHIFT: int32 = 1;
 export const MYTHIC_MOD_CTRL: int32 = 2;
 export const MYTHIC_MOD_ALT: int32 = 4;
@@ -232,6 +244,7 @@ export const MYTHIC_KEY_END: int32 = 266;
 export const MYTHIC_KEY_PAGE_UP: int32 = 267;
 export const MYTHIC_KEY_PAGE_DOWN: int32 = 268;
 export const MYTHIC_KEY_INSERT: int32 = 269;
+export const MYTHIC_KEY_ALT: int32 = 270;  // pressed once Alt goes down and up alone
 // F1 to F12 are 290 to 301
 export const MYTHIC_KEY_SPACE: int32 = 32;
 export const MYTHIC_KEY_F1: int32 = 290;
@@ -271,4 +284,9 @@ export struct MythicPlatform {
   getenv: fn(rawptr, uint8*, int64, MythicBytes*) -> bool;  // malloc'd value
   refresh: fn(rawptr) -> void;                              // set by the app, may be 0
   refresh_ud: rawptr;
+  watch: fn(rawptr, int64, bool) -> bool;                   // adds or drops, may be 0
+  watch_ready: fn(rawptr, int64) -> bool;                   // as of the last wait, may be 0
+  wake: fn(rawptr) -> void;                                 // any thread, may be 0
+  // dropped paths, each ended by a zero byte. the caller frees them, may be 0
+  take_drop: fn(rawptr, MythicBytes*) -> bool;
 }

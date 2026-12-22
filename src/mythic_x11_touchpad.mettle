@@ -1,0 +1,157 @@
+// smooth scrolling through XInput2 raw motion. core events only carry whole wheel notches
+import "std/mem";
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire" as wire;
+
+const RAW_MOTION: int64 = 17;
+const SELECT_EVENTS: int64 = 46;
+const QUERY_VERSION: int64 = 47;
+const QUERY_DEVICE: int64 = 48;
+const SCROLL_CLASS: int64 = 3;
+const ALL_MASTERS: int64 = 1;
+const AXES: int32 = 16;
+
+fn fp3232(p: uint8*, at: int64) -> float64 {
+  return (float64)(int32)wire.rd32(p, at) + (float64)wire.rd32(p, at + 4) / 4294967296.0;
+}
+
+export fn init(x: MythicX11*) {
+  var s: MythicX11Scroll* = &x->scroll;
+  var first: int64 = 0;
+  s->major = wire.query_extension(x, "XInputExtension", &first);
+  if (s->major == 0) { return; }
+  var r: uint8[8];
+  wire.wr8(&r[0], 0, s->major);
+  wire.wr8(&r[0], 1, QUERY_VERSION);
+  wire.wr16(&r[0], 2, 2);
+  wire.wr16(&r[0], 4, 2);
+  wire.wr16(&r[0], 6, 2);
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 8));
+  // scroll axes came with 2.1
+  if (p == 0 || wire.rd16(p, 8) < 2 || (wire.rd16(p, 8) == 2 && wire.rd16(p, 10) < 1)) {
+    s->major = 0;
+  }
+  if (p != 0) { free(p); }
+}
+
+/// raw motion comes from the whole desktop, so it is only selected while the pointer is inside
+export fn listen(x: MythicX11*, on: bool) {
+  if (x->scroll.major == 0 || x->scroll.on == on) { return; }
+  x->scroll.on = on;
+  var r: uint8[20];
+  wire.zero(&r[0], 20);
+  wire.wr8(&r[0], 0, x->scroll.major);
+  wire.wr8(&r[0], 1, SELECT_EVENTS);
+  wire.wr16(&r[0], 2, 5);
+  wire.wr32(&r[0], 4, x->root);
+  wire.wr16(&r[0], 8, 1);
+  wire.wr16(&r[0], 12, ALL_MASTERS);
+  wire.wr16(&r[0], 14, 1);
+  if (on) { wire.wr32(&r[0], 16, (int64)1 << RAW_MOTION); }
+  wire.send_req(x, &r[0], 20);
+}
+
+/// reads the scroll axes out of an XIQueryDevice reply
+export fn read_axes(s: MythicX11Scroll*, p: uint8*) {
+  s->axis_count = 0;
+  var at: int64 = 32;
+  for d: int64 in 0..wire.rd16(p, 8) {
+    var device: int64 = wire.rd16(p, at);
+    var classes: int64 = wire.rd16(p, at + 6);
+    at = at + 12 + wire.pad4(wire.rd16(p, at + 8));
+    for c: int64 in 0..classes {
+      if (wire.rd16(p, at) == SCROLL_CLASS && s->axis_count < AXES) {
+        var a: MythicX11Axis* = &s->axes[s->axis_count];
+        a->device = device;
+        a->valuator = wire.rd16(p, at + 6);
+        a->sideways = wire.rd16(p, at + 8) == 2;
+        a->notch = fp3232(p, at + 16);
+        if (a->notch != 0.0) { s->axis_count = s->axis_count + 1; }
+      }
+      at = at + wire.rd16(p, at + 2) * 4;
+    }
+  }
+}
+
+fn knows(s: MythicX11Scroll*, device: int64) -> bool {
+  if (device == s->plain) { return true; }
+  for i: int32 in 0..s->axis_count { if (s->axes[i].device == device) { return true; } }
+  return false;
+}
+
+/// asks about a device that moved for the first time. it waits for a reply, so it must not run
+/// while a packet is read: a wait inside another wait loses the outer reply
+export fn learn(x: MythicX11*) {
+  var s: MythicX11Scroll* = &x->scroll;
+  if (s->unknown == 0) { return; }
+  query_axes(x);
+  if (!knows(s, s->unknown)) { s->plain = s->unknown; }
+  s->unknown = 0;
+}
+
+fn query_axes(x: MythicX11*) {
+  var r: uint8[8];
+  wire.zero(&r[0], 8);
+  wire.wr8(&r[0], 0, x->scroll.major);
+  wire.wr8(&r[0], 1, QUERY_DEVICE);
+  wire.wr16(&r[0], 2, 2);
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 8));
+  if (p == 0) { return; }
+  read_axes(&x->scroll, p);
+  free(p);
+}
+
+/// how far a raw motion packet scrolls, in notches, +y down. false when it is no part of a notch
+export fn notches(s: MythicX11Scroll*, e: uint8*, out: MythicVec2*) -> bool {
+  var device: int64 = wire.rd16(e, 20);
+  var mask_bytes: int64 = wire.rd16(e, 22) * 4;
+  var value: int64 = 32 + mask_bytes;
+  var smooth: bool = false;
+  for v: int64 in 0..mask_bytes * 8 {
+    if (((wire.rd8(e, 32 + v / 8) >> (v % 8)) & 1) == 0) { continue; }
+    for i: int32 in 0..s->axis_count {
+      var a: MythicX11Axis* = &s->axes[i];
+      if (a->device != device || a->valuator != v) { continue; }
+      var n: float64 = fp3232(e, value) / a->notch;
+      if (n != (float64)(int64)n) { smooth = true; }
+      if (a->sideways) {
+        out->x = (float32)n;
+      } else {
+        out->y = (float32)n;
+      }
+    }
+    value = value + 8;
+  }
+  return smooth;
+}
+
+/// true when e, a GenericEvent, was raw motion. a part of a notch becomes a pixel scroll
+export fn raw_motion(x: MythicX11*, e: uint8*) -> bool {
+  var s: MythicX11Scroll* = &x->scroll;
+  if (s->major == 0 || wire.rd8(e, 1) != s->major) { return false; }
+  if (wire.rd16(e, 8) != RAW_MOTION) { return false; }
+  var device: int64 = wire.rd16(e, 20);
+  if (!knows(s, device)) {
+    s->unknown = device;
+    return true;
+  }
+  var turn: MythicVec2;
+  if (!notches(s, e, &turn)) { return true; }
+  s->time = wire.rd32(e, 12);
+  var px: float32 = MYTHIC_WHEEL_NOTCH * x->scale;
+  var ev: MythicEvent = {
+    kind: MYTHIC_EV_WHEEL,
+    precise: true,
+    wheel_x: turn.x * px,
+    wheel_y: -turn.y * px,
+    mods: x->mods
+  };
+  wire.push_ev(x, ev);
+  return true;
+}
+
+/// the server also sends a wheel button for each full notch of smooth scrolling, at the same time
+export fn repeats(x: MythicX11*, button_time: int64) -> bool {
+  return x->scroll.time != 0 && x->scroll.time == button_time;
+}

@@ -11,24 +11,37 @@ export struct MythicTextSpec {
   size_px: float32;
   line_height_px: float32;
   tracking_px: float32;
-                             // max_width 0 = none
   flags: int32;
-  max_width: float32;
+  max_width: float32;  // 0 = none
   max_lines: int32;
   align: int32;
+  tab: int32;          // spaces per tab stop, 0 for 4
 }
 export struct MythicTextLayout {
   width: float32;
   height: float32;
   min_width: float32;
   line_count: int32;
-                               // byte offset per glyph
   glyph_count: int32;
-  glyphs: MythicGlyphPos*;
-  offsets: int32*;
-                               // relative to layout origin
+  glyphs: MythicGlyphPos*;  // relative to the layout origin
+  offsets: int32*;          // byte offset per glyph
   line_first: int32*;
   line_baseline: float32*;
+  fonts: int32*;            // font per glyph, 0 when all are the spec's
+}
+
+export const MYTHIC_DECO_UNDERLINE: int32 = 1;
+export const MYTHIC_DECO_WAVY: int32 = 2;
+export const MYTHIC_DECO_STRIKE: int32 = 4;
+
+/// styles bytes [start, end). runs are sorted and do not overlap
+export struct MythicTextRun {
+  start: int64;
+  end: int64;
+  color: uint32;
+  font: int32;         // -1 for the style's font
+  deco: int32;
+  deco_color: uint32;  // 0 for the run's color
 }
 
 fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float32 {
@@ -43,6 +56,7 @@ fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float3
 
 struct TItem {
   g: int32;
+  font: int32;
   cp: uint32;
   off: int32;
   kern: float32;
@@ -70,8 +84,35 @@ fn line_right(it: TItem*, a: int32, e: int32, hang: bool) -> float32 {
   return it[k].x + it[k].adv;
 }
 
-fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> MythicTextLayout* {
+fn run_font(runs: MythicTextRun*, n: int32, at: int32*, off: int64, base: int32) -> int32 {
+  while (*at < n && off >= runs[*at].end) { *at = *at + 1; }
+  if (*at >= n || off < runs[*at].start || runs[*at].font < 0) { return base; }
+  return runs[*at].font;
+}
+
+fn space_width(f: MythicFonts*, spec: MythicTextSpec) -> float32 {
   var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
+  var advance: int32 = mythic_ttf_advance(t, mythic_ttf_glyph_index(t, 32));
+  return (float32)advance * spec.size_px / (float32)t->upem;
+}
+
+// from pen x to the next tab stop, at least one px on
+fn tab_advance(x: float32, stop: float32) -> float32 {
+  var n: float32 = mythic_floorf((x + 1.0) / stop) + 1.0;
+  return n * stop - x;
+}
+
+fn build(
+  f: MythicFonts*,
+  spec: MythicTextSpec,
+  s: uint8*,
+  len: int64,
+  runs: MythicTextRun*,
+  nruns: int32
+) -> MythicTextLayout* {
+  var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
+  var font: int32 = spec.font;
+  var run_at: int32 = 0;
   var sc: float32 = spec.size_px / (float32)t->upem;
   var lh: float32 = 0.0;
   var base0: float32 = line_metrics(t, spec, &lh);
@@ -93,11 +134,26 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
   var min_w: float32 = 0.0;
   var word_x: float32 = -1.0;
   var pen: float32 = 0.0;          // unbroken pen, for min width
+  var mixed: bool = false;
+  var tab_stop: float32 = 4.0;
+  if (spec.tab > 0) { tab_stop = (float32)spec.tab; }
+  tab_stop = mythic_maxf(1.0, tab_stop * space_width(f, spec));
   while (i < len) {
     var at: int64 = i;
     i = mythic_utf8_decode(s, len, i, &cp);
+    var next_font: int32 = run_font(runs, nruns, &run_at, at, spec.font);
+    if (cp != (uint32)10 && cp != (uint32)9) { next_font = mythic_fonts_pick(f, next_font, cp); }
+    if (next_font != spec.font) { mixed = true; }
+    if (next_font != font) {
+      font = next_font;
+      t = mythic_fonts_ttf(f, font);
+      sc = spec.size_px / (float32)t->upem;
+      fig_adv = (float32)mythic_fonts_tnum(f, font) * sc;
+      prev = -1;
+    }
     var e: TItem* = &it[k];
     e->cp = cp;
+    e->font = font;
     e->off = (int32)at;
     e->kern = 0.0;
     e->dx = 0.0;
@@ -115,6 +171,7 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
       continue;
     }
     var g: int32 = mythic_ttf_glyph_index(t, cp);
+    if (cp == (uint32)9) { g = mythic_ttf_glyph_index(t, 32); }
     if (prev >= 0) { e->kern = (float32)mythic_ttf_kern(t, prev, g) * sc; }
     var adv: float32 = (float32)mythic_ttf_advance(t, g) * sc;
     if (tabular && cp >= (uint32)48 && cp <= (uint32)57) {
@@ -158,6 +215,7 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     }
     var gx: float32 = x;
     if (j > a) { gx = gx + e2->kern; }
+    if (e2->cp == (uint32)9) { e2->adv = tab_advance(gx, tab_stop); }
     if (wrap && j > a && !is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
       var na: int32 = j;
       if (brk > a && brk <= j) { na = brk; }
@@ -180,16 +238,22 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
     nl = spec.max_lines;
     truncated = true;
   }
+  t = mythic_fonts_ttf(f, spec.font);
+  sc = spec.size_px / (float32)t->upem;
   var ell_g: int32 = mythic_ttf_glyph_index(t, 0x2026);
   var ell_adv: float32 = (float32)mythic_ttf_advance(t, ell_g) * sc;
   var cap: int64 = (int64)n + (int64)nl + 1;
-  var bytes: int64 = 64 + cap * 12 + cap * 4 + ((int64)nl + 1) * 8 + 32;
-  var blk: uint8* = (uint8*)malloc(bytes);
+  var lines_at: int64 = 64 + cap * 16;
+  var fonts_at: int64 = lines_at + ((int64)nl + 1) * 8;
+  var bytes: int64 = fonts_at + cap * 4 + 32;
+  var blk: uint8* = (uint8*)mythic_malloc(bytes);
   var l: MythicTextLayout* = (MythicTextLayout*)blk;
   l->glyphs = (MythicGlyphPos*)(blk + 64);
   l->offsets = (int32*)(blk + 64 + cap * 12);
-  l->line_first = (int32*)(blk + 64 + cap * 16);
-  l->line_baseline = (float32*)(blk + 64 + cap * 16 + ((int64)nl + 1) * 4);
+  l->line_first = (int32*)(blk + lines_at);
+  l->line_baseline = (float32*)(blk + lines_at + ((int64)nl + 1) * 4);
+  l->fonts = (int32*)0;
+  if (mixed) { l->fonts = (int32*)(blk + fonts_at); }
   mythic_vec_reserve<float32>(&g_mythic_text_lw, (int64)nl + 1);
   var lws: float32* = g_mythic_text_lw.data;
   var out: int32 = 0;
@@ -228,6 +292,7 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
       if (it[q].g < 0) { l->glyphs[out].x = lw; }
       l->glyphs[out].y = baseline;
       l->offsets[out] = it[q].off;
+      if (mixed) { l->fonts[out] = it[q].font; }
       out = out + 1;
     }
     endx = line_right(it, la, cut, false);
@@ -240,6 +305,7 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
       var eo: int32 = (int32)len;
       if (cut < n) { eo = it[cut].off; }
       l->offsets[out] = eo;
+      if (mixed) { l->fonts[out] = spec.font; }
       out = out + 1;
       endx = lw;
     }
@@ -274,10 +340,25 @@ fn build(f: MythicFonts*, spec: MythicTextSpec, s: uint8*, len: int64) -> Mythic
   return l;
 }
 
-fn spec_key(spec: MythicTextSpec, s: uint8*, len: int64) -> uint64 {
+// colors and decorations do not move glyphs, so they stay out of the key
+fn layout_key(
+  f: MythicFonts*,
+  spec: MythicTextSpec,
+  s: uint8*,
+  len: int64,
+  runs: MythicTextRun*,
+  nruns: int32
+) -> uint64 {
   var h: uint64 = mythic_hash(0x5445585443414348, s, len);
   h = mythic_hash(h, (uint8*)&spec, sizeof(MythicTextSpec));
   h = mythic_hash_u64(h, (uint64)len);
+  h = mythic_hash_u64(h, (uint64)f->chain_version);
+  for i: int32 in 0..nruns {
+    if (runs[i].font < 0) { continue; }
+    h = mythic_hash_u64(h, (uint64)runs[i].start);
+    h = mythic_hash_u64(h, (uint64)runs[i].end);
+    h = mythic_hash_u64(h, (uint64)runs[i].font);
+  }
   return h | (uint64)1;
 }
 
@@ -288,15 +369,29 @@ export fn mythic_text_layout(
   spec: MythicTextSpec,
   text: string
 ) -> MythicTextLayout* {
+  return mythic_text_layout_runs(f, spec, text, (MythicTextRun*)0, 0);
+}
+
+/// runs only change fonts here, so text recolored between frames keeps its layout. every run has
+/// the spec's size
+export fn mythic_text_layout_runs(
+  f: MythicFonts*,
+  spec: MythicTextSpec,
+  text: string,
+  runs: MythicTextRun*,
+  n: int32
+) -> MythicTextLayout* {
   var len: int64 = (int64)text.length;
   var s: uint8* = (uint8*)text.chars;
-  var key: uint64 = spec_key(spec, s, len);
+  var nfonts: int32 = 0;
+  for i: int32 in 0..n { if (runs[i].font >= 0) { nfonts = n; } }
+  var key: uint64 = layout_key(f, spec, s, len, runs, nfonts);
   var hit: MythicTextCacheEnt* = mythic_map_get<MythicTextCacheEnt>(&f->layouts, key, false);
   if (hit != 0 && hit->block != 0) {
     hit->frame = f->frame;
     return (MythicTextLayout*)hit->block;
   }
-  var l: MythicTextLayout* = build(f, spec, s, len);
+  var l: MythicTextLayout* = build(f, spec, s, len, runs, nfonts);
   var slot: MythicTextCacheEnt* = mythic_map_get<MythicTextCacheEnt>(&f->layouts, key, true);
   slot->block = (rawptr)l;
   slot->frame = f->frame;
@@ -318,7 +413,44 @@ export fn mythic_text_emit(
   color: uint32,
   darken: bool
 ) {
-  if (l == 0 || l->glyph_count == 0 || (color >> (uint32)24) == (uint32)0) { return; }
+  if (l == 0) { return; }
+  var i: int32 = 0;
+  while (i < l->glyph_count) {
+    var from: int32 = i;
+    var part: MythicTextSpec = spec;
+    part.font = mythic_text_glyph_font(l, i, spec.font);
+    i = mythic_text_same_font(l, i, l->glyph_count);
+    mythic_text_emit_span(dl, f, l, from, i, part, origin, color, darken);
+  }
+}
+
+/// base is the spec's font
+export fn mythic_text_glyph_font(l: MythicTextLayout*, i: int32, base: int32) -> int32 {
+  if (l->fonts == 0) { return base; }
+  return l->fonts[i];
+}
+
+/// first glyph after from, at most end, that is in another font
+export fn mythic_text_same_font(l: MythicTextLayout*, from: int32, end: int32) -> int32 {
+  if (l->fonts == 0) { return end; }
+  var i: int32 = from + 1;
+  while (i < end && l->fonts[i] == l->fonts[from]) { i = i + 1; }
+  return i;
+}
+
+/// glyphs [from, to) in one color, all in spec.font
+export fn mythic_text_emit_span(
+  dl: MythicDrawList*,
+  f: MythicFonts*,
+  l: MythicTextLayout*,
+  from: int32,
+  to: int32,
+  spec: MythicTextSpec,
+  origin: MythicVec2,
+  color: uint32,
+  darken: bool
+) {
+  if (from >= to || (color >> (uint32)24) == (uint32)0) { return; }
   var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
   var sc: float32 = spec.size_px / (float32)t->upem;
   var oy: float32 = mythic_roundf(origin.y);
@@ -327,7 +459,7 @@ export fn mythic_text_emit(
   var x1: float32 = -1.0e9;
   var b0: float32 = 1.0e9;
   var b1: float32 = -1.0e9;
-  for i: int32 in 0..l->glyph_count {
+  for i: int32 in from..to {
     var gp: MythicGlyphPos = l->glyphs[i];
     if (gp.glyph < 0) { continue; }
     gp.x = gp.x + origin.x;

@@ -1,0 +1,179 @@
+// the menu bar and the titles that open its menus
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_w_popup";
+import "mythic_w_menu";
+
+const BAR_H: float32 = 36.0;
+const TITLE_H: float32 = 28.0;
+const TITLE_PAD: float32 = 10.0;
+const MENU_SALT: uint64 = 0x6D656E75;
+// MythicWState.i of the bar
+const BACK: int32 = 0;  // focus before the bar took it
+const NEXT: int32 = 1;  // title whose menu opens in the next pass, set by mythic_w_menu
+
+struct TitlePaint {
+  theme: MythicTheme*;
+  text: string;
+  color: uint32;
+  bg: uint32;
+  ring: uint32;
+}
+
+fn paint_bar(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var line: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
+  var edge: MythicRect = { x: r.x, y: r.y + r.h - line, w: r.w, h: line };
+  mythic_paint_fill(p, edge, mythic_radius(0.0), ((MythicTheme*)data)->colors.border_subtle);
+}
+
+fn paint_title(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var d: TitlePaint* = (TitlePaint*)data;
+  var t: MythicTheme* = d->theme;
+  mythic_paint_fill(p, r, mythic_radius(t->radius.md), d->bg);
+  var in: MythicRect = { x: r.x + TITLE_PAD, y: r.y, w: r.w - 2.0 * TITLE_PAD, h: r.h };
+  mythic_paint_text_row(p, d->text, t->type.body, in, d->color);
+  mythic_paint_stroke(p, r, mythic_radius(t->radius.md), 2.0, d->ring);
+}
+
+// the bar the declaration point is in, 0 inside one of its menus
+fn bar_of(ui: MythicUi*) -> MythicNode* {
+  var n: MythicNode* = ui->cur;
+  while (n != 0 && n->paint != &paint_bar) {
+    if (n->box.floating.attach != MYTHIC_ATTACH_NONE) { return (MythicNode*)0; }
+    n = n->parent;
+  }
+  return n;
+}
+
+fn first_title(ui: MythicUi*, bar: uint64) -> uint64 {
+  for i: int64 in 0..ui->focus_prev->len {
+    if (ui->focus_prev->data[i].group == bar) { return ui->focus_prev->data[i].id; }
+  }
+  return 0;
+}
+
+fn on_title(ui: MythicUi*, bar: uint64) -> bool {
+  var e: MythicFocusEnt* = mythic_focus_prev_ent(ui, ui->focus_id);
+  return e != 0 && e->group == bar;
+}
+
+// Alt or F10 goes to the bar and back, Escape only back
+fn bar_keys(ui: MythicUi*, bar: uint64) {
+  if (ui->pass != 0 || ui->disabled_depth > 0 || !mythic_ctx_keys_here(ui)) { return; }
+  var st: MythicWState* = mythic_state(ui, bar);
+  var here: bool = on_title(ui, bar);
+  if (!here) { st->i[BACK] = (int64)ui->focus_id; }
+  var swap: bool = mythic_key_consume(ui, MYTHIC_KEY_ALT, 0)
+      || mythic_key_consume(ui, MYTHIC_KEY_F1 + 9, 0);
+  if (here && (swap || mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, -1))) {
+    ui->focus_id = (uint64)st->i[BACK];
+  } else if (swap && first_title(ui, bar) != 0) {
+    mythic_focus_set(ui, first_title(ui, bar));
+  }
+}
+
+/// a row of mythic_menu_begin titles across the parent. close with mythic_end. Alt or F10 moves the
+/// focus to it, and the focus goes back once a menu closes
+export fn mythic_menubar_begin(ui: MythicUi*) {
+  var id: uint64 = mythic_id(ui, "##menubar");
+  bar_keys(ui, id);
+  var b: MythicBox = {
+    id: id,
+    dir: MYTHIC_DIR_ROW,
+    width: mythic_grow(),
+    height: mythic_fixed(BAR_H),
+    pad: mythic_pad_xy(4.0, 0.0),
+    gap: 2.0,
+    align_y: MYTHIC_ALIGN_CENTER,
+    bg: mythic_theme(ui)->colors.bg_surface
+  };
+  mythic_box_begin(ui, b);
+  ui->cur->paint = &paint_bar;
+  ui->cur->paint_data = (rawptr)mythic_theme(ui);
+  if (mythic_interact(ui, id, MYTHIC_SENSE_HOVER).press_count > 0) {
+    mythic_ctx_popup_close(ui, mythic_ctx_popup_on(ui, id));
+    ui->focus_claimed = true;
+  }
+}
+
+// a press on a title leaves the focus where it was, so it can go back there
+fn title_interact(ui: MythicUi*, bar: uint64, id: uint64) -> MythicResp {
+  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  var focus: uint64 = ui->focus_id;
+  var flags: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_ACTIVATE_SPACE
+      | MYTHIC_FOCUS_WANTS_ARROWS;
+  mythic_focusable_group(ui, id, flags, bar, 0, false);
+  if (r.press_count > 0) { ui->focus_id = focus; }
+  return r;
+}
+
+fn title_open(ui: MythicUi*, bar: uint64, title: uint64, menu: uint64, flags: int32) {
+  var back: uint64 = (uint64)mythic_state(ui, bar)->i[BACK];
+  var place: MythicPopupPlace = mythic_ctx_popup_by_item(MYTHIC_POPUP_BELOW, title, bar);
+  mythic_ctx_popup_open(ui, menu, place, flags);
+  mythic_ctx_popup_state(ui, menu)->opener = back;
+}
+
+fn title_input(ui: MythicUi*, bar: uint64, r: MythicResp, menu: uint64) {
+  if (ui->disabled_depth > 0) { return; }
+  var st: MythicWState* = mythic_state(ui, bar);
+  var turned: bool = (uint64)st->i[NEXT] == r.id;
+  if (turned) { st->i[NEXT] = 0; }
+  var down: bool = false;
+  if (ui->pass == 0 && ui->focus_id == r.id) {
+    var to: MythicFocusEnt* = (MythicFocusEnt*)0;
+    if (mythic_key_consume(ui, MYTHIC_KEY_RIGHT, -1)) {
+      to = mythic_focus_group_step(ui, bar, r.id, 1);
+    } else if (mythic_key_consume(ui, MYTHIC_KEY_LEFT, -1)) {
+      to = mythic_focus_group_step(ui, bar, r.id, -1);
+    }
+    if (to != 0) { mythic_focus_set(ui, to->id); }
+    down = mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1);
+  }
+  var open: bool = mythic_ctx_popup_is_open(ui, menu);
+  if (turned || down || (r.clicked && ui->activate_id == r.id)) {
+    title_open(ui, bar, r.id, menu, MYTHIC_POPUP_KEYBOARD);
+  } else if (r.clicked && open) {
+    mythic_ctx_popup_close(ui, menu);
+  } else if (r.clicked || (r.hovered && ui->in.moved && mythic_ctx_popup_on(ui, bar) != 0)) {
+    if (!open) { title_open(ui, bar, r.id, menu, 0); }
+  }
+}
+
+fn bar_menu_begin(ui: MythicUi*, bar: uint64, label: string) -> bool {
+  var t: MythicTheme* = mythic_theme(ui);
+  var c: MythicColors* = &t->colors;
+  var id: uint64 = mythic_id(ui, label);
+  var menu: uint64 = mythic_hash_u64(id, MENU_SALT);
+  var d: TitlePaint* = (TitlePaint*)mythic_arena_alloc_zero(ui->arena, sizeof(TitlePaint));
+  d->theme = t;
+  d->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  var w: float32 = mythic_text_size(ui, d->text, t->type.body).x + 2.0 * TITLE_PAD;
+  mythic_box_begin(ui, { id: id, width: mythic_fixed(w), height: mythic_fixed(TITLE_H) });
+  var r: MythicResp = title_interact(ui, bar, id);
+  mythic_end(ui);
+  mythic_node_paint(ui, &paint_title, (rawptr)d);
+  title_input(ui, bar, r, menu);
+  var a: MythicStateAnim = mythic_anim_states(ui, id, r);
+  d->ring = mythic_color_lerp(c->focus_ring & (uint32)0x00FFFFFF, c->focus_ring, a.focus);
+  d->bg = mythic_color_lerp(c->bg_hover & (uint32)0x00FFFFFF, c->bg_hover, a.hover);
+  if (mythic_ctx_popup_is_open(ui, menu)) { d->bg = c->bg_pressed; }
+  d->color = c->text_primary;
+  if (ui->disabled_depth > 0) {
+    d->color = c->text_disabled;
+    ui->last_node->opacity = ui->opacity_base;
+  }
+  return mythic_ctx_bar_menu_begin(ui, menu, bar, id);
+}
+
+/// in a menu bar a title with a menu under it, and in a menu a row with a submenu beside it. true
+/// while open, and then its rows and mythic_end follow
+export fn mythic_menu_begin(ui: MythicUi*, label: string) -> bool {
+  var bar: MythicNode* = bar_of(ui);
+  if (bar != 0) { return bar_menu_begin(ui, bar->box.id, label); }
+  return mythic_ctx_submenu_begin(ui, label);
+}

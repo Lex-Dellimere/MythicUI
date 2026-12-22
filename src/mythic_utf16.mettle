@@ -1,0 +1,60 @@
+// UTF-8 to the UTF-16 that Windows calls take, and back
+import "std/mem";
+import "mythic_memory";
+import "mythic_utf8";
+
+/// zero-terminated, the caller frees it
+export fn from_utf8(s: uint8*, n: int64) -> uint16* {
+  var dst: uint16* = (uint16*)mythic_malloc((n + 1) * 2 + 4);
+  var i: int64 = 0;
+  var o: int64 = 0;
+  while (i < n) {
+    var c: uint32 = (uint32)s[i];
+    var cp: uint32 = 0xFFFD;
+    var len: int64 = 1;
+    if (c < 0x80) { cp = c; }
+    else if (c >= 0xC0 && c < 0xE0 && i + 1 < n) {
+      cp = ((c & 0x1F) << 6) | ((uint32)s[i + 1] & 0x3F);
+      len = 2;
+    }
+    else if (c >= 0xE0 && c < 0xF0 && i + 2 < n) {
+      cp = ((c & 0x0F) << 12) | (((uint32)s[i + 1] & 0x3F) << 6) | ((uint32)s[i + 2] & 0x3F);
+      len = 3;
+    }
+    else if (c >= 0xF0 && i + 3 < n) {
+      cp = ((c & 0x07) << 18) | (((uint32)s[i + 1] & 0x3F) << 12) |
+          (((uint32)s[i + 2] & 0x3F) << 6) | ((uint32)s[i + 3] & 0x3F);
+      len = 4;
+    }
+    if (cp >= 0x10000) {
+      cp = cp - 0x10000;
+      dst[o] = (uint16)(0xD800 + (cp >> 10));
+      dst[o + 1] = (uint16)(0xDC00 + (cp & 0x3FF));
+      o = o + 2;
+    } else {
+      dst[o] = (uint16)cp;
+      o = o + 1;
+    }
+    i = i + len;
+  }
+  dst[o] = (uint16)0;
+  return dst;
+}
+
+/// writes a zero-terminated copy and returns its length. dst holds 3 bytes per unit and one more.
+/// a lone surrogate becomes U+FFFD
+export fn to_utf8(src: uint16*, n: int64, dst: uint8*) -> int64 {
+  var o: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    var cp: uint32 = (uint32)src[i];
+    i = i + 1;
+    if (cp >= 0xD800 && cp < 0xDC00 && i < n && src[i] >= 0xDC00 && src[i] < 0xE000) {
+      cp = 0x10000 + ((cp - 0xD800) << 10) + ((uint32)src[i] - 0xDC00);
+      i = i + 1;
+    }
+    o = o + (int64)mythic_utf8_encode(cp, &dst[o]);
+  }
+  dst[o] = (uint8)0;
+  return o;
+}

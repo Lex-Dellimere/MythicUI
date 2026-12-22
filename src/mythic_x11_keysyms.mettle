@@ -120,8 +120,8 @@ fn x11_ks_lookup(ks: int64) -> uint32 {
   return (uint32)0;
 }
 
-/// column 0 keysym to MYTHIC_KEY_*, 0 for modifiers and unknown keys. Letters map to
-/// ASCII uppercase, other printable ASCII to itself.
+/// column 0 keysym to MYTHIC_KEY_*, 0 for unknown keys and modifiers other than Alt. Letters map
+/// to ASCII uppercase, other printable ASCII to itself.
 export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
   var ks: int64 = (int64)keysym;
   if (ks >= 97 && ks <= 122) { return (int32)(ks - 32); }
@@ -136,6 +136,11 @@ export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
     case 0xFF8D: { return MYTHIC_KEY_ENTER; }       // KP_Enter
     case 0xFF1B: { return MYTHIC_KEY_ESCAPE; }
     case 0xFF08: { return MYTHIC_KEY_BACKSPACE; }
+    // dead quote keys keep their ASCII key for shortcuts
+    case 0xFE50: { return 96; }
+    case 0xFE51: { return 39; }
+    case 0xFE52: { return 94; }
+    case 0xFE53: { return 126; }
     case 0xFFFF: { return MYTHIC_KEY_DELETE; }
     case 0xFF9F: { return MYTHIC_KEY_DELETE; }      // KP_Delete
     case 0xFF51: { return MYTHIC_KEY_LEFT; }
@@ -156,6 +161,8 @@ export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
     case 0xFF9B: { return MYTHIC_KEY_PAGE_DOWN; }
     case 0xFF63: { return MYTHIC_KEY_INSERT; }
     case 0xFF9E: { return MYTHIC_KEY_INSERT; }
+    case 0xFFE9: { return MYTHIC_KEY_ALT; }         // Alt_L
+    case 0xFFEA: { return MYTHIC_KEY_ALT; }         // Alt_R
     default: { return 0; }
   }
   return 0;

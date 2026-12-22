@@ -1,0 +1,363 @@
+// the select: a field with the chosen item and a list of the others under it
+import "std/io";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_icons";
+import "mythic_type_jump";
+import "mythic_w_basic";
+import "mythic_w_popup";
+import "mythic_w_scroll";
+
+const ROW_H: float32 = 32.0;
+const PAD: float32 = 4.0;
+const ROW_PAD: float32 = 8.0;
+const ICON: float32 = 16.0;
+const MIN_W: float32 = 160.0;
+const LIST_MAX_H: float32 = 280.0;
+const LIST_SALT: uint64 = 0x6C697374;
+
+export struct MythicSelectOpts {
+  size: int32;           // MYTHIC_CTRL_*
+  width: MythicSize;     // grows by default, at least 160
+  max_height: float32;   // of the open list, 0 for 280
+  placeholder: string;   // shows while *selected is out of range
+}
+
+struct Select {
+  id: uint64;
+  list: uint64;          // popup
+  view: uint64;          // scroll view in it
+  items: string[];
+  count: int32;
+  selected: int32*;
+  opts: MythicSelectOpts;
+}
+
+struct FieldPaint {
+  theme: MythicTheme*;
+  face: MythicButtonFace;
+  text: string;
+  style: MythicTextStyle;
+  color: uint32;
+  chevron: uint32;
+  pad: float32;
+  ring: float32;
+}
+
+struct OptionPaint {
+  theme: MythicTheme*;
+  text: string;
+  bg: uint32;
+  check: uint32;         // 0 for none
+}
+
+fn paint_icon_right(
+  p: MythicPainter*,
+  icon: int32,
+  r: MythicRect,
+  pad: float32,
+  color: uint32
+) {
+  var at: MythicRect = {
+    x: mythic_paint_snap(p, r.x + r.w - pad - ICON) / p->scale,
+    y: mythic_paint_snap(p, r.y + (r.h - ICON) / 2.0) / p->scale,
+    w: ICON,
+    h: ICON
+  };
+  mythic_paint_icon(p, icon, at, color, 1.0);
+}
+
+// the room left of a row's icon
+fn text_rect(r: MythicRect, pad: float32) -> MythicRect {
+  var o: MythicRect = { x: r.x + pad, y: r.y, w: r.w - 2.0 * pad - ICON - 8.0, h: r.h };
+  return o;
+}
+
+fn paint_field(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var d: FieldPaint* = (FieldPaint*)data;
+  mythic_ctx_paint_face(ui, p, r, d->face);
+  mythic_paint_text_row(p, d->text, d->style, text_rect(r, d->pad), d->color);
+  paint_icon_right(p, MYTHIC_ICON_CHEVRON_DOWN, r, d->pad, d->chevron);
+  mythic_paint_focus_ring(p, r, d->face.radius, d->theme->colors.focus_ring, d->ring);
+}
+
+fn paint_option(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var d: OptionPaint* = (OptionPaint*)data;
+  var t: MythicTheme* = d->theme;
+  mythic_paint_fill(p, r, mythic_radius(t->radius.lg - PAD), d->bg);
+  mythic_paint_text_row(p, d->text, t->type.body, text_rect(r, ROW_PAD), t->colors.text_primary);
+  if (d->check != 0) { paint_icon_right(p, MYTHIC_ICON_CHECK, r, ROW_PAD, d->check); }
+}
+
+fn list_open(ui: MythicUi*, s: Select*, flags: int32) {
+  var place: MythicPopupPlace = mythic_ctx_popup_by_item(MYTHIC_POPUP_BELOW, s->id, s->id);
+  mythic_ctx_popup_open(ui, s->list, place, flags);
+  var st: MythicPopupState* = mythic_ctx_popup_state(ui, s->list);
+  st->rows.active = *s->selected;
+  st->rows.reveal = *s->selected;
+  st->rows.by_key = flags == MYTHIC_POPUP_KEYBOARD;
+}
+
+fn choose(ui: MythicUi*, s: Select*, row: int32) -> bool {
+  var to: int32 = mythic_clampi(row, 0, s->count - 1);
+  if (to == *s->selected) { return false; }
+  *s->selected = to;
+  ui->repass = true;
+  return true;
+}
+
+// keys on the closed field change the value at once
+fn field_keys(ui: MythicUi*, s: Select*) -> bool {
+  if (ui->pass != 0 || ui->focus_id != s->id || s->count == 0) { return false; }
+  var row: int32 = *s->selected;
+  while (mythic_key_consume(ui, MYTHIC_KEY_DOWN, 0)) { row = row + 1; }
+  while (mythic_key_consume(ui, MYTHIC_KEY_UP, 0)) { row = row - 1; }
+  if (mythic_key_consume(ui, MYTHIC_KEY_HOME, 0)) { row = 0; }
+  if (mythic_key_consume(ui, MYTHIC_KEY_END, 0)) { row = s->count - 1; }
+  var typed: MythicTyped* = &mythic_ctx_popup_state(ui, s->list)->typed;
+  row = mythic_ctx_type_jump(ui, typed, s->items.data, s->count, row);
+  var changed: bool = row != *s->selected && choose(ui, s, row);
+  if (mythic_key_consume(ui, MYTHIC_KEY_DOWN, MYTHIC_MOD_ALT)) {
+    list_open(ui, s, MYTHIC_POPUP_KEYBOARD);
+  }
+  return changed;
+}
+
+fn field_label(ui: MythicUi*, label: string, width: MythicSize) -> bool {
+  var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  if (shown.length == 0) { return false; }
+  var t: MythicTheme* = mythic_theme(ui);
+  mythic_column_begin(ui, { width: width, gap: 6 });
+  var off: bool = ui->disabled_depth > 0;
+  mythic_text(
+    ui,
+    shown,
+    t->type.label_sm,
+    if (off) t->colors.text_disabled else t->colors.text_primary
+  );
+  if (off) { ui->last_node->opacity = ui->opacity_base; }
+  return true;
+}
+
+fn field(ui: MythicUi*, s: Select*, width: MythicSize) -> MythicResp {
+  var t: MythicTheme* = mythic_theme(ui);
+  var size: MythicControlSize = t->ctrl.md;
+  if (s->opts.size == MYTHIC_CTRL_SM) { size = t->ctrl.sm; }
+  if (s->opts.size == MYTHIC_CTRL_LG) { size = t->ctrl.lg; }
+  mythic_box_begin(ui, { id: s->id, width: width, height: mythic_fixed(size.height) });
+  var flags: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_ACTIVATE_SPACE
+      | MYTHIC_FOCUS_WANTS_ARROWS;
+  var r: MythicResp = mythic_interact(ui, s->id, MYTHIC_SENSE_CLICK);
+  mythic_focusable(ui, s->id, flags);
+  mythic_end(ui);
+  var open: bool = mythic_ctx_popup_is_open(ui, s->list);
+  if (r.clicked && open) {
+    mythic_ctx_popup_close(ui, s->list);
+  } else if (r.clicked) {
+    list_open(ui, s, if (ui->activate_id == s->id) MYTHIC_POPUP_KEYBOARD else 0);
+  }
+  var a: MythicStateAnim = mythic_anim_states(ui, s->id, r);
+  var d: FieldPaint* = (FieldPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(FieldPaint));
+  d->theme = t;
+  d->face = mythic_ctx_secondary_face(ui, if (open) 1.0 else a.hover, a.press);
+  d->face.radius = size.radius;
+  d->face.shadow = ui->disabled_depth == 0;
+  d->style = size.text;
+  d->style.font = MYTHIC_FONT_REGULAR;
+  if (*s->selected >= 0 && *s->selected < s->count) {
+    var item: string = s->items[*s->selected];
+    d->text = mythic_arena_strn(ui->arena, item, mythic_label_len(item));
+    d->color = t->colors.text_primary;
+  } else {
+    d->text = mythic_arena_str(ui->arena, s->opts.placeholder);
+    d->color = t->colors.text_tertiary;
+  }
+  d->chevron = t->colors.text_secondary;
+  d->pad = size.pad_x_input;
+  d->ring = a.focus;
+  mythic_node_paint(ui, &paint_field, (rawptr)d);
+  return r;
+}
+
+// scrolls at once, so the row is built in this pass, and puts a row that was out of view in the
+// middle. false while the list has no size yet
+fn reveal(ui: MythicUi*, view: uint64, row: int32) -> bool {
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, view, false);
+  if (st == 0 || st->view.y <= 0.0) { return false; }
+  var top: float32 = (float32)row * ROW_H;
+  var y: float32 = mythic_clampf(st->target.y, top + ROW_H - st->view.y, top);
+  if (mythic_absf(y - st->target.y) > ROW_H) { y = top + (ROW_H - st->view.y) / 2.0; }
+  y = mythic_clampf(y, 0.0, mythic_maxf(0.0, st->content.y - st->view.y));
+  st->target.y = y;
+  st->base.y = y;
+  st->off.y = y;
+  return true;
+}
+
+fn page_rows(ui: MythicUi*, view: uint64) -> int32 {
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, view, false);
+  if (st == 0) { return 1; }
+  return mythic_maxi(1, (int32)(st->view.y / ROW_H) - 1);
+}
+
+// row k moves the highlight to, or -1 when it does not move it
+fn key_target(ui: MythicUi*, s: Select*, k: int32, row: int32) -> int32 {
+  var to: int32 = row;
+  if (k == MYTHIC_KEY_DOWN) { to = row + 1; }
+  else if (k == MYTHIC_KEY_UP) { to = row - 1; }
+  else if (k == MYTHIC_KEY_PAGE_DOWN) { to = row + page_rows(ui, s->view); }
+  else if (k == MYTHIC_KEY_PAGE_UP) { to = row - page_rows(ui, s->view); }
+  else if (k == MYTHIC_KEY_HOME) { to = 0; }
+  else if (k == MYTHIC_KEY_END) { to = s->count - 1; }
+  else { return -1; }
+  return mythic_clampi(to, 0, s->count - 1);
+}
+
+// returns the row Enter or Space chose, else -1
+fn list_keys(ui: MythicUi*, s: Select*, rows: MythicPopupRows*) -> int32 {
+  if (ui->pass != 0 || ui->focus_id != s->list || s->count == 0) { return -1; }
+  var typed: MythicTyped* = &mythic_ctx_popup_state(ui, s->list)->typed;
+  var row: int32 = mythic_ctx_type_jump(ui, typed, s->items.data, s->count, rows->active);
+  var typing: bool = mythic_ctx_typing(ui, typed);
+  var chosen: int32 = -1;
+  var i: int64 = 0;
+  while (i < ui->in.keys.len && chosen < 0) {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    var to: int32 = key_target(ui, s, k.key, row);
+    var enter: bool = k.key == MYTHIC_KEY_ENTER || (k.key == MYTHIC_KEY_SPACE && !typing);
+    if (to >= 0) {
+      row = to;
+    } else if (enter && k.mods == 0) {
+      if (!k.repeat) { chosen = row; }
+    } else {
+      i = i + 1;
+      continue;
+    }
+    mythic_ctx_key_drop(ui, i);
+  }
+  if (row != rows->active) {
+    rows->active = row;
+    rows->reveal = row;
+    rows->by_key = true;
+    ui->focus_visible = true;
+  }
+  return chosen;
+}
+
+fn gap_rows(ui: MythicUi*, n: int32) {
+  if (n <= 0) { return; }
+  mythic_box_begin(ui, { height: mythic_fixed((float32)n * ROW_H) });
+  mythic_end(ui);
+}
+
+fn option(ui: MythicUi*, s: Select*, row: int32, active: bool) -> MythicResp {
+  var id: uint64 = mythic_hash_u64(s->list, (uint64)row);
+  mythic_box_begin(ui, { id: id, width: mythic_grow(), height: mythic_fixed(ROW_H) });
+  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  mythic_end(ui);
+  var c: MythicColors* = &mythic_theme(ui)->colors;
+  var lit: MythicResp = r;
+  lit.hovered = active;
+  var a: float32 = mythic_anim_states(ui, id, lit).hover;
+  var d: OptionPaint* = (OptionPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(OptionPaint));
+  d->theme = mythic_theme(ui);
+  d->text = mythic_arena_strn(ui->arena, s->items[row], mythic_label_len(s->items[row]));
+  if (row == *s->selected) {
+    d->bg = mythic_color_lerp(c->accent_subtle, c->accent_subtle_hover, a);
+    d->check = c->accent_subtle_text;
+  } else {
+    d->bg = mythic_color_lerp(c->bg_hover & (uint32)0x00FFFFFF, c->bg_hover, a);
+  }
+  mythic_node_paint(ui, &paint_option, (rawptr)d);
+  return r;
+}
+
+// builds the rows in view. returns the one clicked, or -1
+fn options(ui: MythicUi*, s: Select*, rows: MythicPopupRows*) -> int32 {
+  var top: float32 = ui->cur->scroll.y;
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, s->view, false);
+  var first: int32 = mythic_clampi((int32)(top / ROW_H), 0, s->count);
+  var last: int32 = mythic_mini((int32)mythic_ceilf((top + st->view.y) / ROW_H), s->count);
+  var clicked: int32 = -1;
+  var hovered: int32 = -1;
+  gap_rows(ui, first);
+  for row: int32 in first..last {
+    var r: MythicResp = option(ui, s, row, rows->active == row);
+    if (r.clicked) { clicked = row; }
+    if (r.hovered) { hovered = row; }
+  }
+  gap_rows(ui, s->count - mythic_maxi(last, first));
+  if (rows->by_key && (hovered < 0 || !ui->in.moved)) { return clicked; }
+  var to: int32 = if (hovered >= 0) hovered else *s->selected;
+  if (rows->active != to) { ui->repass = true; }
+  rows->active = to;
+  rows->by_key = false;
+  return clicked;
+}
+
+fn list(ui: MythicUi*, s: Select*) -> bool {
+  mythic_ctx_popup_root_begin(ui, s->list, { pad: mythic_pad(PAD) }, true, true);
+  var rows: MythicPopupRows = mythic_ctx_popup_state(ui, s->list)->rows;
+  var chosen: int32 = list_keys(ui, s, &rows);
+  if (rows.reveal >= 0 && reveal(ui, s->view, rows.reveal)) { rows.reveal = -1; }
+  var b: MythicBox = { width: mythic_grow() };
+  b.height.max = if (s->opts.max_height > 0.0) s->opts.max_height else LIST_MAX_H;
+  mythic_scroll_begin(ui, "##list", b);
+  var clicked: int32 = options(ui, s, &rows);
+  mythic_end(ui);
+  mythic_ctx_popup_state(ui, s->list)->rows = rows;
+  mythic_end(ui);
+  if (clicked >= 0) { chosen = clicked; }
+  if (chosen < 0) { return false; }
+  if (ui->trace) { println("trace: select {chosen}"); }
+  mythic_ctx_popup_close(ui, s->list);
+  return choose(ui, s, chosen);
+}
+
+export fn mythic_select(
+  ui: MythicUi*,
+  label: string,
+  items: string[],
+  count: int32,
+  selected: int32*
+) -> bool {
+  var o: MythicSelectOpts;
+  return mythic_select_ex(ui, label, items, count, selected, o);
+}
+
+/// shows items[*selected] and opens a list of the first count items. true when *selected changed.
+/// label text before "##" shows above the field
+export fn mythic_select_ex(
+  ui: MythicUi*,
+  label: string,
+  items: string[],
+  count: int32,
+  selected: int32*,
+  o: MythicSelectOpts
+) -> bool {
+  var s: Select = { items: items, selected: selected, opts: o };
+  s.count = mythic_clampi(count, 0, (int32)items.length);
+  s.id = mythic_id(ui, label);
+  s.list = mythic_hash_u64(s.id, LIST_SALT);
+  s.view = mythic_hash_str(s.list, "##list");
+  var changed: bool = false;
+  if (ui->disabled_depth > 0) {
+    mythic_ctx_popup_close(ui, s.list);
+  } else if (!mythic_ctx_popup_is_open(ui, s.list)) {
+    changed = field_keys(ui, &s);
+  }
+  var width: MythicSize = o.width;
+  if (width.mode == MYTHIC_FIT && width.value == 0.0) { width = mythic_grow(); }
+  if (width.mode == MYTHIC_GROW) { width.min = mythic_maxf(width.min, MIN_W); }
+  var labeled: bool = field_label(ui, label, width);
+  var r: MythicResp = field(ui, &s, if (labeled) mythic_grow() else width);
+  if (labeled) { mythic_end(ui); }
+  if (mythic_ctx_popup_is_open(ui, s.list)) { changed = list(ui, &s) || changed; }
+  r.changed = changed;
+  ui->last = r;
+  return changed;
+}

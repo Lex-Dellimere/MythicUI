@@ -6,7 +6,7 @@ var g_mythic_crc_table: uint32* = 0;
 
 fn crc_init() {
   if (g_mythic_crc_table != 0) { return; }
-  var t: uint32* = (uint32*)malloc(256 * 4);
+  var t: uint32* = (uint32*)mythic_malloc(256 * 4);
   for n: int32 in 0..256 {
     var c: uint32 = (uint32)n;
     for k: int32 in 0..8 {
@@ -43,7 +43,7 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
   if (w <= 0 || h <= 0) { return false; }
   // nul-terminated copy, since the caller's string is not kept
   var pl: int64 = (int64)path.length;
-  var cpath: uint8* = (uint8*)malloc(pl + 1);
+  var cpath: uint8* = (uint8*)mythic_malloc(pl + 1);
   memcpy((rawptr)cpath, (rawptr)path.chars, pl);
   cpath[pl] = (uint8)0;
   var fp: cstring = fopen((cstring)cpath, "wb");
@@ -53,7 +53,7 @@ export fn mythic_png_write(path: string, px: uint32*, w: int32, h: int32, stride
   var raw: int64 = rowlen * (int64)h;
   var nblocks: int64 = (raw + 65534) / 65535;
   var zlen: int64 = 2 + nblocks * 5 + raw + 4;
-  var buf: uint8* = (uint8*)malloc(zlen + 64);
+  var buf: uint8* = (uint8*)mythic_malloc(zlen + 64);
   var ok: bool = true;
   var sig: uint8[8] = [137, 80, 78, 71, 13, 10, 26, 10];
   ok = ok && fwrite((cstring)&sig[0], 1, 8, fp) == 8;

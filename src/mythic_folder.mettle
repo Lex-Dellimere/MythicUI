@@ -1,0 +1,183 @@
+// one folder's entries, sorted, and paths into it
+import "std/mem";
+import "mythic_base";
+import "mythic_memory";
+import "mythic_files.linux.mettle" as os if linux;
+import "mythic_files.windows.mettle" as os if windows;
+
+export struct MythicFolderItem {
+  at: int64;      // name in MythicFolder.names
+  len: int64;
+  folder: bool;
+}
+
+export struct MythicFolder {
+  path: MythicVec<uint8>;
+  names: MythicVec<uint8>;
+  items: MythicVec<MythicFolderItem>;
+  hidden: bool;        // list names that start with a dot
+  folders_only: bool;
+  readable: bool;
+}
+
+fn put(v: MythicVec<uint8>*, s: string) {
+  for i: int64 in 0..s.length { mythic_vec_push<uint8>(v, s.chars[i]); }
+}
+
+fn text_of(v: MythicVec<uint8>*) -> string {
+  return mythic_str_view(v->data, v->len);
+}
+
+export fn mythic_folder_path(f: MythicFolder*) -> string { return text_of(&f->path); }
+
+export fn mythic_folder_name(f: MythicFolder*, i: int64) -> string {
+  var item: MythicFolderItem = f->items.data[i];
+  return mythic_str_view(f->names.data + item.at, item.len);
+}
+
+fn add_entry(data: rawptr, name: uint8*, len: int64, folder: bool) {
+  var f: MythicFolder* = (MythicFolder*)data;
+  if (name[0] == 46 && (!f->hidden || len == 1 || (len == 2 && name[1] == 46))) { return; }
+  if (f->folders_only && !folder) { return; }
+  var item: MythicFolderItem = { at: f->names.len, len: len, folder: folder };
+  put(&f->names, mythic_str_view(name, len));
+  mythic_vec_push<MythicFolderItem>(&f->items, item);
+}
+
+fn lower(c: uint8) -> uint8 { return if (c >= 65 && c <= 90) c + 32 else c; }
+
+// folders first, then by name without regard to ASCII case
+fn before(f: MythicFolder*, a: MythicFolderItem, b: MythicFolderItem) -> bool {
+  if (a.folder != b.folder) { return a.folder; }
+  var x: uint8* = f->names.data + a.at;
+  var y: uint8* = f->names.data + b.at;
+  var i: int64 = 0;
+  while (i < a.len && i < b.len) {
+    if (lower(x[i]) != lower(y[i])) { return lower(x[i]) < lower(y[i]); }
+    i = i + 1;
+  }
+  return a.len < b.len;
+}
+
+fn sort(f: MythicFolder*, from: int64, to: int64, spare: MythicFolderItem*) {
+  if (to - from < 2) { return; }
+  var middle: int64 = (from + to) / 2;
+  sort(f, from, middle, spare);
+  sort(f, middle, to, spare);
+  var items: MythicFolderItem* = f->items.data;
+  for i: int64 in from..to { spare[i] = items[i]; }
+  var a: int64 = from;
+  var b: int64 = middle;
+  for i: int64 in from..to {
+    if (b >= to || (a < middle && !before(f, spare[b], spare[a]))) {
+      items[i] = spare[a];
+      a = a + 1;
+    } else {
+      items[i] = spare[b];
+      b = b + 1;
+    }
+  }
+}
+
+/// reads the folder at path. readable is false when that fails, and the list is then empty
+export fn mythic_folder_read(f: MythicFolder*, path: string) {
+  var next: MythicVec<uint8>;
+  put(&next, path);
+  while (next.len > os.root_length(path) && os.is_separator(next.data[next.len - 1])) {
+    next.len = next.len - 1;
+  }
+  mythic_vec_free<uint8>(&f->path);
+  f->path = next;
+  mythic_vec_clear<uint8>(&f->names);
+  mythic_vec_clear<MythicFolderItem>(&f->items);
+  f->readable = os.each_entry(mythic_folder_path(f), &add_entry, (rawptr)f);
+  if (f->items.len < 2) { return; }
+  var spare: MythicFolderItem* =
+      (MythicFolderItem*)mythic_malloc(f->items.len * sizeof(MythicFolderItem));
+  sort(f, 0, f->items.len, spare);
+  free(spare);
+}
+
+export fn mythic_folder_free(f: MythicFolder*) {
+  mythic_vec_free<uint8>(&f->path);
+  mythic_vec_free<uint8>(&f->names);
+  mythic_vec_free<MythicFolderItem>(&f->items);
+}
+
+/// length of the folder part of path without its last separator, 0 when there is none
+export fn mythic_path_parent(path: string) -> int64 {
+  var i: int64 = mythic_path_name(path);
+  if (i == 0) { return 0; }
+  var root: int64 = if (os.is_absolute(path)) os.root_length(path) else 0;
+  if (i > root) { return i - 1; }
+  return if (root < path.length) root else path.length;
+}
+
+/// where the last part of path starts
+export fn mythic_path_name(path: string) -> int64 {
+  var i: int64 = path.length;
+  while (i > 0 && !os.is_separator(path.chars[i - 1])) { i = i - 1; }
+  return i;
+}
+
+/// path seen from folder base, without "." and ".." parts, in the frame arena
+export fn mythic_path_full(a: MythicArena*, base: string, path: string) -> string {
+  if (os.is_absolute(path)) { return clean(a, path); }
+  return clean(a, mythic_path_join(a, base, path));
+}
+
+fn clean(a: MythicArena*, path: string) -> string {
+  var out: uint8* = (uint8*)mythic_arena_alloc(a, path.length + 2);
+  var root: int64 = if (os.is_absolute(path)) os.root_length(path) else 0;
+  for k: int64 in 0..root {
+    out[k] = if (os.is_separator(path.chars[k])) os.SEPARATOR else path.chars[k];
+  }
+  var n: int64 = root;
+  var i: int64 = root;
+  while (i < path.length) {
+    var end: int64 = i;
+    while (end < path.length && !os.is_separator(path.chars[end])) { end = end + 1; }
+    var dots: int64 = 0;
+    while (i + dots < end && path.chars[i + dots] == 46) { dots = dots + 1; }
+    var only_dots: bool = i + dots == end;
+    if (only_dots && dots == 2) {
+      if (n > root) { n = mythic_path_parent(mythic_str_view(out, n)); }
+    } else if (!only_dots || dots > 2) {
+      if (n > root) {
+        out[n] = os.SEPARATOR;
+        n = n + 1;
+      }
+      memcpy((rawptr)(out + n), (rawptr)(path.chars + i), end - i);
+      n = n + end - i;
+    }
+    i = end + 1;
+  }
+  return mythic_str_view(out, n);
+}
+
+/// 0 for nothing there, 1 for a file, 2 for a folder
+export fn mythic_path_kind(path: string) -> int32 {
+  return if (path.length > 0) os.kind_of(path) else 0;
+}
+
+/// folder and name joined into the frame arena
+export fn mythic_path_join(a: MythicArena*, folder: string, name: string) -> string {
+  var p: uint8* = (uint8*)mythic_arena_alloc(a, folder.length + name.length + 2);
+  var n: int64 = folder.length;
+  memcpy((rawptr)p, (rawptr)folder.chars, n);
+  if (n > 0 && !os.is_separator(p[n - 1])) {
+    p[n] = os.SEPARATOR;
+    n = n + 1;
+  }
+  memcpy((rawptr)(p + n), (rawptr)name.chars, name.length);
+  return mythic_str_view(p, n + name.length);
+}
+
+/// the folder the program runs in
+export fn mythic_path_current(a: MythicArena*) -> string {
+  var p: uint8* = (uint8*)mythic_arena_alloc(a, 4096);
+  return mythic_str_view(p, os.current_folder(p, 4096));
+}
+
+/// opens path for reading with fread and fclose, 0 when that fails
+export fn mythic_path_open(path: string) -> cstring { return os.open_read(path); }

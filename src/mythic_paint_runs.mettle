@@ -1,0 +1,170 @@
+// text whose parts differ in color, font and decoration
+import "mythic_base";
+import "mythic_types";
+import "mythic_dl";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_text";
+import "mythic_paint";
+
+// one laid out text being drawn, in device px
+struct RunText {
+  l: MythicTextLayout*;
+  spec: MythicTextSpec;
+  style: MythicTextStyle;
+  origin: MythicVec2;
+}
+
+fn glyph_font(t: RunText*, i: int32) -> int32 {
+  return mythic_text_glyph_font(t->l, i, t->spec.font);
+}
+
+fn paint_span(p: MythicPainter*, t: RunText*, from: int32, to: int32, color: uint32) {
+  var spec: MythicTextSpec = t->spec;
+  var i: int32 = from;
+  while (i < to) {
+    var start: int32 = i;
+    spec.font = glyph_font(t, start);
+    i = mythic_text_same_font(t->l, start, to);
+    mythic_text_emit_span(
+      p->dl,
+      p->fonts,
+      t->l,
+      start,
+      i,
+      spec,
+      t->origin,
+      mythic_paint_color(p, color),
+      mythic_paint_darkens(t->style, color)
+    );
+  }
+}
+
+// where the glyph after i starts, or where i ends when it is the last of its line
+fn glyph_right(p: MythicPainter*, t: RunText*, i: int32, line_end: int32) -> float32 {
+  if (i + 1 < line_end) { return t->l->glyphs[i + 1].x; }
+  var face: MythicTtf* = mythic_fonts_ttf(p->fonts, glyph_font(t, i));
+  var advance: float32 = (float32)mythic_ttf_advance(face, t->l->glyphs[i].glyph);
+  return t->l->glyphs[i].x + advance * t->spec.size_px / (float32)face->upem;
+}
+
+fn paint_bar(p: MythicPainter*, x0: float32, x1: float32, top: float32, h: float32, c: uint32) {
+  var bar: MythicRect = { x: x0, y: top, w: x1 - x0, h: h };
+  var square: MythicCorners;
+  mythic_dl_fill(p->dl, bar, square, c);
+}
+
+fn paint_wave(p: MythicPainter*, x0: float32, x1: float32, top: float32, em: float32, c: uint32) {
+  var step: float32 = mythic_maxf(2.0, mythic_roundf(em / 7.0));
+  var n: int32 = (int32)((x1 - x0) / step) + 2;
+  var pts: MythicVec2* = (MythicVec2*)mythic_arena_alloc(p->arena, (int64)n * 8);
+  for i: int32 in 0..n {
+    pts[i].x = mythic_minf(x0 + (float32)i * step, x1);
+    pts[i].y = top;
+    if (i % 2 == 1) { pts[i].y = top + step; }
+  }
+  mythic_dl_path_stroke(p->dl, pts, n, mythic_maxf(1.0, em / 14.0), c, false, 0.0);
+}
+
+fn paint_deco(p: MythicPainter*, t: RunText*, from: int32, to: int32, run: MythicTextRun*) {
+  var color: uint32 = run->deco_color;
+  if (color == (uint32)0) { color = run->color; }
+  color = mythic_paint_color(p, color);
+  var em: float32 = t->spec.size_px;
+  var thick: float32 = mythic_maxf(1.0, mythic_roundf(em / 14.0));
+  var drop: float32 = mythic_maxf(1.0, mythic_roundf(em * 0.1));
+  var rise: float32 = mythic_fonts_metrics(p->fonts, t->spec.font, em).x_height * 0.5;
+  for line: int32 in 0..t->l->line_count {
+    var a: int32 = mythic_maxi(from, t->l->line_first[line]);
+    var line_end: int32 = t->l->line_first[line + 1];
+    var b: int32 = mythic_mini(to, line_end);
+    while (b > a && t->l->glyphs[b - 1].glyph < 0) { b = b - 1; }
+    if (a >= b) { continue; }
+    var x0: float32 = mythic_roundf(t->origin.x + t->l->glyphs[a].x);
+    var x1: float32 = mythic_roundf(t->origin.x + glyph_right(p, t, b - 1, line_end));
+    var base: float32 = mythic_roundf(t->origin.y) + t->l->line_baseline[line];
+    if ((run->deco & MYTHIC_DECO_UNDERLINE) != 0) {
+      paint_bar(p, x0, x1, base + drop, thick, color);
+    }
+    if ((run->deco & MYTHIC_DECO_WAVY) != 0) { paint_wave(p, x0, x1, base + drop, em, color); }
+    if ((run->deco & MYTHIC_DECO_STRIKE) != 0) {
+      paint_bar(p, x0, x1, base - mythic_roundf(rise), thick, color);
+    }
+  }
+}
+
+fn paint_runs(p: MythicPainter*, t: RunText*, color: uint32, runs: MythicTextRun*, n: int32) {
+  var i: int32 = 0;
+  var r: int32 = 0;
+  while (i < t->l->glyph_count) {
+    var at: int64 = (int64)t->l->offsets[i];
+    while (r < n && at >= runs[r].end) { r = r + 1; }
+    var styled: bool = r < n && at >= runs[r].start;
+    var stop: int64 = 0x7FFFFFFF;
+    if (styled) {
+      stop = runs[r].end;
+    } else if (r < n) {
+      stop = runs[r].start;
+    }
+    var from: int32 = i;
+    while (i < t->l->glyph_count && (int64)t->l->offsets[i] < stop) { i = i + 1; }
+    if (!styled) {
+      paint_span(p, t, from, i, color);
+      continue;
+    }
+    paint_span(p, t, from, i, runs[r].color);
+    if (runs[r].deco != 0) { paint_deco(p, t, from, i, &runs[r]); }
+  }
+}
+
+fn paint_laid_out(
+  p: MythicPainter*,
+  pos: MythicVec2,
+  s: string,
+  style: MythicTextStyle,
+  spec: MythicTextSpec,
+  color: uint32,
+  runs: MythicTextRun*,
+  n: int32
+) {
+  if (s.length == 0 || p->fonts == 0) { return; }
+  var t: RunText;
+  t.l = mythic_text_layout_runs(p->fonts, spec, s, runs, n);
+  t.spec = spec;
+  t.style = style;
+  t.origin.x = pos.x * p->scale;
+  t.origin.y = mythic_paint_line_baseline(p, style, pos.y) - t.l->line_baseline[0];
+  paint_runs(p, &t, color, runs, n);
+}
+
+/// one line box with its top at pos, in logical px. color covers the bytes outside every run
+export fn mythic_paint_text_runs(
+  p: MythicPainter*,
+  pos: MythicVec2,
+  s: string,
+  style: MythicTextStyle,
+  color: uint32,
+  runs: MythicTextRun*,
+  n: int32
+) {
+  paint_laid_out(p, pos, s, style, mythic_paint_text_spec(p->scale, style), color, runs, n);
+}
+
+/// wraps or ellipsizes at r.w by the style's flags
+export fn mythic_paint_text_runs_box(
+  p: MythicPainter*,
+  r: MythicRect,
+  s: string,
+  style: MythicTextStyle,
+  color: uint32,
+  runs: MythicTextRun*,
+  n: int32
+) {
+  var spec: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
+  if ((style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
+    spec.max_width = r.w * p->scale + 0.5;
+    if ((style.flags & MYTHIC_TEXT_WRAP) == 0) { spec.max_lines = 1; }
+  }
+  var pos: MythicVec2 = { x: r.x, y: r.y };
+  paint_laid_out(p, pos, s, style, spec, color, runs, n);
+}

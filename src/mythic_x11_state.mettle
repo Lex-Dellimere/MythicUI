@@ -1,0 +1,146 @@
+// one X11 connection and its window
+import "mythic_types";
+import "mythic_watch_set";
+
+// a copy too big for one request, sent as the reader takes each piece
+export struct MythicX11Send {
+  requestor: int64;  // 0 = free slot
+  prop: int64;
+  kind: int64;       // type atom of the data
+  data: uint8*;
+  len: int64;
+  at: int64;
+  last_us: int64;
+}
+
+// one scrolling axis of an input device
+export struct MythicX11Axis {
+  device: int64;
+  valuator: int64;
+  sideways: bool;
+  notch: float64;   // value of one wheel notch
+}
+
+export struct MythicX11Scroll {
+  major: int64;     // XInput opcode, 0 without XInput 2.1
+  on: bool;
+  axes: MythicX11Axis[16];
+  axis_count: int32;
+  plain: int64;     // last device seen that has no scroll axis
+  unknown: int64;   // a device that moved and is not asked about yet, 0 for none
+  time: int64;      // server time of the last smooth scroll
+}
+
+// a drag from another program over this window
+export struct MythicX11Drag {
+  source: int64;       // its window, 0 when none
+  files: bool;         // offers files
+  x: float32;          // window device px
+  y: float32;
+  paths: MythicBytes;  // dropped, not taken yet
+  a_enter: int64;
+  a_position: int64;
+  a_status: int64;
+  a_leave: int64;
+  a_drop: int64;
+  a_finished: int64;
+  a_selection: int64;
+  a_copy: int64;
+  a_types: int64;
+  a_files: int64;
+}
+
+export struct MythicX11 {
+  plat: MythicPlatform;
+  fd: int32;
+  dead: bool;
+  opened: bool;
+  seq: int64;
+  setup: uint8*;
+  id_base: int64;
+  id_mask: int64;
+  id_next: int64;
+  max_req: int64;
+  root: int64;
+  visual: int64;
+  depth: int64;
+  min_kc: int64;
+  max_kc: int64;
+  win: int64;
+  gc: int64;
+  a_protocols: int64;
+  a_delete: int64;
+  a_net_wm_name: int64;
+  a_utf8: int64;
+  keymap: uint8*;
+  kspk: int64;
+  level3_mods: int64;                 // state bits of AltGr
+  group2_mods: int64;                 // state bits of Mode_switch
+  keys_down: uint8[32];               // a bit per key code
+  repeats_marked: bool;               // the server sends a held key as presses only
+  xkb_event: int64;                   // event code of XKB, 0 for none
+  mods_down: int32[4];                // keys held per modifier: Shift, Ctrl, Alt, Super
+  dead_key: int64;                    // accent waiting for its letter
+  alt_grabbed: bool;                  // another client took a key since Alt went down
+  rbuf: uint8*;
+  rpos: int64;
+  rlen: int64;
+  rq: uint8*;
+  rq_head: int64;
+  rq_tail: int64;
+  eq: MythicEvent*;
+  eq_head: int64;
+  eq_tail: int64;
+  err_seq: int64;
+  err_code: int64;
+  quiet_seq: int64;
+  scale: float32;
+  win_w: int32;
+  win_h: int32;
+  px: uint32*;
+  fb_w: int32;
+  fb_h: int32;
+  fb_valid: bool;
+  shm_major: int64;
+  shm_event: int64;
+  shm_ok: bool;
+  shm_seg: int64;
+  shm_addr: int64;
+  shm_pending: bool;
+  send: uint8*;
+  focused: bool;
+  cursor_shape: int32;
+  cursors: int64[8];
+  dead_close_sent: bool;
+  a_clipboard: int64;
+  a_targets: int64;
+  a_timestamp: int64;
+  a_text: int64;
+  a_incr: int64;
+  a_sel: int64;
+  clip: uint8*;
+  clip_len: int64;
+  own_clip: bool;
+  own_primary: bool;
+  sends: MythicX11Send[4];
+  asked_sel: int64;                   // selection a paste or drop waits for
+  drag: MythicX11Drag;
+  scroll: MythicX11Scroll;
+  mods: int32;                        // of the newest pointer event
+  own_time: int64;
+  last_reader: int64;                 // window that asked last, it may be gone by our answer
+  last_time: int64;                   // server time of the newest input event
+  // GL visual from mythic_plat_gl_prepare, 0 for the root visual
+  gl_visual: int64;
+  gl_depth: int64;
+  connected: int32;                   // 0 not tried, 1 connected, -1 failed
+  mapped: bool;                       // a WM unmaps on workspace switch and iconify
+  obscured: bool;                     // FullyObscured with no compositor
+  // GL draws the window, so Expose must not put the CPU framebuffer
+  gl_active: bool;
+  watches: MythicWatchSet;
+  wake_fd: int64;                     // eventfd, -1 before open
+  // packets the clipboard keeps from the event queue
+  take_packet_cb: fn(MythicX11*, uint8*) -> bool;
+  long_event_cb: fn(MythicX11*, uint8*) -> bool;  // events longer than 32 bytes
+}

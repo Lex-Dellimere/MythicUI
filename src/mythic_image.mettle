@@ -36,7 +36,8 @@ fn load(img: MythicImage*, rgba: uint8*) {
 /// copies straight RGBA8 bytes and returns the id, or -1
 export fn mythic_images_add(im: MythicImages*, w: int32, h: int32, rgba: uint8*) -> int32 {
   if (im == 0 || w <= 0 || h <= 0) { return -1; }
-  var img: MythicImage = { w: w, h: h, gen: 0, px: (uint32*)malloc((int64)w * (int64)h * 4) };
+  var px: uint32* = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
+  var img: MythicImage = { w: w, h: h, gen: 0, px: px };
   var p: MythicImage* = mythic_vec_push<MythicImage>(&im->list, img);
   if (rgba != 0) { load(p, rgba); }
   im->count = (int32)im->list.len;

@@ -1,0 +1,10 @@
+// panic for programs linked with mingw, which leaves out the compiler's crash handler
+extern fn write_file(fd: int32, data: rawptr, n: uint32) -> int32 = "_write";
+extern fn exit_process(code: uint32) = "ExitProcess";
+
+export fn mettle_crash_panic(message: rawptr, length: uint64) {
+  write_file(2, (rawptr)"panic: ".chars, 7);
+  write_file(2, message, (uint32)length);
+  write_file(2, (rawptr)"\n".chars, 1);
+  exit_process(1);
+}

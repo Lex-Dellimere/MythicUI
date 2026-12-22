@@ -20,7 +20,9 @@ export const MYTHIC_ICON_INFO: int32 = 11;
 export const MYTHIC_ICON_WARNING: int32 = 12;
 export const MYTHIC_ICON_ARROW_RIGHT: int32 = 13;
 export const MYTHIC_ICON_MENU: int32 = 14;
-export const MYTHIC_ICON_COUNT: int32 = 15;
+export const MYTHIC_ICON_FOLDER: int32 = 15;
+export const MYTHIC_ICON_FILE: int32 = 16;
+export const MYTHIC_ICON_COUNT: int32 = 17;
 
 /// in the 16 box
 export const MYTHIC_ICON_CHECK_LEN: float32 = 11.86;
@@ -161,6 +163,25 @@ export fn mythic_paint_icon(
     line(&g, 3.0, 4.5, 13.0, 4.5);
     line(&g, 3.0, 8.0, 13.0, 8.0);
     line(&g, 3.0, 11.5, 13.0, 11.5);
+  } else if (icon == MYTHIC_ICON_FOLDER) {
+    pt(&g, 2.25, 12.75);
+    pt(&g, 2.25, 3.5);
+    pt(&g, 6.25, 3.5);
+    pt(&g, 7.75, 5.25);
+    pt(&g, 13.75, 5.25);
+    pt(&g, 13.75, 12.75);
+    stroke(&g, true, 0.0);
+  } else if (icon == MYTHIC_ICON_FILE) {
+    pt(&g, 3.75, 13.75);
+    pt(&g, 3.75, 2.25);
+    pt(&g, 9.0, 2.25);
+    pt(&g, 12.25, 5.5);
+    pt(&g, 12.25, 13.75);
+    stroke(&g, true, 0.0);
+    pt(&g, 9.0, 2.25);
+    pt(&g, 9.0, 5.5);
+    pt(&g, 12.25, 5.5);
+    stroke(&g, false, 0.0);
   }
 }
 

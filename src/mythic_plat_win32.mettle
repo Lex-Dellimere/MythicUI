@@ -3,6 +3,8 @@ import "std/mem";
 import "std/io";
 import "mythic_types";
 import "mythic_utf8";
+import "mythic_utf16" as utf16;
+import "mythic_watch_set";
 
 struct W32Point {
   x: int32;
@@ -113,6 +115,16 @@ extern fn mythic_w32_MsgWaitForMultipleObjectsEx(
   wake_mask: uint32,
   flags: uint32
 ) -> uint32 = "MsgWaitForMultipleObjectsEx";
+extern fn mythic_w32_WaitForSingleObject(h: int64, ms: uint32) -> uint32 = "WaitForSingleObject";
+extern fn mythic_w32_CreateEventW(
+  attrs: rawptr,
+  manual: int32,
+  initial: int32,
+  name: uint16*
+) -> int64 = "CreateEventW";
+extern fn mythic_w32_SetEvent(h: int64) -> int32 = "SetEvent";
+extern fn mythic_w32_FreeLibrary(module: int64) -> int32 = "FreeLibrary";
+extern fn mythic_w32_CloseHandle(h: int64) -> int32 = "CloseHandle";
 extern fn mythic_w32_BeginPaint(hwnd: int64, ps: W32Paint*) -> int64 = "BeginPaint";
 extern fn mythic_w32_EndPaint(hwnd: int64, ps: W32Paint*) -> int32 = "EndPaint";
 extern fn mythic_w32_GetDC(hwnd: int64) -> int64 = "GetDC";
@@ -208,6 +220,10 @@ export struct MythicW32 {
   min_lh: int32;
   gl: bool;                          // set by mythic_plat_gl_prepare
   gl_active: bool;                   // GL draws the window, so WM_PAINT must not put the CPU DIB
+  watches: MythicWatchSet;
+  wake_event: int64;                 // auto-reset
+  shell32: int64;                    // loaded for file drops, 0 without
+  drop: MythicBytes;                 // paths not taken yet
 }
 
 var g_mythic_w32: MythicW32* = 0;
@@ -235,43 +251,6 @@ fn qpc_us(w: MythicW32*) -> int64 {
   var f: int64 = w->qpc_freq;
   if (f <= 0) { f = 1; }
   return (c / f) * 1000000 + ((c % f) * 1000000) / f;
-}
-
-fn utf8_to_w(s: uint8*, n: int64) -> uint16* {
-  var dst: uint16* = (uint16*)malloc((n + 1) * 2 + 4);
-  var i: int64 = 0;
-  var o: int64 = 0;
-  while (i < n) {
-    var c: uint32 = (uint32)s[i];
-    var cp: uint32 = 0xFFFD;
-    var len: int64 = 1;
-    if (c < 0x80) { cp = c; }
-    else if (c >= 0xC0 && c < 0xE0 && i + 1 < n) {
-      cp = ((c & 0x1F) << 6) | ((uint32)s[i + 1] & 0x3F);
-      len = 2;
-    }
-    else if (c >= 0xE0 && c < 0xF0 && i + 2 < n) {
-      cp = ((c & 0x0F) << 12) | (((uint32)s[i + 1] & 0x3F) << 6) | ((uint32)s[i + 2] & 0x3F);
-      len = 3;
-    }
-    else if (c >= 0xF0 && i + 3 < n) {
-      cp = ((c & 0x07) << 18) | (((uint32)s[i + 1] & 0x3F) << 12) |
-          (((uint32)s[i + 2] & 0x3F) << 6) | ((uint32)s[i + 3] & 0x3F);
-      len = 4;
-    }
-    if (cp >= 0x10000) {
-      cp = cp - 0x10000;
-      dst[o] = (uint16)(0xD800 + (cp >> 10));
-      dst[o + 1] = (uint16)(0xDC00 + (cp & 0x3FF));
-      o = o + 2;
-    } else {
-      dst[o] = (uint16)cp;
-      o = o + 1;
-    }
-    i = i + len;
-  }
-  dst[o] = (uint16)0;
-  return dst;
 }
 
 fn push_ev(w: MythicW32*, ev: MythicEvent) {
@@ -321,6 +300,7 @@ fn vk_to_key(vk: int64) -> int32 {
     case 34: { return MYTHIC_KEY_PAGE_DOWN; }
     case 45: { return MYTHIC_KEY_INSERT; }
     case 32: { return MYTHIC_KEY_SPACE; }
+    case 18: { return MYTHIC_KEY_ALT; }
     case 186: { return 59; }    // semicolon
     case 187: { return 61; }    // =
     case 188: { return 44; }    // ,
@@ -532,17 +512,25 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
       ev.mods = cur_mods();
       ev.x = (float32)pt.x;
       ev.y = (float32)pt.y;
-      var notches: float32 = (float32)shi16(wparam) / 120.0;
+      var turn: float32 = (float32)shi16(wparam) / 120.0;
+      // touchpads and smooth wheels send parts of a notch
+      ev.precise = shi16(wparam) % 120 != 0;
+      if (ev.precise) { turn = turn * MYTHIC_WHEEL_NOTCH * w->scale; }
       if (msg == (uint32)522) {
-        ev.wheel_y = notches;
+        ev.wheel_y = turn;
       } else {
-        ev.wheel_x = notches;
+        ev.wheel_x = turn;
       }
       push_ev(w, ev);
       return 0;
     }
+    case 563: {  // WM_DROPFILES
+      take_files(w, wparam);
+      return 0;
+    }
     case 256:
     case 260: {  // WM_KEYDOWN / WM_SYSKEYDOWN
+      modifier_key(w, wparam);
       var key: int32 = vk_to_key(wparam);
       if (key != 0) {
         var ev: MythicEvent;
@@ -557,6 +545,7 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
     }
     case 257:
     case 261: {  // WM_KEYUP / WM_SYSKEYUP
+      modifier_key(w, wparam);
       var key: int32 = vk_to_key(wparam);
       if (key != 0) {
         var ev: MythicEvent;
@@ -565,6 +554,8 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
         ev.mods = cur_mods();
         push_ev(w, ev);
       }
+      // DefWindowProc would open the system menu on these and take the next keys
+      if (key == MYTHIC_KEY_ALT || key == MYTHIC_KEY_F1 + 9) { return 0; }
       if (msg == (uint32)261) { return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam); }
       return 0;
     }
@@ -693,8 +684,9 @@ fn env_scale(out: float32*) -> bool {
 fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var w: MythicW32* = (MythicW32*)self;
   g_mythic_w32 = w;
+  w->wake_event = mythic_w32_CreateEventW((rawptr)0, 0, 0, (uint16*)0);
   mythic_w32_QueryPerformanceFrequency(&w->qpc_freq);
-  w->eq = (MythicEvent*)malloc(sizeof(MythicEvent) * W32_EQCAP);
+  w->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * W32_EQCAP);
   var user32: int64 = mythic_w32_LoadLibraryA("user32.dll");
   var p_ctx: int64 = mythic_w32_GetProcAddress(user32, "SetProcessDpiAwarenessContext");
   var aware: bool = false;
@@ -730,7 +722,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   w->min_lh = desc->min_height;
 
   var cname: string = "MythicWindow";
-  var cls: uint16* = utf8_to_w(cname.chars, (int64)cname.length);
+  var cls: uint16* = utf16.from_utf8(cname.chars, (int64)cname.length);
   var wc: W32WndClassExW;
   wc.cb_size = 80;
   wc.style = 3;                  // CS_HREDRAW | CS_VREDRAW
@@ -753,7 +745,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var ow: int32 = 0;
   var oh: int32 = 0;
   outer_size(w, cw, ch, &ow, &oh);
-  var title: uint16* = utf8_to_w(desc->title, desc->title_len);
+  var title: uint16* = utf16.from_utf8(desc->title, desc->title_len);
   w->creating = true;
   w->opened = true;
   w->hwnd = mythic_w32_CreateWindowExW(
@@ -776,6 +768,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
     print_err("MythicUI: CreateWindowExW failed\n");
     return 1;
   }
+  accept_files(w);
   if (w->p_get_dpi_for_window != 0 && !have_forced) {
     var gd: fn(int64) -> uint32 = (fn(int64) -> uint32)w->p_get_dpi_for_window;
     var wd: int32 = (int32)gd(w->hwnd);
@@ -833,6 +826,17 @@ fn w32_close(self: rawptr) {
     free(w->px);
     w->px = (uint32*)0;
   }
+  if (w->drop.data != 0) { free(w->drop.data); }
+  w->drop.data = (uint8*)0;
+  free(w->eq);
+  w->eq = (MythicEvent*)0;
+  w->eq_head = w->eq_tail;
+  if (w->shell32 != 0) { mythic_w32_FreeLibrary(w->shell32); }
+  w->shell32 = 0;
+  if (w->wake_event != 0) {
+    mythic_w32_CloseHandle(w->wake_event);
+    w->wake_event = 0;
+  }
   if (g_mythic_w32 == w) { g_mythic_w32 = (MythicW32*)0; }
 }
 
@@ -844,9 +848,114 @@ fn pump(w: MythicW32*) {
   }
 }
 
+const WAIT_FAILED: uint32 = 0xFFFFFFFF;
+
+// taken is the handle index the wait returned, whose auto-reset signal is already spent. ready
+// watches and wakes queue one WAKE event
+fn collect_ready(w: MythicW32*, taken: int64) {
+  var woken: bool = taken == 0 || mythic_w32_WaitForSingleObject(w->wake_event, 0) == 0;
+  var i: int64 = 0;
+  while (i < (int64)w->watches.n) {
+    var h: int64 = w->watches.handles[i];
+    var state: uint32 = 0;
+    if (taken != i + 1) { state = mythic_w32_WaitForSingleObject(h, 0); }
+    if (state == WAIT_FAILED) {
+      // a closed handle would fail every wait
+      mythic_watch_set_remove(&w->watches, h);
+      continue;
+    }
+    if (state == 0) {
+      w->watches.ready[i] = true;
+      woken = true;
+    }
+    i = i + 1;
+  }
+  if (!woken) { return; }
+  var ev: MythicEvent = { kind: MYTHIC_EV_WAKE };
+  push_ev(w, ev);
+}
+
+fn modifier_key(w: MythicW32*, vk: int64) {
+  // Shift, Ctrl, Alt, left and right Windows
+  if ((vk < 16 || vk > 18) && vk != 91 && vk != 92) { return; }
+  var ev: MythicEvent = { kind: MYTHIC_EV_MODS, mods: cur_mods() };
+  push_ev(w, ev);
+}
+
+// shell32 is loaded by hand so apps need not link it
+fn accept_files(w: MythicW32*) {
+  w->shell32 = mythic_w32_LoadLibraryA("shell32.dll");
+  if (w->shell32 == 0) { return; }
+  var p: int64 = mythic_w32_GetProcAddress(w->shell32, "DragAcceptFiles");
+  if (p == 0) { return; }
+  var accept: fn(int64, int32) -> void = (fn(int64, int32) -> void)p;
+  accept(w->hwnd, 1);
+}
+
+fn take_files(w: MythicW32*, drop: int64) {
+  var p_query: int64 = mythic_w32_GetProcAddress(w->shell32, "DragQueryFileW");
+  var p_point: int64 = mythic_w32_GetProcAddress(w->shell32, "DragQueryPoint");
+  var p_finish: int64 = mythic_w32_GetProcAddress(w->shell32, "DragFinish");
+  if (p_query == 0 || p_point == 0 || p_finish == 0) { return; }
+  var query: fn(int64, uint32, uint16*, uint32) -> uint32 =
+      (fn(int64, uint32, uint16*, uint32) -> uint32)p_query;
+  var point: fn(int64, W32Point*) -> int32 = (fn(int64, W32Point*) -> int32)p_point;
+  var finish: fn(int64) -> void = (fn(int64) -> void)p_finish;
+  var n: uint32 = query(drop, 0xFFFFFFFF, (uint16*)0, 0);
+  var size: int64 = 0;
+  for i: uint32 in 0..n { size = size + ((int64)query(drop, i, (uint16*)0, 0) + 1) * 3; }
+  var paths: uint8* = (uint8*)malloc(size + 1);
+  var wide: uint16* = (uint16*)malloc((size + 1) * 2);
+  if (paths != 0 && wide != 0) {
+    var o: int64 = 0;
+    for i: uint32 in 0..n {
+      var units: uint32 = query(drop, i, wide, (uint32)(size + 1));
+      o = o + utf16.to_utf8(wide, (int64)units, paths + o) + 1;
+    }
+    if (w->drop.data != 0) { free(w->drop.data); }
+    w->drop.data = paths;
+    w->drop.len = o;
+    paths = (uint8*)0;
+    var at: W32Point;
+    point(drop, &at);
+    var ev: MythicEvent = { kind: MYTHIC_EV_DROP, x: (float32)at.x, y: (float32)at.y };
+    push_ev(w, ev);
+  }
+  free(paths);
+  free(wide);
+  finish(drop);
+}
+
+fn w32_take_drop(self: rawptr, out: MythicBytes*) -> bool {
+  var w: MythicW32* = (MythicW32*)self;
+  *out = w->drop;
+  w->drop.data = (uint8*)0;
+  w->drop.len = 0;
+  return out->data != 0;
+}
+
+fn w32_wake(self: rawptr) {
+  var w: MythicW32* = (MythicW32*)self;
+  if (w->wake_event != 0) { mythic_w32_SetEvent(w->wake_event); }
+}
+
+fn w32_watch(self: rawptr, handle: int64, on: bool) -> bool {
+  var w: MythicW32* = (MythicW32*)self;
+  if (on) { return handle != 0 && mythic_watch_set_add(&w->watches, handle); }
+  mythic_watch_set_remove(&w->watches, handle);
+  return true;
+}
+
+fn w32_watch_ready(self: rawptr, handle: int64) -> bool {
+  return mythic_watch_set_ready(&((MythicW32*)self)->watches, handle);
+}
+
 fn w32_wait(self: rawptr, timeout_ms: int32) {
   var w: MythicW32* = (MythicW32*)self;
   var deadline: int64 = qpc_us(w) + (int64)timeout_ms * 1000;
+  mythic_watch_set_clear_ready(&w->watches);
+  // before messages, so a busy queue cannot starve the watches
+  collect_ready(w, -1);
   while (true) {
     pump(w);
     if (w->eq_tail > w->eq_head || w->hwnd == 0) { return; }
@@ -857,7 +966,13 @@ fn w32_wait(self: rawptr, timeout_ms: int32) {
       ms = (uint32)rem;
     }
     // QS_ALLINPUT, MWMO_INPUTAVAILABLE
-    mythic_w32_MsgWaitForMultipleObjectsEx(0, (int64*)0, ms, (uint32)0x04FF, (uint32)4);
+    var hs: int64[33];
+    var n: int64 = (int64)w->watches.n + 1;
+    hs[0] = w->wake_event;
+    for i: int64 in 1..n { hs[i] = w->watches.handles[i - 1]; }
+    var r: uint32 = mythic_w32_MsgWaitForMultipleObjectsEx((uint32)n, &hs[0], ms, 0x04FF, 4);
+    if ((int64)r < n) { collect_ready(w, (int64)r); }
+    else if (r == WAIT_FAILED) { collect_ready(w, -1); }
   }
 }
 
@@ -877,7 +992,7 @@ fn w32_framebuffer(self: rawptr) -> MythicFramebuffer {
   if (fh < 1) { fh = 1; }
   if (w->px == 0 || w->fb_w != fw || w->fb_h != fh) {
     if (w->px != 0) { free(w->px); }
-    w->px = (uint32*)malloc((int64)fw * (int64)fh * 4);
+    w->px = (uint32*)mythic_malloc((int64)fw * (int64)fh * 4);
     w->fb_w = fw;
     w->fb_h = fh;
     w->fb_valid = false;
@@ -904,7 +1019,7 @@ fn w32_now_us(self: rawptr) -> int64 {
 fn w32_set_title(self: rawptr, s: uint8*, n: int64) {
   var w: MythicW32* = (MythicW32*)self;
   if (w->hwnd == 0) { return; }
-  var t: uint16* = utf8_to_w(s, n);
+  var t: uint16* = utf16.from_utf8(s, n);
   mythic_w32_SetWindowTextW(w->hwnd, t);
   free(t);
 }
@@ -989,7 +1104,7 @@ fn w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   var units: int64 = mythic_w32_GlobalSize(mem) / 2;
   var n: int64 = 0;
   while (n < units && src[n] != (uint16)0) { n = n + 1; }
-  var d: uint8* = (uint8*)malloc(n * 3 + 1);
+  var d: uint8* = (uint8*)mythic_malloc(n * 3 + 1);
   var o: int64 = 0;
   var i: int64 = 0;
   while (i < n) {
@@ -1017,7 +1132,7 @@ fn w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
 }
 
 fn w32_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
-  var cname: uint8* = (uint8*)malloc(n + 1);
+  var cname: uint8* = (uint8*)mythic_malloc(n + 1);
   for i: int64 in 0..n { cname[i] = name[i]; }
   cname[n] = (uint8)0;
   var need: uint32 = mythic_w32_GetEnvironmentVariableA((cstring)cname, (uint8*)0, (uint32)0);
@@ -1025,7 +1140,7 @@ fn w32_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
     free(cname);
     return false;
   }
-  var buf: uint8* = (uint8*)malloc((int64)need + 1);
+  var buf: uint8* = (uint8*)mythic_malloc((int64)need + 1);
   var got: uint32 = mythic_w32_GetEnvironmentVariableA((cstring)cname, buf, need);
   free(cname);
   if (got >= need) {
@@ -1054,6 +1169,10 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->clipboard_set = &w32_clipboard_set;
   p->clipboard_get = &w32_clipboard_get;
   p->getenv = &w32_getenv;
+  p->watch = &w32_watch;
+  p->watch_ready = &w32_watch_ready;
+  p->wake = &w32_wake;
+  p->take_drop = &w32_take_drop;
   return p;
 }
 

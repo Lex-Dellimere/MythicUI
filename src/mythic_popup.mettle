@@ -1,0 +1,300 @@
+// open popups: their state, the scopes they are declared in and the input they take
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_input";
+import "mythic_hit";
+
+const Z_BASE: int32 = 100000;  // over the page, under tooltips
+const Z_STEP: int32 = 10;
+
+export fn mythic_ctx_popup_free(ui: MythicUi*) {
+  mythic_map_free<MythicPopupState>(&ui->pop.states);
+  mythic_vec_free<uint64>(&ui->pop.open);
+  mythic_vec_free<MythicPopupEnt>(&ui->pop.ents);
+  mythic_vec_free<int64>(&ui->pop.scope);
+}
+
+/// created closed on first use. the pointer is valid until another popup's state is asked for
+export fn mythic_ctx_popup_state(ui: MythicUi*, id: uint64) -> MythicPopupState* {
+  var st: MythicPopupState* = mythic_map_get<MythicPopupState>(&ui->pop.states, id, true);
+  st->last_frame = ui->frame;
+  return st;
+}
+
+// the state of id while it is open, or 0
+fn open_state(ui: MythicUi*, id: uint64) -> MythicPopupState* {
+  var st: MythicPopupState* = mythic_map_get<MythicPopupState>(&ui->pop.states, id, false);
+  return if (st != 0 && st->open) st else (MythicPopupState*)0;
+}
+
+export fn mythic_ctx_popup_is_open(ui: MythicUi*, id: uint64) -> bool {
+  return open_state(ui, id) != 0;
+}
+
+/// the open popup that counts presses on the item zone as its own, or 0
+export fn mythic_ctx_popup_on(ui: MythicUi*, zone: uint64) -> uint64 {
+  for i: int64 in 0..ui->pop.open.len {
+    var st: MythicPopupState* = open_state(ui, ui->pop.open.data[i]);
+    if (st != 0 && st->place.zone == zone) { return ui->pop.open.data[i]; }
+  }
+  return 0;
+}
+
+/// z of a floating root for a popup opened from here
+export fn mythic_ctx_popup_z(ui: MythicUi*) -> int32 {
+  return Z_BASE + (int32)ui->pop.scope.len * Z_STEP;
+}
+
+// the popup that focusable id was declared in, 0 for the page
+fn popup_of(ui: MythicUi*, id: uint64) -> uint64 {
+  var now: MythicVec<MythicFocusEnt>* = ui->focus_cur;
+  for i: int64 in 0..now->len { if (now->data[i].id == id) { return now->data[i].popup; } }
+  var before: MythicVec<MythicFocusEnt>* = ui->focus_prev;
+  for i: int64 in 0..before->len {
+    if (before->data[i].id == id) { return before->data[i].popup; }
+  }
+  return 0;
+}
+
+fn close_one(ui: MythicUi*, id: uint64) {
+  var st: MythicPopupState* = open_state(ui, id);
+  if (st == 0) { return; }
+  st->open = false;
+  if (ui->focus_id != 0 && (ui->focus_id == id || popup_of(ui, ui->focus_id) == id)) {
+    ui->focus_id = st->opener;
+  }
+  var kept: int64 = 0;
+  for i: int64 in 0..ui->pop.open.len {
+    if (ui->pop.open.data[i] == id) { continue; }
+    ui->pop.open.data[kept] = ui->pop.open.data[i];
+    kept = kept + 1;
+  }
+  ui->pop.open.len = kept;
+  ui->repass = true;
+}
+
+// an inner popup opens after its outer one, so going backwards closes the inner ones first
+fn close_from(ui: MythicUi*, level: int64, modals: bool) {
+  var i: int64 = ui->pop.open.len - 1;
+  while (i >= 0) {
+    var id: uint64 = ui->pop.open.data[i];
+    var st: MythicPopupState* = open_state(ui, id);
+    if (st != 0 && st->level >= level && (modals || (st->flags & MYTHIC_POPUP_MODAL) == 0)) {
+      close_one(ui, id);
+    }
+    i = i - 1;
+  }
+}
+
+/// closes id and the popups opened from it. focus inside goes back to where it was
+export fn mythic_ctx_popup_close(ui: MythicUi*, id: uint64) {
+  var st: MythicPopupState* = open_state(ui, id);
+  if (st == 0) { return; }
+  close_from(ui, st->level + 1, true);
+  close_one(ui, id);
+}
+
+/// opens id inside the popup being declared and closes the others there. flags are MYTHIC_POPUP_*
+export fn mythic_ctx_popup_open(ui: MythicUi*, id: uint64, place: MythicPopupPlace, flags: int32) {
+  var level: int64 = ui->pop.scope.len + 1;
+  mythic_ctx_popup_close(ui, id);
+  close_from(ui, level, false);
+  var fresh: MythicPopupState;
+  fresh.open = true;
+  fresh.flags = flags | MYTHIC_POPUP_NEW;
+  fresh.place = place;
+  fresh.level = level;
+  fresh.opened_frame = ui->frame;
+  fresh.opener = ui->focus_id;
+  fresh.rows.active = -1;
+  fresh.rows.chosen = -1;
+  fresh.rows.reveal = -1;
+  fresh.last_frame = ui->frame;
+  *mythic_ctx_popup_state(ui, id) = fresh;
+  mythic_vec_push<uint64>(&ui->pop.open, id);
+  ui->repass = true;
+}
+
+/// widgets declared until mythic_ctx_popup_leave are in popup id, whose root is ui->cur. a menu
+/// holds the focus itself
+export fn mythic_ctx_popup_enter(ui: MythicUi*, id: uint64, menu: bool) {
+  var e: MythicPopupEnt = {
+    id: id,
+    outer: ui->pop.here,
+    menu: menu,
+    node: ui->cur,
+    last: ui->last
+  };
+  mythic_vec_push<MythicPopupEnt>(&ui->pop.ents, e);
+  mythic_vec_push<int64>(&ui->pop.scope, ui->pop.ents.len - 1);
+  ui->pop.here = id;
+  mythic_ctx_popup_state(ui, id)->last_frame = ui->frame;
+  if (ui->focus_id == id) { ui->focus_seen = true; }
+}
+
+export fn mythic_ctx_popup_leave(ui: MythicUi*) {
+  if (ui->pop.scope.len == 0) { return; }
+  ui->pop.scope.len = ui->pop.scope.len - 1;
+  var e: MythicPopupEnt* = &ui->pop.ents.data[ui->pop.scope.data[ui->pop.scope.len]];
+  ui->pop.here = e->outer;
+  ui->last = e->last;
+}
+
+export fn mythic_ctx_popup_pass_begin(ui: MythicUi*) {
+  mythic_vec_clear<MythicPopupEnt>(&ui->pop.ents);
+  mythic_vec_clear<int64>(&ui->pop.scope);
+  ui->pop.here = 0;
+  ui->pop.inert = 0;
+}
+
+fn over(ui: MythicUi*, hits: MythicVec<MythicHit>*, id: uint64) -> bool {
+  if (id == 0 || !ui->in.mouse_inside) { return false; }
+  return mythic_in_rect(mythic_ctx_hit_rect(hits, id), ui->in.mouse);
+}
+
+/// whether the pointer is over popup or item id, as last laid out
+export fn mythic_ctx_pointer_over(ui: MythicUi*, id: uint64) -> bool {
+  return over(ui, mythic_ctx_laid_hits(ui), id);
+}
+
+// the last open popup of the latest pass, or -1
+fn top_ent(ui: MythicUi*) -> int64 {
+  var i: int64 = ui->pop.ents.len - 1;
+  while (i >= 0 && !mythic_ctx_popup_is_open(ui, ui->pop.ents.data[i].id)) { i = i - 1; }
+  return i;
+}
+
+// the popup the pointer can use: the top one, or a menu that the submenus above it hang from.
+// -1 when the pointer is elsewhere
+fn usable_ent(ui: MythicUi*, hits: MythicVec<MythicHit>*) -> int64 {
+  var i: int64 = top_ent(ui);
+  while (i >= 0) {
+    var id: uint64 = ui->pop.ents.data[i].id;
+    var st: MythicPopupState* = open_state(ui, id);
+    if (st != 0) {
+      if (over(ui, hits, id) || over(ui, hits, st->place.zone)) { return i; }
+      if (st->place.mode != MYTHIC_POPUP_BESIDE) { return -1; }
+    }
+    i = i - 1;
+  }
+  return -1;
+}
+
+/// whether open popups keep the pointer from what is under it
+export fn mythic_ctx_popup_blocks(ui: MythicUi*, hits: MythicVec<MythicHit>*) -> bool {
+  return top_ent(ui) >= 0 && usable_ent(ui, hits) < 0;
+}
+
+// closes the popups the press is outside of, down to a modal
+fn press_outside(ui: MythicUi*) {
+  var i: int64 = ui->pop.ents.len - 1;
+  while (i >= 0) {
+    var id: uint64 = ui->pop.ents.data[i].id;
+    var st: MythicPopupState* = open_state(ui, id);
+    if (st != 0) {
+      if (over(ui, ui->hits_prev, id)) { ui->pop.pressed = id; }
+      if (ui->pop.pressed == id || over(ui, ui->hits_prev, st->place.zone)
+          || (st->flags & MYTHIC_POPUP_MODAL) != 0) {
+        return;
+      }
+      mythic_ctx_popup_close(ui, id);
+    }
+    i = i - 1;
+  }
+}
+
+// a press that only closed a popup is not the first half of a double click
+fn drop_press(ui: MythicUi*) {
+  for b: int32 in 0..4 { ui->in.mouse_pressed[b] = false; }
+  ui->click_count = 0;
+  ui->focus_visible = false;
+}
+
+// a modal only hears of Escape, because its dialog has to tell the app
+fn escape_top(ui: MythicUi*) {
+  var top: int64 = top_ent(ui);
+  if (top < 0 || !mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, -1)) { return; }
+  var id: uint64 = ui->pop.ents.data[top].id;
+  var st: MythicPopupState* = mythic_ctx_popup_state(ui, id);
+  if ((st->flags & MYTHIC_POPUP_MODAL) != 0) {
+    st->flags = st->flags | MYTHIC_POPUP_CANCELLED;
+  } else {
+    mythic_ctx_popup_close(ui, id);
+  }
+}
+
+// the popup with the focus, else the top one
+fn keyboard_owner(ui: MythicUi*) -> uint64 {
+  var top: int64 = top_ent(ui);
+  if (top < 0) { return 0; }
+  var focus: uint64 = ui->focus_id;
+  if (focus != 0 && !mythic_ctx_popup_is_open(ui, focus)) { focus = popup_of(ui, focus); }
+  return if (mythic_ctx_popup_is_open(ui, focus)) focus else ui->pop.ents.data[top].id;
+}
+
+/// at frame begin, against the popups of the last frame: keeps the pointer, the wheel, outside
+/// presses and Escape from what is under them, and finds the popup that has the keyboard
+export fn mythic_ctx_popup_input(ui: MythicUi*) {
+  ui->pop.keys = 0;
+  ui->pop.pressed = 0;
+  ui->pop.cancelled = false;
+  ui->pop.no_wheel = false;
+  if (top_ent(ui) < 0) { return; }
+  var at: int64 = usable_ent(ui, ui->hits_prev);
+  if (at < 0) { ui->hovered_id = 0; }
+  ui->pop.no_wheel = at < 0 || !over(ui, ui->hits_prev, ui->pop.ents.data[at].id);
+  if (ui->in.mouse_pressed[1] || ui->in.mouse_pressed[2] || ui->in.mouse_pressed[3]) {
+    press_outside(ui);
+    if (at < 0) { drop_press(ui); }
+  }
+  escape_top(ui);
+  ui->pop.keys = keyboard_owner(ui);
+}
+
+// a field to type in first, then the default button, then any widget, else the popup itself
+fn focus_into(ui: MythicUi*, e: MythicPopupEnt*, st: MythicPopupState*) {
+  var to: uint64 = e->id;
+  var best: int32 = 0;
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_cur;
+  for i: int64 in 0..o->len {
+    if (e->menu || o->data[i].popup != e->id) { continue; }
+    var rank: int32 = 1;
+    if (o->data[i].id == st->first_focus) { rank = 2; }
+    if ((o->data[i].flags & MYTHIC_FOCUS_WANTS_TEXT) != 0) { rank = 3; }
+    if (rank > best) {
+      best = rank;
+      to = o->data[i].id;
+    }
+  }
+  ui->focus_id = to;
+  ui->focus_visible = (st->flags & MYTHIC_POPUP_KEYBOARD) != 0;
+  ui->focus_seen = true;
+  ui->repass = true;
+}
+
+fn ent_of(ui: MythicUi*, id: uint64) -> MythicPopupEnt* {
+  for i: int64 in 0..ui->pop.ents.len {
+    if (ui->pop.ents.data[i].id == id) { return &ui->pop.ents.data[i]; }
+  }
+  return (MythicPopupEnt*)0;
+}
+
+/// after layout: closes popups the app stopped declaring or whose item is gone, and moves the
+/// focus into new ones
+export fn mythic_ctx_popup_pass_end(ui: MythicUi*) {
+  var i: int64 = 0;
+  while (i < ui->pop.open.len) {
+    var id: uint64 = ui->pop.open.data[i];
+    var st: MythicPopupState* = mythic_ctx_popup_state(ui, id);
+    var e: MythicPopupEnt* = ent_of(ui, id);
+    if ((e == 0 && st->opened_frame < ui->frame) || (e != 0 && e->node->hidden)) {
+      mythic_ctx_popup_close(ui, id);
+      continue;
+    }
+    i = i + 1;
+    if (e == 0 || (st->flags & MYTHIC_POPUP_NEW) == 0) { continue; }
+    st->flags = st->flags & ~MYTHIC_POPUP_NEW;
+    if ((st->flags & MYTHIC_POPUP_NO_FOCUS) == 0) { focus_into(ui, e, st); }
+  }
+}

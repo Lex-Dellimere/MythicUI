@@ -35,7 +35,7 @@ fn buf_reserve(buf: MythicTextBuf*, n: int64) -> bool {
   var c: int64 = buf->cap * 2;
   if (c < 32) { c = 32; }
   while (c < n + 1) { c = c * 2; }
-  var p: uint8* = (uint8*)malloc(c);
+  var p: uint8* = (uint8*)mythic_malloc(c);
   if (p == 0) { return false; }
   if (buf->data != 0) {
     if (buf->len > 0) { memcpy((rawptr)p, (rawptr)buf->data, buf->len); }
@@ -184,7 +184,7 @@ fn snap_take(buf: MythicTextBuf*, e: MythicEditState*) -> MythicEditSnap {
   s.cursor = e->cursor;
   s.anchor = e->anchor;
   if (buf->len > 0) {
-    s.data = (uint8*)malloc(buf->len);
+    s.data = (uint8*)mythic_malloc(buf->len);
     if (s.data != 0) {
       memcpy((rawptr)s.data, (rawptr)buf->data, buf->len);
       s.len = buf->len;
