@@ -203,11 +203,11 @@ struct SwitchPaint {
   pos: float32;
   stretch: float32;
   focus: float32;
-                     knob_d: float32;
-                     inset: float32;
-                     shadow: bool;
-                     e2: MythicElevLevel;
-                     }
+  knob_d: float32;
+  inset: float32;
+  shadow: bool;
+  e2: MythicElevLevel;
+}
 
 fn switch_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: SwitchPaint* = (SwitchPaint*)data;
@@ -303,10 +303,10 @@ struct RadioPaint {
   on_fill: uint32;
   dot: uint32;
   ring: uint32;
-                    sel: float32;
-                    dot_scale: float32;
-                    focus: float32;
-                    }
+  sel: float32;
+  dot_scale: float32;
+  focus: float32;
+}
 
 fn radio_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: RadioPaint* = (RadioPaint*)data;
@@ -459,11 +459,11 @@ struct SliderPaint {
   thumb: uint32;
   thumb_border: uint32;
   halo: uint32;
-                     ring: uint32;
-                     focus: float32;
-                     shadow: bool;
-                     e2: MythicElevLevel;
-                     }
+  ring: uint32;
+  focus: float32;
+  shadow: bool;
+  e2: MythicElevLevel;
+}
 
 fn slider_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: SliderPaint* = (SliderPaint*)data;

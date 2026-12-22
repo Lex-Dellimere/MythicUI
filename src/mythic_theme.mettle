@@ -148,9 +148,9 @@ export struct MythicControlSize {
   pad_x_button: float32;
   pad_x_input: float32;
   icon: float32;
-                                radius: float32;
-                                text: MythicTextStyle;
-                                }
+  radius: float32;
+  text: MythicTextStyle;
+}
 export struct MythicControlSizes {
   sm: MythicControlSize;
   md: MythicControlSize;

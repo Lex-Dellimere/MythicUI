@@ -56,18 +56,18 @@ export struct MythicEditState {
   cursor: int64;
   anchor: int64;
   scroll_x: float32;
-                              blink_t0: int64;
-                              last_input_us: int64;
-                              undo: MythicEditSnap[32];
-                              undo_first: int32;
-                              undo_count: int32;
-                              undo_pos: int32;
-                              run_kind: int32;
-                              run_us: int64;
-                              drag_mode: int32;
-                              word_a: int64;
-                              word_b: int64;
-                              }
+  blink_t0: int64;
+  last_input_us: int64;
+  undo: MythicEditSnap[32];
+  undo_first: int32;
+  undo_count: int32;
+  undo_pos: int32;
+  run_kind: int32;
+  run_us: int64;
+  drag_mode: int32;
+  word_a: int64;
+  word_b: int64;
+}
 
 export struct MythicKeyEvent {
   key: int32;
@@ -96,13 +96,13 @@ export struct MythicResp {
   hovered: bool;
   pressed: bool;
   clicked: bool;
-                         right_clicked: bool;
-                         click_count: int32;
-                         focused: bool;
-                         changed: bool;
-                         submitted: bool;
-                         drag: MythicVec2;
-                         }
+  right_clicked: bool;
+  click_count: int32;
+  focused: bool;
+  changed: bool;
+  submitted: bool;
+  drag: MythicVec2;
+}
 
 export const MYTHIC_NODE_BOX: int32 = 0;
 export const MYTHIC_NODE_TEXT: int32 = 1;
@@ -179,9 +179,9 @@ export struct MythicTween {
   value: float32;
   from: float32;
   target: float32;
-                          t0_us: int64;
-                          duration_ms: float32;
-                          }
+  t0_us: int64;
+  duration_ms: float32;
+}
 
 export struct MythicUi {
   frame: int64;

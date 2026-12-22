@@ -69,13 +69,13 @@ export struct MythicFloat {
   target: uint64;
   self_anchor: int32;
   target_anchor: int32;
-                          dx: float32;
-                          dy: float32;
-                          z: int32;
-                          flip_y: bool;
-                          passthrough: bool;
-                          clamp_margin: float32;
-                          }
+  dx: float32;
+  dy: float32;
+  z: int32;
+  flip_y: bool;
+  passthrough: bool;
+  clamp_margin: float32;
+}
 export const MYTHIC_ATTACH_NONE: int32 = 0;
 export const MYTHIC_ATTACH_PARENT: int32 = 1;
 export const MYTHIC_ATTACH_ELEMENT: int32 = 2;
@@ -250,10 +250,10 @@ export struct MythicWindowDesc {
   title_len: int64;
   width: int32;
   height: int32;
-                               min_width: int32;
-                               min_height: int32;
-                               resizable: bool;
-                               }
+  min_width: int32;
+  min_height: int32;
+  resizable: bool;
+}
 export struct MythicPlatform {
   self: rawptr;
   open: fn(rawptr, MythicWindowDesc*) -> int32;             // 0 ok, else the error is on stderr

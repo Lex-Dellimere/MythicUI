@@ -12,24 +12,24 @@ export struct MythicTextSpec {
   line_height_px: float32;
   tracking_px: float32;
                              // max_width 0 = none
-                             flags: int32;
-                             max_width: float32;
-                             max_lines: int32;
-                             align: int32;
-                             }
+  flags: int32;
+  max_width: float32;
+  max_lines: int32;
+  align: int32;
+}
 export struct MythicTextLayout {
   width: float32;
   height: float32;
   min_width: float32;
   line_count: int32;
                                // byte offset per glyph
-                               glyph_count: int32;
-                               glyphs: MythicGlyphPos*;
-                               offsets: int32*;
+  glyph_count: int32;
+  glyphs: MythicGlyphPos*;
+  offsets: int32*;
                                // relative to layout origin
-                               line_first: int32*;
-                               line_baseline: float32*;
-                               }
+  line_first: int32*;
+  line_baseline: float32*;
+}
 
 fn line_metrics(t: MythicTtf*, spec: MythicTextSpec, lh_out: float32*) -> float32 {
   var s: float32 = spec.size_px / (float32)t->upem;
