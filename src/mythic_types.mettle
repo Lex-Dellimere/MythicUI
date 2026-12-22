@@ -289,4 +289,5 @@ export struct MythicPlatform {
   wake: fn(rawptr) -> void;                                 // any thread, may be 0
   // dropped paths, each ended by a zero byte. the caller frees them, may be 0
   take_drop: fn(rawptr, MythicBytes*) -> bool;
+  clipboard_failed: fn(rawptr) -> bool;                     // the last get gave up, may be 0
 }

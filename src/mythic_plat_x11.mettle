@@ -10,6 +10,7 @@ import "mythic_x11_wire" as wire;
 import "mythic_x11_connect" as connect;
 import "mythic_x11_keymap" as keymap;
 import "mythic_x11_clipboard" as clip;
+import "mythic_x11_clip_save" as clip_save;
 import "mythic_x11_drop" as drop;
 import "mythic_x11_touchpad" as touchpad;
 import "mythic_x11_image" as image;
@@ -189,6 +190,7 @@ fn translate(x: MythicX11*, e: uint8*) {
         }
       }
     }
+    case 30: { clip.answer_multiple(x, e); }
     case 33: {
       if (drop.client_message(x, e)) { return; }
       if (wire.rd32(e, 8) == x->a_protocols && wire.rd32(e, 12) == x->a_delete) {
@@ -289,6 +291,8 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   x->a_timestamp = wire.intern_atom(x, "TIMESTAMP", false);
   x->a_text = wire.intern_atom(x, "TEXT", false);
   x->a_incr = wire.intern_atom(x, "INCR", false);
+  x->a_multiple = wire.intern_atom(x, "MULTIPLE", false);
+  x->a_save_targets = wire.intern_atom(x, "SAVE_TARGETS", false);
   x->a_sel = wire.intern_atom(x, "MYTHIC_SEL", false);
   drop.init(x);
   touchpad.init(x);
@@ -444,6 +448,7 @@ fn x11_close(self: rawptr) {
   if (!x->dead) {
     if (x->shm_pending) { image.wait_shm_completion(x); }
     if (x->shm_ok) { image.shm_release(x); }
+    clip_save.hand_over(x);
     var dr: uint8[8];
     wire.wr8(&dr[0], 0, 4);
     wire.wr8(&dr[0], 1, 0);
@@ -653,6 +658,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->set_cursor = &x11_set_cursor;
   p->clipboard_set = &clip.set;
   p->clipboard_get = &clip.get;
+  p->clipboard_failed = &clip.paste_failed;
   p->getenv = &x11_getenv;
   p->watch = &x11_watch;
   p->watch_ready = &x11_watch_ready;

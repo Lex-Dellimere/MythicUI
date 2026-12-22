@@ -280,7 +280,7 @@ export fn mythic_set_cursor(ui: MythicUi*, cursor: int32) { ui->cursor = cursor;
 export fn mythic_clipboard_set(ui: MythicUi*, s: string) {
   if (ui->plat != 0) { ui->plat->clipboard_set(ui->plat->self, (uint8*)s.chars, (int64)s.length); }
 }
-/// copied into the frame arena, "" when unavailable
+/// copied into the frame arena, "" when there is no text or its owner gave no answer
 export fn mythic_clipboard_get(ui: MythicUi*) -> string {
   var b: MythicBytes;
   var out: string = "";
@@ -292,6 +292,11 @@ export fn mythic_clipboard_get(ui: MythicUi*) -> string {
     if (b.data != 0) { free((rawptr)b.data); }
   }
   return out;
+}
+/// true when the last mythic_clipboard_get gave up on the program that holds the text
+export fn mythic_clipboard_failed(ui: MythicUi*) -> bool {
+  if (ui->plat == 0 || ui->plat->clipboard_failed == 0) { return false; }
+  return ui->plat->clipboard_failed(ui->plat->self);
 }
 
 fn id_top(ui: MythicUi*) -> uint64 {

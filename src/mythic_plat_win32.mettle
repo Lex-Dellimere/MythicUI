@@ -224,6 +224,7 @@ export struct MythicW32 {
   wake_event: int64;                 // auto-reset
   shell32: int64;                    // loaded for file drops, 0 without
   drop: MythicBytes;                 // paths not taken yet
+  paste_failed: bool;                // another program kept the clipboard open
 }
 
 var g_mythic_w32: MythicW32* = 0;
@@ -1093,7 +1094,10 @@ fn w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   var w: MythicW32* = (MythicW32*)self;
   out->data = (uint8*)0;
   out->len = 0;
-  if (w->hwnd == 0 || !open_clipboard(w)) { return false; }
+  w->paste_failed = false;
+  if (w->hwnd == 0) { return false; }
+  w->paste_failed = !open_clipboard(w);
+  if (w->paste_failed) { return false; }
   var mem: int64 = mythic_w32_GetClipboardData((uint32)13);
   var src: uint16* = (uint16*)0;
   if (mem != 0) { src = (uint16*)mythic_w32_GlobalLock(mem); }
@@ -1130,6 +1134,8 @@ fn w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   out->len = o;
   return true;
 }
+
+fn w32_clipboard_failed(self: rawptr) -> bool { return ((MythicW32*)self)->paste_failed; }
 
 fn w32_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
   var cname: uint8* = (uint8*)mythic_malloc(n + 1);
@@ -1168,6 +1174,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->set_cursor = &w32_set_cursor;
   p->clipboard_set = &w32_clipboard_set;
   p->clipboard_get = &w32_clipboard_get;
+  p->clipboard_failed = &w32_clipboard_failed;
   p->getenv = &w32_getenv;
   p->watch = &w32_watch;
   p->watch_ready = &w32_watch_ready;

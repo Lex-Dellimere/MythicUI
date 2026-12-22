@@ -8,7 +8,7 @@ import "mythic_x11_wire" as wire;
 const X_SEL_TIMEOUT_MS = 500;    // paste: wait for SelectionNotify
 const X_INCR_TIMEOUT_MS = 1000;  // paste: wait for each INCR chunk
 
-const X_SENDS: int32 = 4;
+const X_SENDS: int32 = 8;
 const X_SEND_IDLE_US: int64 = 10000000;   // a reader silent this long is gone
 
 fn set_owner(x: MythicX11*, sel: int64, time: int64) {
@@ -22,7 +22,7 @@ fn set_owner(x: MythicX11*, sel: int64, time: int64) {
   wire.send_req(x, &r[0], 16);
 }
 
-fn get_owner(x: MythicX11*, sel: int64) -> int64 {
+export fn get_owner(x: MythicX11*, sel: int64) -> int64 {
   var r: uint8[8];
   wire.wr8(&r[0], 0, 23);
   wire.wr8(&r[0], 1, 0);
@@ -104,6 +104,11 @@ fn send_start(x: MythicX11*, requestor: int64, prop: int64, kind: int64, data: u
   wire.change_property_on(x, requestor, prop, x->a_incr, 32, &size[0], 4);
 }
 
+fn sending_to(x: MythicX11*, win: int64) -> bool {
+  for i: int32 in 0..X_SENDS { if (x->sends[i].requestor == win) { return true; } }
+  return false;
+}
+
 fn send_next(x: MythicX11*, win: int64, prop: int64) -> bool {
   for i: int32 in 0..X_SENDS {
     var s: MythicX11Send* = &x->sends[i];
@@ -115,8 +120,8 @@ fn send_next(x: MythicX11*, win: int64, prop: int64) -> bool {
     s->last_us = wire.now_mono_us();
     // the empty piece that ends the copy went out
     if (n == 0) {
-      wire.select_events(x, win, 0);
       send_drop(s);
+      if (!sending_to(x, win)) { wire.select_events(x, win, 0); }
     }
     return true;
   }
@@ -142,7 +147,11 @@ export fn take_packet(x: MythicX11*, e: uint8*) -> bool {
     case 17: { return send_reader_gone(x, 3, wire.rd32(e, 8)); }    // DestroyNotify
     case 28: { return wire.rd8(e, 16) == 1 && send_next(x, wire.rd32(e, 4), wire.rd32(e, 8)); }
     case 29: { sel_clear(x, e); }
-    case 30: { sel_request(x, e); }
+    case 30: {
+      // its list has to be read, and nothing here may wait for a reply
+      if (wire.rd32(e, 20) == x->a_multiple) { return false; }
+      sel_request(x, e);
+    }
     default: { return false; }
   }
   return true;
@@ -165,42 +174,64 @@ fn sel_clear(x: MythicX11*, e: uint8*) {
   if (sel == 1) { x->own_primary = false; }
 }
 
-fn sel_request(x: MythicX11*, e: uint8*) {
-  var time: int64 = wire.rd32(e, 4);
-  var requestor: int64 = wire.rd32(e, 12);
-  var sel: int64 = wire.rd32(e, 16);
-  var target: int64 = wire.rd32(e, 20);
-  var prop: int64 = wire.rd32(e, 24);
-  if (prop == 0) { prop = target; }    // obsolete requestors leave the property None
-  var owned: bool = (sel == x->a_clipboard && x->own_clip) || (sel == 1 && x->own_primary);
+fn owns(x: MythicX11*, sel: int64, time: int64) -> bool {
   // a request from before this copy asks for the one it replaced
-  if (time != 0 && time < x->own_time) { owned = false; }
-  x->last_reader = requestor;
-  var answer: int64 = 0;
-  if (owned && target == x->a_targets) {
-    var a: uint8[20];
+  if (time != 0 && time < x->own_time) { return false; }
+  return (sel == x->a_clipboard && x->own_clip) || (sel == 1 && x->own_primary);
+}
+
+// puts the copy in prop of requestor in the form target asks for. false without such a form
+fn convert(x: MythicX11*, requestor: int64, target: int64, prop: int64) -> bool {
+  if (target == x->a_targets) {
+    var a: uint8[28];
     wire.wr32(&a[0], 0, x->a_targets);
     wire.wr32(&a[0], 4, x->a_utf8);
     wire.wr32(&a[0], 8, 31);
     wire.wr32(&a[0], 12, x->a_text);
     wire.wr32(&a[0], 16, x->a_timestamp);
-    wire.change_property_on(x, requestor, prop, 4, 32, &a[0], 20);    // type ATOM
-    answer = prop;
-  } else if (owned && target == x->a_timestamp) {
+    wire.wr32(&a[0], 20, x->a_multiple);
+    wire.wr32(&a[0], 24, x->a_save_targets);
+    wire.change_property_on(x, requestor, prop, 4, 32, &a[0], 28);    // type ATOM
+    return true;
+  }
+  if (target == x->a_timestamp) {
     var stamp: uint8[4];
     wire.wr32(&stamp[0], 0, x->own_time);
     wire.change_property_on(x, requestor, prop, 19, 32, &stamp[0], 4);  // type INTEGER
-    answer = prop;
-  } else if (owned && (target == x->a_utf8 || target == x->a_text)) {
-    sel_put(x, requestor, prop, x->a_utf8, x->clip, x->clip_len);
-    answer = prop;
-  } else if (owned && target == 31) {
-    var ln: int64 = 0;
-    var l1: uint8* = utf8_to_latin1(x->clip, x->clip_len, &ln);
-    sel_put(x, requestor, prop, 31, l1, ln);
-    free(l1);
-    answer = prop;
+    return true;
   }
+  if (target == x->a_utf8 || target == x->a_text) {
+    sel_put(x, requestor, prop, x->a_utf8, x->clip, x->clip_len);
+    return true;
+  }
+  if (target != 31) { return false; }
+  var ln: int64 = 0;
+  var l1: uint8* = utf8_to_latin1(x->clip, x->clip_len, &ln);
+  sel_put(x, requestor, prop, 31, l1, ln);
+  free(l1);
+  return true;
+}
+
+// prop lists pairs of a target and the property for it. a target we lack becomes None
+fn convert_all(x: MythicX11*, requestor: int64, prop: int64) -> bool {
+  var pairs: MythicBytes;
+  var kind: int64 = 0;
+  if (prop == 0 || !wire.read_property_of(x, requestor, prop, &pairs, &kind)) { return false; }
+  var lacks: bool = false;
+  for i: int64 in 0..pairs.len / 8 {
+    var into: int64 = wire.rd32(pairs.data, i * 8 + 4);
+    if (into != 0 && convert(x, requestor, wire.rd32(pairs.data, i * 8), into)) { continue; }
+    wire.wr32(pairs.data, i * 8, 0);
+    lacks = true;
+  }
+  if (lacks) { wire.change_property_on(x, requestor, prop, kind, 32, pairs.data, pairs.len); }
+  free(pairs.data);
+  return pairs.len > 0;
+}
+
+// tells the asking window that prop is filled, or 0 for a refusal
+fn sel_answer(x: MythicX11*, e: uint8*, prop: int64) {
+  var requestor: int64 = wire.rd32(e, 12);
   var r: uint8[44];
   wire.zero(&r[0], 44);
   // SendEvent, no propagate, mask 0
@@ -209,12 +240,34 @@ fn sel_request(x: MythicX11*, e: uint8*) {
   wire.wr16(&r[0], 2, 11);
   wire.wr32(&r[0], 4, requestor);
   wire.wr8(&r[0], 12, 31);                                          // SelectionNotify
-  wire.wr32(&r[0], 16, time);
+  wire.wr32(&r[0], 16, wire.rd32(e, 4));
   wire.wr32(&r[0], 20, requestor);
-  wire.wr32(&r[0], 24, sel);
-  wire.wr32(&r[0], 28, target);
-  wire.wr32(&r[0], 32, answer);
+  wire.wr32(&r[0], 24, wire.rd32(e, 16));
+  wire.wr32(&r[0], 28, wire.rd32(e, 20));
+  wire.wr32(&r[0], 32, prop);
   wire.send_req(x, &r[0], 44);
+}
+
+fn sel_request(x: MythicX11*, e: uint8*) {
+  var requestor: int64 = wire.rd32(e, 12);
+  var target: int64 = wire.rd32(e, 20);
+  var prop: int64 = wire.rd32(e, 24);
+  if (prop == 0) { prop = target; }    // obsolete requestors leave the property None
+  x->last_reader = requestor;
+  var filled: bool = owns(x, wire.rd32(e, 16), wire.rd32(e, 4));
+  if (filled) { filled = convert(x, requestor, target, prop); }
+  sel_answer(x, e, if (filled) prop else (int64)0);
+}
+
+/// answers a request for several forms at once. call it where waiting for a reply is safe
+export fn answer_multiple(x: MythicX11*, e: uint8*) {
+  if (wire.rd32(e, 20) != x->a_multiple) { return; }
+  var requestor: int64 = wire.rd32(e, 12);
+  var prop: int64 = wire.rd32(e, 24);
+  x->last_reader = requestor;
+  var filled: bool = owns(x, wire.rd32(e, 16), wire.rd32(e, 4));
+  if (filled) { filled = convert_all(x, requestor, prop); }
+  sel_answer(x, e, if (filled) prop else (int64)0);
 }
 
 // handles whatever is already readable without blocking (a pending SelectionClear, say)
@@ -360,6 +413,7 @@ export fn get(self: rawptr, out: MythicBytes*) -> bool {
   var x: MythicX11* = (MythicX11*)self;
   out->data = (uint8*)0;
   out->len = 0;
+  x->paste_failed = false;
   if (!x->opened || x->dead) { return false; }
   pump_pending(x);
   if (x->own_clip) {
@@ -372,9 +426,12 @@ export fn get(self: rawptr, out: MythicBytes*) -> bool {
   var r: int32 = fetch(x, x->a_clipboard, x->a_utf8, x->last_time, out);
   // owners without UTF8_STRING have Latin-1 STRING
   if (r == 0) { r = fetch(x, x->a_clipboard, 31, x->last_time, out); }
+  x->paste_failed = r < 0;
   if (r == 1 && out->len == 0) {
     free(out->data);
     out->data = (uint8*)0;
   }
   return r == 1 && out->len > 0;
 }
+
+export fn paste_failed(self: rawptr) -> bool { return ((MythicX11*)self)->paste_failed; }

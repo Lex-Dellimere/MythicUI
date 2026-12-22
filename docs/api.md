@@ -343,6 +343,18 @@ fn mythic_drop_over(ui: MythicUi*) -> bool
 
 `mythic_dropped_files` returns the paths of files dropped on the window this frame, and copy the ones you keep. The pointer is where they landed, so `mythic_in_rect(r, ui->in.mouse)` tells which part of the window they belong to. `mythic_drop_over` is true while files are held over the window. Windows reports only the drop.
 
+## Clipboard
+
+```mettle
+fn mythic_clipboard_set(ui: MythicUi*, s: string)
+fn mythic_clipboard_get(ui: MythicUi*) -> string
+fn mythic_clipboard_failed(ui: MythicUi*) -> bool
+```
+
+`mythic_clipboard_set` copies text, on Linux to the primary selection as well. `mythic_clipboard_get` returns the text, so copy it if you keep it. It is empty when the clipboard holds no text, and also when the program that owns the text stays silent for half a second. `mythic_clipboard_failed` is true in the second case until the next `mythic_clipboard_get`.
+
+On Linux the text belongs to your app. When the window closes, the app hands it to the clipboard manager of the desktop, and without a manager the text is gone. An app that is killed cannot hand it over.
+
 ## Images
 
 ```mettle

@@ -1,0 +1,78 @@
+// hands the copied text to the desktop's clipboard manager before this program ends
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire" as wire;
+import "mythic_x11_clipboard" as clip;
+
+const QUIET_US: int64 = 2000000;     // a manager silent this long gets no more time
+const LONGEST_US: int64 = 10000000;
+
+fn hide_window(x: MythicX11*) {
+  var r: uint8[8];
+  wire.wr8(&r[0], 0, 10);            // UnmapWindow
+  wire.wr8(&r[0], 1, 0);
+  wire.wr16(&r[0], 2, 2);
+  wire.wr32(&r[0], 4, x->win);
+  wire.send_req(x, &r[0], 8);
+}
+
+fn ask_to_save(x: MythicX11*, manager: int64) {
+  var forms: uint8[12];
+  wire.wr32(&forms[0], 0, x->a_utf8);
+  wire.wr32(&forms[0], 4, 31);       // STRING
+  wire.wr32(&forms[0], 8, x->a_text);
+  wire.change_property(x, x->a_save_targets, 4, 32, &forms[0], 12);   // type ATOM
+  var r: uint8[24];
+  wire.wr8(&r[0], 0, 24);            // ConvertSelection
+  wire.wr8(&r[0], 1, 0);
+  wire.wr16(&r[0], 2, 6);
+  wire.wr32(&r[0], 4, x->win);
+  wire.wr32(&r[0], 8, manager);
+  wire.wr32(&r[0], 12, x->a_save_targets);
+  wire.wr32(&r[0], 16, x->a_save_targets);
+  // the manager takes CLIPBOARD with this time, and the server ignores one older than our copy
+  wire.wr32(&r[0], 20, x->own_time);
+  wire.send_req(x, &r[0], 24);
+}
+
+// the next event, or false once the time is up. replies nobody waits for give no more time
+fn next_event(x: MythicX11*, until_us: int64, e: uint8*) -> bool {
+  while (!x->dead) {
+    if (wire.rq_pop(x, e)) { return true; }
+    if (x->rpos == x->rlen) {
+      var left: int64 = (until_us - wire.now_mono_us() + 999) / 1000;
+      if (left <= 0) { return false; }
+      var ready: int64 = wire.poll_fd(x, left);
+      if (ready == -4) { continue; }
+      if (ready <= 0) { return false; }
+    }
+    var reply: uint8* = wire.read_packet(x, e);
+    if (reply != 0) {
+      free(reply);
+      continue;
+    }
+    if (x->dead) { return false; }
+    return true;
+  }
+  return false;
+}
+
+/// waits while the manager reads the text. nothing to do without a copy of ours or a manager
+export fn hand_over(x: MythicX11*) {
+  if (!x->own_clip || x->clip_len == 0) { return; }
+  var manager: int64 = wire.intern_atom(x, "CLIPBOARD_MANAGER", true);
+  if (manager == 0 || clip.get_owner(x, manager) == 0) { return; }
+  hide_window(x);
+  ask_to_save(x, manager);
+  var end: int64 = wire.now_mono_us() + LONGEST_US;
+  var e: uint8[32];
+  while (true) {
+    var until: int64 = wire.now_mono_us() + QUIET_US;
+    if (until > end) { until = end; }
+    if (!next_event(x, until, &e[0])) { return; }
+    if (clip.take_packet(x, &e[0])) { continue; }
+    var code: int64 = wire.rd8(&e[0], 0) & 127;
+    if (code == 30) { clip.answer_multiple(x, &e[0]); }
+    if (code == 31 && wire.rd32(&e[0], 12) == manager) { return; }
+  }
+}

@@ -119,12 +119,15 @@ export struct MythicX11 {
   a_timestamp: int64;
   a_text: int64;
   a_incr: int64;
+  a_multiple: int64;
+  a_save_targets: int64;
   a_sel: int64;
   clip: uint8*;
   clip_len: int64;
   own_clip: bool;
   own_primary: bool;
-  sends: MythicX11Send[4];
+  sends: MythicX11Send[8];
+  paste_failed: bool;                 // the last paste gave up on the owner
   asked_sel: int64;                   // selection a paste or drop waits for
   drag: MythicX11Drag;
   scroll: MythicX11Scroll;
