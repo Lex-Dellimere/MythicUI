@@ -348,6 +348,19 @@ fn scroll_open(ui: MythicUi*, id: uint64, b: MythicBox, list: bool) -> ScrollRun
   return run;
 }
 
+/// moves scroll view id at once so that [top, top + h] of its content shows
+export fn mythic_ctx_scroll_to(ui: MythicUi*, id: uint64, top: float32, h: float32) {
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, false);
+  if (st == 0 || st->view.y <= 0.0) { return; }
+  var y: float64 = clamp64(st->target.y, (float64)top + h - st->view.y, top);
+  if (y == st->target.y) { return; }
+  st->target.y = y;
+  st->base.y = y;
+  st->off.y = y;
+  st->shown_us = ui->time_us;
+  ui->repass = true;
+}
+
 fn reveal(st: MythicScrollState*, r: MythicRect) {
   var top: float64 = st->laid.y + (r.y - st->rect.y) - 8.0;
   var bot: float64 = top + r.h + 16.0;

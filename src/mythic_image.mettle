@@ -1,11 +1,12 @@
 // premultiplied 0xAARRGGBB images with ids for IMAGE commands. gen bumps on update.
+import "mythic_memory";
 import "mythic_types";
 
 export struct MythicImage {
   w: int32;
   h: int32;
-  gen: int32;
-  px: uint32*;
+  gen: int32;      // goes on counting when the slot gets another image
+  px: uint32*;     // 0 once freed
 }
 
 export struct MythicImages {
@@ -33,20 +34,38 @@ fn load(img: MythicImage*, rgba: uint8*) {
   img->gen = img->gen + 1;
 }
 
+fn free_slot(im: MythicImages*) -> int64 {
+  for i: int64 in 0..im->list.len { if (im->list.data[i].px == 0) { return i; } }
+  var img: MythicImage;
+  mythic_vec_push<MythicImage>(&im->list, img);
+  im->count = (int32)im->list.len;
+  return im->list.len - 1;
+}
+
 /// copies straight RGBA8 bytes and returns the id, or -1
 export fn mythic_images_add(im: MythicImages*, w: int32, h: int32, rgba: uint8*) -> int32 {
   if (im == 0 || w <= 0 || h <= 0) { return -1; }
-  var px: uint32* = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
-  var img: MythicImage = { w: w, h: h, gen: 0, px: px };
-  var p: MythicImage* = mythic_vec_push<MythicImage>(&im->list, img);
+  var id: int64 = free_slot(im);
+  var p: MythicImage* = &im->list.data[id];
+  p->w = w;
+  p->h = h;
+  p->px = (uint32*)mythic_calloc((int64)w * (int64)h, 4);
   if (rgba != 0) { load(p, rgba); }
-  im->count = (int32)im->list.len;
-  return im->count - 1;
+  return (int32)id;
+}
+
+/// the id may name another image after this
+export fn mythic_images_free(im: MythicImages*, id: int32) {
+  var p: MythicImage* = mythic_images_get(im, id);
+  if (p == 0 || p->px == 0) { return; }
+  free((rawptr)p->px);
+  p->px = (uint32*)0;
+  p->gen = p->gen + 1;
 }
 
 export fn mythic_images_update(im: MythicImages*, id: int32, rgba: uint8*) {
-  if (im == 0 || id < 0 || id >= im->count || rgba == 0) { return; }
-  load(&im->list.data[(int64)id], rgba);
+  var p: MythicImage* = mythic_images_get(im, id);
+  if (p != 0 && p->px != 0 && rgba != 0) { load(p, rgba); }
 }
 
 export fn mythic_images_get(im: MythicImages*, id: int32) -> MythicImage* {

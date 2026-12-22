@@ -36,6 +36,7 @@ export struct MythicRenderer {
   cover_key: int32;                       // color alpha, plus 256 when darkened
   have_prev: bool;
   stat_tiles: int32;                      // dirty tile count of the last render
+  stat_drawn: int32;                      // commands drawn in it, counted per tile
   shadows: MythicShadowCache;
   acc: MythicAccum;                         // path fill accumulation
   cov: float32*;                            // MYTHIC_TILE^2 coverage scratch for strokes
@@ -1174,11 +1175,13 @@ fn clip_hash(dl: MythicDrawList*, ci: int32) -> uint64 {
   return h;
 }
 
-// seed is the clip's hash
+// seed is the clip's hash. clip and first are places in a list, which move when something is added
+// before them, so they stay out
 fn cmd_hash(r: MythicRenderer*, dl: MythicDrawList*, c: MythicCmd*, seed: uint64) -> uint64 {
-  var h: uint64 = seed;
+  var counts: uint64 = (uint64)(uint32)c->kind | ((uint64)(uint32)c->count << (uint64)32);
+  var h: uint64 = hmix(seed, counts);
   var w: uint64* = (uint64*)c;
-  for i: int32 in 0..10 {
+  for i: int32 in 1..9 {
     h = (h ^ w[i]) * (uint64)0x9E3779B97F4A7C15;
     h = h ^ (h >> (uint64)29);
   }
@@ -1293,16 +1296,33 @@ fn clip_hits_corners(dl: MythicDrawList*, ci: int32, b: MythicRectI) -> bool {
   return false;
 }
 
-// an opaque fill over the whole tile hides every command before it
-fn hides_tile(r: MythicRenderer*, dl: MythicDrawList*, ci: int32, tb: MythicRectI) -> bool {
+// whether command ci is an opaque fill over all of box t, which hides every command before it there
+fn hides(r: MythicRenderer*, dl: MythicDrawList*, ci: int32, t: MythicRectI) -> bool {
   var c: MythicCmd* = &dl->cmds.data[(int64)ci];
   if (c->kind != MYTHIC_CMD_FILL || (c->color >> (uint32)24) != (uint32)255) { return false; }
   var b: MythicRectI = r->boxes.data[(int64)ci];
-  if (b.x > tb.x || b.y > tb.y || b.w < tb.w || b.h < tb.h) { return false; }
+  if (b.x > t.x || b.y > t.y || b.w < t.w || b.h < t.h) { return false; }
   var s: RShape = make_shape(c->x, c->y, c->w, c->h, c->radii);
-  if (s.x0 > (float32)tb.x || s.y0 > (float32)tb.y) { return false; }
-  if (s.x1 < (float32)tb.w || s.y1 < (float32)tb.h) { return false; }
-  return !box_hits_corners(&s, tb) && !clip_hits_corners(dl, c->clip, tb);
+  if (s.x0 > (float32)t.x || s.y0 > (float32)t.y) { return false; }
+  if (s.x1 < (float32)t.w || s.y1 < (float32)t.h) { return false; }
+  return !box_hits_corners(&s, t) && !clip_hits_corners(dl, c->clip, t);
+}
+
+const LOOK_AHEAD: int32 = 4;
+
+// whether bin entry k is a fill that one of the next few in its tile tb covers. e is the tile's end
+fn covered(r: MythicRenderer*, dl: MythicDrawList*, k: int32, e: int32, tb: MythicRectI) -> bool {
+  var ci: int32 = r->bins.data[(int64)k];
+  if (dl->cmds.data[(int64)ci].kind != MYTHIC_CMD_FILL) { return false; }
+  var b: MythicRectI = r->boxes.data[(int64)ci];
+  b.x = mythic_maxi(b.x, tb.x);
+  b.y = mythic_maxi(b.y, tb.y);
+  b.w = mythic_mini(b.w, tb.w);
+  b.h = mythic_mini(b.h, tb.h);
+  for j: int32 in k + 1..mythic_mini(e, k + 1 + LOOK_AHEAD) {
+    if (hides(r, dl, r->bins.data[(int64)j], b)) { return true; }
+  }
+  return false;
 }
 
 fn draw_cmd(
@@ -1531,6 +1551,7 @@ export fn mythic_renderer_render(
   var tw: int32 = r->tw;
   var nt: int32 = r->ntiles;
   bin_dirty(r, (int32)dl->cmds.len);
+  r->stat_drawn = 0;
   for ti: int32 in 0..nt {
     if (r->dirty_tiles[ti] == (uint8)0) { continue; }
     var tb: MythicRectI;
@@ -1545,8 +1566,12 @@ export fn mythic_renderer_render(
       fill_box(tp, fb.stride, tb.w - tb.x, tb.h - tb.y, 0xFF000000);
     }
     var k0: int32 = e - 1;
-    while (k0 > s && !hides_tile(r, dl, r->bins.data[(int64)k0], tb)) { k0 = k0 - 1; }
-    for k: int32 in mythic_maxi(k0, s)..e { draw_cmd(r, fb, dl, r->bins.data[(int64)k], tb); }
+    while (k0 > s && !hides(r, dl, r->bins.data[(int64)k0], tb)) { k0 = k0 - 1; }
+    for k: int32 in mythic_maxi(k0, s)..e {
+      if (covered(r, dl, k, e, tb)) { continue; }
+      draw_cmd(r, fb, dl, r->bins.data[(int64)k], tb);
+      r->stat_drawn = r->stat_drawn + 1;
+    }
   }
   return damage_finish(r, ndirty);
 }

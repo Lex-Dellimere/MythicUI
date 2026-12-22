@@ -11,6 +11,7 @@ import "mythic_icons";
 import "mythic_type_jump";
 import "mythic_w_basic";
 import "mythic_w_popup";
+import "mythic_w_scroll";
 
 const PAD: float32 = 4.0;
 const MIN_W: float32 = 180.0;
@@ -19,6 +20,7 @@ const ROW_PAD: float32 = 8.0;
 const ICON: float32 = 16.0;
 const ICON_GAP: float32 = 8.0;
 const HINT_GAP: float32 = 24.0;
+const WINDOW_GAP: float32 = 4.0;     // between the menu and the window edge
 const SUB_DELAY_US: int64 = 200000;  // rest on a row before its submenu opens or closes
 const SUB_SALT: uint64 = 0x7375626D656E75;
 
@@ -27,6 +29,7 @@ struct MenuRow {
   id: uint64;
   on: bool;
   sub: bool;
+  top: float32;            // in the menu's content
 }
 
 // an open menu, kept on its root until mythic_end
@@ -41,6 +44,8 @@ struct MenuRun {
   cap: int32;
   hovered: bool;
   open_sub: int32;         // row whose submenu is open, -1 for none
+  view: uint64;            // scroll view the rows are in
+  height: float32;         // of the rows and separators so far
   done: bool;              // a key left the menu, so it takes no more
 }
 
@@ -75,7 +80,9 @@ fn row_add(ui: MythicUi*, run: MenuRun*, row: MenuRow) {
     run->rows = more;
   }
   run->rows[run->count] = row;
+  run->rows[run->count].top = run->height;
   run->count = run->count + 1;
+  run->height = run->height + ROW_H;
 }
 
 fn hint_style(t: MythicTheme*) -> MythicTextStyle {
@@ -231,6 +238,8 @@ export fn mythic_menu_separator(ui: MythicUi*) {
   var edge: uint32 = mythic_theme(ui)->colors.elevated_border;
   if (edge != 0) { ui->last_node->box.bg = edge; }
   mythic_end(ui);
+  var run: MenuRun* = menu_run(ui);
+  if (run != 0) { run->height = run->height + 2.0 * PAD + 1.0; }
 }
 
 fn sub_id(row: uint64) -> uint64 { return mythic_hash_u64(row, SUB_SALT); }
@@ -300,6 +309,7 @@ fn row_move(ui: MythicUi*, run: MenuRun*, row: int32) {
   run->keep.by_key = true;
   ui->focus_visible = true;
   ui->repass = true;
+  if (row >= 0) { mythic_ctx_scroll_to(ui, run->view, run->rows[row].top, ROW_H); }
 }
 
 // Left and Right in a menu bar's menus go on to the menu next to them
@@ -395,6 +405,7 @@ fn menu_end(ui: MythicUi*, n: MythicNode*) {
 
 fn menu_begin(ui: MythicUi*, id: uint64, up: MenuRun*, bar: uint64, title: uint64) -> bool {
   if (!mythic_ctx_popup_is_open(ui, id)) { return false; }
+  var fresh: bool = (mythic_ctx_popup_state(ui, id)->flags & MYTHIC_POPUP_NEW) != 0;
   var b: MythicBox = { pad: mythic_pad(PAD), clip: true };
   b.width.min = MIN_W;
   mythic_ctx_popup_root_begin(ui, id, b, false, true);
@@ -407,6 +418,12 @@ fn menu_begin(ui: MythicUi*, id: uint64, up: MenuRun*, bar: uint64, title: uint6
   run->open_sub = -1;
   ui->cur->ext = (rawptr)run;
   ui->cur->end_cb = &menu_end;
+  run->view = mythic_id(ui, "##rows");
+  if (fresh) { mythic_ctx_scroll_to(ui, run->view, 0.0, 0.0); }
+  var rows: MythicBox = { width: mythic_grow() };
+  rows.height.max = mythic_maxf(ROW_H, mythic_window_size(ui).y - 2.0 * (WINDOW_GAP + PAD));
+  mythic_scroll_begin(ui, "##rows", rows);
+  ui->cur->ends_parent = true;
   return true;
 }
 

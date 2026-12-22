@@ -48,6 +48,7 @@ export fn mythic_end(ui: MythicUi*) {
   if (n->box.id != 0) { mythic_pop_id(ui); }
   ui->last_node = if (n->last_before != 0) n->last_before else n;
   ui->cur = n->parent;
+  if (n->ends_parent) { mythic_end(ui); }
 }
 
 export fn mythic_row_begin(ui: MythicUi*, b: MythicBox) {

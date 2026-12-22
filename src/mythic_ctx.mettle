@@ -252,10 +252,12 @@ export fn mythic_quit(ui: MythicUi*) { ui->quit = true; }
 export fn mythic_close_requested(ui: MythicUi*) -> bool { return ui->close_requested; }
 /// call in the frame that got the close request
 export fn mythic_cancel_close(ui: MythicUi*) { ui->close_cancelled = true; }
+/// the window's title. calling it every frame costs nothing while the text stays the same
 export fn mythic_set_title(ui: MythicUi*, title: string) {
-  if (ui->plat != 0) {
-    ui->plat->set_title(ui->plat->self, (uint8*)title.chars, (int64)title.length);
-  }
+  var hash: uint64 = mythic_hash_str(0, title);
+  if (ui->plat == 0 || ui->title_hash == hash) { return; }
+  ui->title_hash = hash;
+  ui->plat->set_title(ui->plat->self, (uint8*)title.chars, (int64)title.length);
 }
 /// seconds since the previous frame (one nominal frame after idle)
 export fn mythic_dt(ui: MythicUi*) -> float32 { return ui->dt; }
@@ -409,3 +411,5 @@ export fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -
 export fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*) {
   mythic_images_update(ui->images, image, rgba);
 }
+/// gives the memory back. the id must not be used again
+export fn mythic_image_free(ui: MythicUi*, image: int32) { mythic_images_free(ui->images, image); }

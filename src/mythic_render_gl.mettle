@@ -701,6 +701,17 @@ fn path_sprite(
   return true;
 }
 
+// textures of images the app freed
+fn drop_freed(g: MythicGLRenderer*) {
+  for i: int64 in 0..g->imgs.len {
+    var s: GlImg* = &g->imgs.data[i];
+    var img: MythicImage* = mythic_images_get(g->images, (int32)i);
+    if (s->tex == (uint32)0 || (img != 0 && img->px != 0)) { continue; }
+    glDeleteTextures(1, &s->tex);
+    s->tex = (uint32)0;
+  }
+}
+
 fn image_tex(g: MythicGLRenderer*, id: int32, img: MythicImage*) -> uint32 {
   var e: GlImg;
   while (g->imgs.len <= (int64)id) { mythic_vec_push<GlImg>(&g->imgs, e); }
@@ -1107,6 +1118,7 @@ export fn mythic_gl_render(
     g_mythic_gl_why = "the GL context was lost";
     return -1;
   }
+  drop_freed(g);
   var force: bool = force_full;
   if (w != g->w || h != g->h) {
     glint_resize(g->ctx, w, h);

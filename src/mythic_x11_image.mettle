@@ -6,6 +6,25 @@ import "mythic_x11_wire" as wire;
 
 export const X_STRIP_BYTES = 262144;    // PutImage strip request size
 
+const STEP_W: int32 = 128;
+const STEP_H: int32 = 256;              // rows cost memory only once they are drawn
+
+export struct MythicX11Room {
+  w: int32;
+  h: int32;
+}
+
+fn round_up(v: int32, step: int32) -> int32 { return (v + step - 1) / step * step; }
+
+/// the segment for a w by h window: the one it has while that is big enough and not four times
+/// too big
+export fn room_for(have: MythicX11Room, w: int32, h: int32) -> MythicX11Room {
+  var next: MythicX11Room = { w: round_up(w, STEP_W), h: round_up(h, STEP_H) };
+  var enough: bool = have.w >= w && have.h >= h;
+  var wasted: bool = (int64)have.w * have.h > (int64)next.w * next.h * 4;
+  return if (enough && !wasted) have else next;
+}
+
 export fn shm_release(x: MythicX11*) {
   if (x->shm_addr == 0) { return; }
   var r: uint8[8];
@@ -69,6 +88,19 @@ export fn wait_shm_completion(x: MythicX11*) {
   x->shm_pending = false;
 }
 
+fn shm_fit(x: MythicX11*, w: int32, h: int32) {
+  var have: MythicX11Room = { w: x->px_w, h: x->px_h };
+  if (x->px == 0) { have.w = 0; }
+  var room: MythicX11Room = room_for(have, w, h);
+  if (x->px != 0 && room.w == have.w && room.h == have.h) { return; }
+  shm_release(x);
+  x->px_w = room.w;
+  x->px_h = room.h;
+  if (shm_create(x, room.w, room.h)) { return; }
+  x->shm_ok = false;
+  wire.err_str("MIT-SHM attach failed; falling back to PutImage");
+}
+
 export fn framebuffer(self: rawptr) -> MythicFramebuffer {
   var x: MythicX11* = (MythicX11*)self;
   if (x->shm_pending) { wait_shm_completion(x); }
@@ -77,17 +109,13 @@ export fn framebuffer(self: rawptr) -> MythicFramebuffer {
   if (w < 1) { w = 1; }
   if (h < 1) { h = 1; }
   if (x->px == 0 || x->fb_w != w || x->fb_h != h) {
-    if (x->shm_ok) {
-      shm_release(x);
-      if (!shm_create(x, w, h)) {
-        x->shm_ok = false;
-        wire.err_str("MIT-SHM attach failed; falling back to PutImage");
-      }
-    } else if (x->px != 0) {
+    if (x->shm_ok) { shm_fit(x, w, h); }
+    if (!x->shm_ok) {
       free(x->px);
-      x->px = (uint32*)0;
+      x->px = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
+      x->px_w = w;
+      x->px_h = h;
     }
-    if (!x->shm_ok) { x->px = (uint32*)mythic_malloc((int64)w * (int64)h * 4); }
     x->fb_w = w;
     x->fb_h = h;
     x->fb_valid = false;
@@ -96,7 +124,7 @@ export fn framebuffer(self: rawptr) -> MythicFramebuffer {
   fb.px = x->px;
   fb.w = x->fb_w;
   fb.h = x->fb_h;
-  fb.stride = x->fb_w;
+  fb.stride = x->px_w;
   return fb;
 }
 
@@ -126,7 +154,7 @@ fn put_image_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32) {
     wire.wr16(b, 22, 0);
     var dst: uint32* = (uint32*)&b[24];
     for r: int64 in 0..rows {
-      var src: uint32* = x->px + (y + r) * (int64)x->fb_w + (int64)rx;
+      var src: uint32* = x->px + (y + r) * (int64)x->px_w + (int64)rx;
       var d: uint32* = dst + r * (int64)rw;
       for c: int64 in 0..(int64)rw { d[c] = src[c]; }
     }
@@ -143,8 +171,8 @@ fn shm_put_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32, compl
   wire.wr16(&r[0], 2, 10);
   wire.wr32(&r[0], 4, x->win);
   wire.wr32(&r[0], 8, x->gc);
-  wire.wr16(&r[0], 12, (int64)x->fb_w);
-  wire.wr16(&r[0], 14, (int64)x->fb_h);
+  wire.wr16(&r[0], 12, (int64)x->px_w);
+  wire.wr16(&r[0], 14, (int64)x->px_h);
   wire.wr16(&r[0], 16, (int64)rx);
   wire.wr16(&r[0], 18, (int64)ry);
   wire.wr16(&r[0], 20, (int64)rw);

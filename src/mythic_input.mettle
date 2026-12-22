@@ -59,6 +59,40 @@ fn key_push(ui: MythicUi*, key: int32, mods: int32, repeat: bool) {
   ui->in.key_downs = ui->in.key_downs + 1;
 }
 
+fn focus_flags(ui: MythicUi*) -> int32 {
+  var o: MythicVec<MythicFocusEnt>* = ui->focus_cur;
+  for i: int64 in 0..o->len { if (o->data[i].id == ui->focus_id) { return o->data[i].flags; } }
+  return 0;
+}
+
+const SHORTCUT_MODS: int32 = MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER;
+
+// whether the key may open or close something or press a button
+fn acts(ui: MythicUi*, k: MythicKeyEvent) -> bool {
+  if ((k.mods & SHORTCUT_MODS) != 0) { return true; }
+  if (k.key == MYTHIC_KEY_ENTER) { return (focus_flags(ui) & MYTHIC_FOCUS_WANTS_ENTER) == 0; }
+  if (k.key == MYTHIC_KEY_SPACE) {
+    var flags: int32 = focus_flags(ui);
+    var menu: bool = ui->pop.open.len > 0 && (flags & MYTHIC_FOCUS_WANTS_TEXT) == 0;
+    return menu || (flags & MYTHIC_FOCUS_ACTIVATE_SPACE) != 0;
+  }
+  if (k.key == MYTHIC_KEY_ESCAPE || k.key == MYTHIC_KEY_ALT) { return true; }
+  return k.key >= MYTHIC_KEY_F1 && k.key < MYTHIC_KEY_F1 + 12;
+}
+
+// a key or text belongs to what the click or key before it leads to, so it waits a frame. a key
+// that repeats does not wait for itself
+fn must_follow(ui: MythicUi*, key: int32, mods: int32) -> bool {
+  if (button_changed(ui)) { return true; }
+  for i: int64 in 0..ui->in.keys.len {
+    var k: MythicKeyEvent = ui->in.keys.data[i];
+    if ((k.key != key || k.mods != mods) && acts(ui, k)) { return true; }
+  }
+  return false;
+}
+
+fn typed_anything(ui: MythicUi*) -> bool { return ui->in.keys.len > 0 || ui->in.text.len > 0; }
+
 /// takes one button change per frame, so a press hit-tests where it happened. It returns false
 /// when the event must wait for the next frame, and the caller keeps it.
 export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
@@ -76,6 +110,7 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
     if (b < 1 || b > 3) { return true; }
     if (ui->in.mouse_pressed[b] || ui->in.mouse_released[b]) { return false; }
     if (ui->in.moved && any_button_down(ui)) { return false; }
+    if (typed_anything(ui)) { return false; }   // a click may move the focus from what was typed
     ui->in.mouse.x = ev->x / s;
     ui->in.mouse.y = ev->y / s;
     ui->in.mouse_inside = true;
@@ -119,7 +154,8 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
     }
   } else if (k == MYTHIC_EV_KEY_DOWN) {
     // Tab is handled at frame begin, so it waits behind keys and text already fed
-    if (ev->key == MYTHIC_KEY_TAB && (ui->in.keys.len > 0 || ui->in.text.len > 0)) { return false; }
+    if (ev->key == MYTHIC_KEY_TAB && typed_anything(ui)) { return false; }
+    if (must_follow(ui, ev->key, ev->mods)) { return false; }
     ui->in.mods = ev->mods;
     if (ev->key == MYTHIC_KEY_ALT) {
       if (!ev->repeat) { ui->alt_alone = (ev->mods & ~MYTHIC_MOD_ALT) == 0; }
@@ -134,13 +170,9 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
       key_push(ui, MYTHIC_KEY_ALT, 0, false);
     }
   } else if (k == MYTHIC_EV_TEXT) {
+    if (must_follow(ui, 0, 0)) { return false; }
     // text is applied before keys, so text typed after an editing key waits a frame
-    for i: int64 in 0..ui->in.keys.len {
-      var ke: MythicKeyEvent = ui->in.keys.data[i];
-      if (ke.key >= 256 || (ke.mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) != 0) {
-        return false;
-      }
-    }
+    for i: int64 in 0..ui->in.keys.len { if (ui->in.keys.data[i].key >= 256) { return false; } }
     mythic_vec_push<uint32>(&ui->in.text, ev->codepoint);
   } else if (k == MYTHIC_EV_RESIZE) {
     ui->dev_w = ev->width;
@@ -168,7 +200,7 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
     for i: int32 in 0..4 { ui->in.mouse_down[i] = false; }
   } else if (k == MYTHIC_EV_MODS) {
     // keys and clicks of this frame are still read with the modifiers they had
-    if (ui->in.keys.len > 0 || ui->in.text.len > 0 || button_changed(ui)) { return false; }
+    if (typed_anything(ui) || button_changed(ui)) { return false; }
     ui->in.mods = ev->mods;
   } else if (k >= MYTHIC_EV_DROP && k <= MYTHIC_EV_DROP_LEAVE) {
     if (button_changed(ui)) { return false; }

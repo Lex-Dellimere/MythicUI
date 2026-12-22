@@ -14,11 +14,12 @@ fn mythic_quit(ui: MythicUi*)
 fn mythic_renderer(ui: MythicUi*) -> int32
 fn mythic_frame_ms(ui: MythicUi*) -> float32
 fn mythic_set_theme(ui: MythicUi*, t: MythicTheme)
+fn mythic_set_title(ui: MythicUi*, title: string)
 ```
 
-`mythic_run` opens a window, calls your frame function until the window closes and returns the exit code. `mythic_quit` ends the loop after this frame. `mythic_renderer` returns `MYTHIC_RENDERER_GL` or `MYTHIC_RENDERER_CPU`, and `mythic_frame_ms` gives the milliseconds the last drawn frame took. `mythic_set_theme` switches the base theme, for example to `mythic_theme_dark()`.
+`mythic_run` opens a window, calls your frame function until the window closes and returns the exit code. `mythic_quit` ends the loop after this frame. `mythic_renderer` returns `MYTHIC_RENDERER_GL` or `MYTHIC_RENDERER_CPU`, and `mythic_frame_ms` gives the milliseconds the last drawn frame took. `mythic_set_theme` switches the base theme, for example to `mythic_theme_dark()`. `mythic_set_title` changes the title of the window and may be called every frame.
 
-GL draws when it works. To pick a renderer, set `renderer: MYTHIC_RENDERER_CPU` in the app description, or `MYTHIC_RENDERER=cpu` or `gl` in the environment.
+OpenGL draws when a graphics card does the work, and the CPU renderer otherwise. To pick a renderer, set `renderer: MYTHIC_RENDERER_CPU` in the app description, or `MYTHIC_RENDERER=cpu` or `gl` in the environment.
 
 ## Layout
 
@@ -239,7 +240,7 @@ fn mythic_split_next(ui: MythicUi*)
 fn mythic_split_end(ui: MythicUi*) -> bool
 ```
 
-A splitter shows two panes with a divider the user drags. `dir` is `MYTHIC_DIR_ROW` for panes side by side or `MYTHIC_DIR_COLUMN` for one above the other, and `*pos` is the first pane's share from 0 to 1. With `pixels` set in the options, `*pos` is its size in logical px and stays the same when the window grows. `min_a` and `min_b` are the smallest pane sizes, 48 px unless you set them. `mythic_split_end` returns true when the user moved the divider.
+A splitter shows two panes with a divider the user drags. `dir` is `MYTHIC_DIR_ROW` for panes side by side or `MYTHIC_DIR_COLUMN` for one above the other, and `*pos` is the first pane's share from 0 to 1. With `pixels` set in the options, `*pos` is its size in logical px and stays the same when the window grows. `min_a` and `min_b` are the smallest pane sizes, 48 px unless you set them. `line` is the color of the divider while nobody touches it: the page color hides it, and the user still finds it with the pointer. `mythic_split_end` returns true when the user moved the divider.
 
 ```mettle
 var all: MythicBox = { width: mythic_grow(), height: mythic_grow() };
@@ -341,6 +342,17 @@ fn mythic_drop_over(ui: MythicUi*) -> bool
 ```
 
 `mythic_dropped_files` returns the paths of files dropped on the window this frame, and copy the ones you keep. The pointer is where they landed, so `mythic_in_rect(r, ui->in.mouse)` tells which part of the window they belong to. `mythic_drop_over` is true while files are held over the window. Windows reports only the drop.
+
+## Images
+
+```mettle
+fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32
+fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*)
+fn mythic_image_free(ui: MythicUi*, image: int32)
+fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize, radius: float32)
+```
+
+`mythic_image_create` copies `w` by `h` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` shows it. `mythic_image_free` gives the memory back, and the ID must not be used after that.
 
 ## Fonts
 

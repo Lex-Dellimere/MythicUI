@@ -160,6 +160,7 @@ fn renderer_line(app: MythicApp*, why: cstring, asked: bool) {
     print("trace: renderer cpu (");
     trace_cstr(why);
     println(")");
+    fflush(get_stdout());   // no frame may follow
   }
 }
 
@@ -173,6 +174,29 @@ fn gl_drop(app: MythicApp*) {
   app->force_full = true;
 }
 
+fn has_text(c: cstring, part: string) -> bool {
+  var from: int64 = 0;
+  while (c != 0 && c[from] != 0) {
+    var n: int64 = 0;
+    while (n < part.length && c[from + n] == part.chars[n]) { n = n + 1; }
+    if (n == part.length) { return true; }
+    from = from + 1;
+  }
+  return false;
+}
+
+// Mesa's processor drivers are slower than our own renderer and hold over 100 MB
+fn gl_on_processor() -> bool {
+  var name: cstring = glGetString(GL_RENDERER);
+  return has_text(name, "llvmpipe") || has_text(name, "softpipe") || has_text(name, "swrast")
+      || has_text(name, "Software Rasterizer");
+}
+
+fn gl_close_context(app: MythicApp*) {
+  glint_close(app->glctx);
+  app->glctx = (GlintContext*)0;
+}
+
 // A window opens GL after its first frame, so the ~100 ms driver start is not a blank window.
 fn gl_open(app: MythicApp*) {
   var why: cstring = "";
@@ -180,12 +204,15 @@ fn gl_open(app: MythicApp*) {
   if (app->headless) { app->glctx = glint_open_headless(ui->dev_w, ui->dev_h, &app->gl_cfg); }
   else { app->glctx = glint_open_existing(mythic_plat_gl_handle(app->plat), &app->gl_cfg); }
   if (app->glctx == 0) { why = glint_error(); }
+  else if (!app->gl_asked && gl_on_processor()) {
+    why = "this OpenGL draws on the processor";
+    gl_close_context(app);
+  }
   else {
     app->gl = mythic_gl_create_async(app->glctx, app->fonts, app->images, app->headless);
     if (app->gl == 0) {
       why = mythic_gl_error();
-      glint_close(app->glctx);
-      app->glctx = (GlintContext*)0;
+      gl_close_context(app);
     }
     else { gl_test_env(app); }
   }

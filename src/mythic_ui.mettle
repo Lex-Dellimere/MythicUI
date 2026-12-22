@@ -155,6 +155,7 @@ export struct MythicNode {
   over: MythicNode*;       // overlay children such as scrollbars, drawn above the node
   end_cb: fn(MythicUi*, MythicNode*) -> void;  // run by mythic_end
   ext: rawptr;             // open container's widget data, frame arena
+  ends_parent: bool;       // one mythic_end closes the parent too
   last_before: MythicNode*;  // popup root: stays the last node once the popup is closed
   hidden: bool;            // skips layout and drawing inside a floating root whose target is gone
   shift: MythicVec2;       // overlay child: offset from its place in the parent
@@ -361,6 +362,7 @@ export struct MythicUi {
   wheel_claims_prev: MythicVec<uint64>*;
   wheel_taker: uint64;                    // the claiming node under the pointer
   drop_over: bool;                        // files are held over the window
+  title_hash: uint64;                     // of the title last set
   files: rawptr;                          // the open file dialog, 0 for none
   mythic_files_free_cb: fn(rawptr) -> void;
   trace: bool;                            // MYTHIC_TRACE=1
