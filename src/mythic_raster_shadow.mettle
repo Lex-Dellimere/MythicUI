@@ -64,54 +64,95 @@ fn row_extent(shape: MythicSShape*, down: float32, xl: float32*, xr: float32*) -
   return right > left;
 }
 
-/// alpha 0..1 at (px, py), for sigma > 0
-export fn mythic_shadow_eval(
-  shape: MythicSShape*,
-  sigma: float32,
-  px: float32,
-  py: float32
-) -> float32 {
-  var ext: float32 = 3.0 * sigma;
-  var ya: float32 = mythic_maxf(py - ext, shape->y0);
-  var yb: float32 = mythic_minf(py + ext, shape->y1);
+const STEPS: int32 = 24;    // rows of the shape that count for one row of the shadow
 
-  if (yb <= ya) {
-    return 0.0;
+// alphas of one row of a shadow, at the places in columns
+struct ShadowLine {
+  shape: MythicSShape*;
+  sigma: float32;
+  columns: float32*;
+  count: int32;
+  sums: float64*;
+  left_edge: float32*;     // how much of the shadow lies right of the left edge, per column
+  right_edge: float32*;
+}
+
+// one block holds the scratch of a line, for the caller to free with line.sums
+fn new_line(shape: MythicSShape*, sigma: float32, count: int32) -> ShadowLine {
+  var line: ShadowLine = { shape: shape, sigma: sigma, count: count };
+  line.sums = (float64*)mythic_malloc((int64)count * 20);
+  line.columns = (float32*)(line.sums + (int64)count);
+  line.left_edge = line.columns + (int64)count;
+  line.right_edge = line.left_edge + (int64)count;
+
+  return line;
+}
+
+fn blur_edge(line: ShadowLine*, edge: float32, out: float32*) {
+  var inverse: float64 = 1.0 / ((float64)line->sigma * 1.4142135623730951);
+
+  for i: int32 in 0..line->count {
+    out[i] = mythic_erff((float32)((float64)(line->columns[i] - edge) * inverse));
   }
+}
 
-  var steps: int32 = 24;
-  var step: float32 = (yb - ya) / (float32)steps;
-  var inv: float64 = 1.0 / ((float64)sigma * 1.4142135623730951);
-  var k2: float64 = -1.0 / (2.0 * (float64)sigma * (float64)sigma);
-  var sum: float64 = 0.0;
+// adds up the rows of the shape near down, each blurred across and weighed by its distance. rows
+// between the corners have the same edges, which are blurred once
+fn sum_rows(line: ShadowLine*, down: float32, from: float32, step: float32) {
+  var falloff: float64 = -1.0 / (2.0 * (float64)line->sigma * (float64)line->sigma);
+  var known: bool = false;
+  var known_left: float32 = 0.0;
+  var known_right: float32 = 0.0;
 
-  for i: int32 in 0..steps {
-    var down: float32 = ya + ((float32)i + 0.5) * step;
-    var xl: float32 = 0.0;
-    var xr: float32 = 0.0;
+  for i: int32 in 0..STEPS {
+    var at: float32 = from + ((float32)i + 0.5) * step;
+    var left: float32 = 0.0;
+    var right: float32 = 0.0;
 
-    if (!row_extent(shape, down, &xl, &xr)) {
+    if (!row_extent(line->shape, at, &left, &right)) {
       continue;
     }
 
-    var share: float64 = (float64)(down - py);
-    var width: float64 = (float64)mythic_expf((float32)(share * share * k2));
-    var e0: float32 = mythic_erff((float32)((float64)(px - xl) * inv));
-    var e1: float32 = mythic_erff((float32)((float64)(px - xr) * inv));
-    sum = sum + width * 0.5 * (float64)(e0 - e1);
+    if (!known || left != known_left) {
+      blur_edge(line, left, line->left_edge);
+    }
+
+    if (!known || right != known_right) {
+      blur_edge(line, right, line->right_edge);
+    }
+
+    known = true;
+    known_left = left;
+    known_right = right;
+    var distance: float64 = (float64)(at - down);
+    var weight: float64 = (float64)mythic_expf((float32)(distance * distance * falloff)) * 0.5;
+
+    for k: int32 in 0..line->count {
+      line->sums[k] = line->sums[k] + weight * (float64)(line->left_edge[k] - line->right_edge[k]);
+    }
+  }
+}
+
+// alphas 0 to 1 at height down, for sigma > 0
+fn shade_line(line: ShadowLine*, down: float32, out: float32*) {
+  var reach: float32 = 3.0 * line->sigma;
+  var from: float32 = mythic_maxf(down - reach, line->shape->y0);
+  var to: float32 = mythic_minf(down + reach, line->shape->y1);
+  var step: float32 = mythic_maxf(0.0, to - from) / (float32)STEPS;
+  var whole: float64 = (float64)line->sigma * 2.5066282746310002 * 0.9973002;
+
+  for i: int32 in 0..line->count {
+    line->sums[i] = 0.0;
   }
 
-  var value: float64 = sum * (float64)step / ((float64)sigma * 2.5066282746310002 * 0.9973002);
-
-  if (value > 1.0) {
-    value = 1.0;
+  if (to > from) {
+    sum_rows(line, down, from, step);
   }
 
-  if (value < 0.0) {
-    value = 0.0;
+  for i: int32 in 0..line->count {
+    var alpha: float64 = line->sums[i] * (float64)step / whole;
+    out[i] = (float32)(if (alpha > 1.0) 1.0 else if (alpha < 0.0) 0.0 else alpha);
   }
-
-  return (float32)value;
 }
 
 fn put(
@@ -201,17 +242,23 @@ export fn mythic_shadow_corner(
   var fx: float32 = (float32)fx_q * 0.25;
   var fy: float32 = (float32)fy_q * 0.25;
 
+  var line: ShadowLine = new_line(&sh, sigma, side);
+
+  for i: int32 in 0..side {
+    line.columns[i] = (float32)(i - margin) + 0.5 - fx;
+  }
+
   for j: int32 in 0..side {
-    var down: float32 = (float32)(j - margin) + 0.5 - fy;
     var row: float32* = tab.a + (int64)j * (int64)side;
     var mirror: float32* = row + (int64)side * (int64)side;
+    shade_line(&line, (float32)(j - margin) + 0.5 - fy, row);
 
     for i: int32 in 0..side {
-      var across: float32 = (float32)(i - margin) + 0.5 - fx;
-      row[i] = mythic_shadow_eval(&sh, sigma, across, down);
       mirror[side - 1 - i] = row[i];
     }
   }
+
+  free((rawptr)line.sums);
 
   return tab;
 }
@@ -255,12 +302,17 @@ export fn mythic_shadow_small(
   var high: int32 = (int32)mythic_ceilf(shape->y1) + margin - gy;
   var tab: MythicShadowTab = put(cache, hash, wide, high);
 
-  for j: int32 in 0..high {
-    for i: int32 in 0..wide {
-      tab.a[(int64)j * (int64)wide + (int64)i] =
-          mythic_shadow_eval(shape, sigma, (float32)(gx + i) + 0.5, (float32)(gy + j) + 0.5);
-    }
+  var line: ShadowLine = new_line(shape, sigma, wide);
+
+  for i: int32 in 0..wide {
+    line.columns[i] = (float32)(gx + i) + 0.5;
   }
+
+  for j: int32 in 0..high {
+    shade_line(&line, (float32)(gy + j) + 0.5, tab.a + (int64)j * (int64)wide);
+  }
+
+  free((rawptr)line.sums);
 
   return tab;
 }
