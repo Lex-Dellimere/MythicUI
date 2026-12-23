@@ -1,0 +1,130 @@
+// JPEG coefficients to pixels, rounded the way libjpeg does it
+import "mythic_base";
+
+/// the samples of one color part of a picture
+export struct Plane {
+  px: uint8*;
+  stride: int64;
+  w: int64;        // samples that are part of the picture
+  h: int64;
+}
+
+// eight values, step apart. shift takes the scale of the constants away again
+fn turn_eight(v: int32*, step: int32, shift: int32) {
+  var half: int32 = 1 << (shift - 1);
+  var a: int32 = v[2 * step];
+  var b: int32 = v[6 * step];
+  var both: int32 = (a + b) * 4433;
+  var e2: int32 = both - b * 15137;
+  var e3: int32 = both + a * 6270;
+  var e0: int32 = (v[0] + v[4 * step]) * 8192;
+  var e1: int32 = (v[0] - v[4 * step]) * 8192;
+  var t0: int32 = e0 + e3 + half;
+  var t3: int32 = e0 - e3 + half;
+  var t1: int32 = e1 + e2 + half;
+  var t2: int32 = e1 - e2 + half;
+  var o0: int32 = v[7 * step];
+  var o1: int32 = v[5 * step];
+  var o2: int32 = v[3 * step];
+  var o3: int32 = v[step];
+  var z5: int32 = (o0 + o2 + o1 + o3) * 9633;
+  var z1: int32 = (o0 + o3) * -7373;
+  var z2: int32 = (o1 + o2) * -20995;
+  var z3: int32 = (o0 + o2) * -16069 + z5;
+  var z4: int32 = (o1 + o3) * -3196 + z5;
+  o0 = o0 * 2446 + z1 + z3;
+  o1 = o1 * 16819 + z2 + z4;
+  o2 = o2 * 25172 + z2 + z3;
+  o3 = o3 * 12299 + z1 + z4;
+  v[0] = (t0 + o3) >> shift;
+  v[7 * step] = (t0 - o3) >> shift;
+  v[step] = (t1 + o2) >> shift;
+  v[6 * step] = (t1 - o2) >> shift;
+  v[2 * step] = (t2 + o1) >> shift;
+  v[5 * step] = (t2 - o1) >> shift;
+  v[3 * step] = (t3 + o0) >> shift;
+  v[4 * step] = (t3 - o0) >> shift;
+}
+
+fn limit(v: int32) -> uint8 { return (uint8)mythic_clampi(v, 0, 255); }
+
+/// writes the 64 samples of one block
+export fn draw_block(from: int16*, table: uint16*, out: uint8*, stride: int64) {
+  var v: int32[64];
+  var flat: bool = true;
+  for i: int32 in 0..64 {
+    v[i] = (int32)from[i] * (int32)table[i];
+    if (i > 0 && v[i] != 0) { flat = false; }
+  }
+  if (flat) {
+    var same: uint8 = limit(((v[0] * 4 + 16) >> 5) + 128);
+    for i: int64 in 0..64 { out[(i / 8) * stride + i % 8] = same; }
+    return;
+  }
+  for i: int32 in 0..8 { turn_eight(&v[i], 8, 11); }
+  for i: int32 in 0..8 {
+    turn_eight(&v[i * 8], 1, 18);
+    for k: int32 in 0..8 { out[(int64)i * stride + (int64)k] = limit(v[i * 8 + k] + 128); }
+  }
+}
+
+// a row at half the width, weighed 3 to 1 with the nearest neighbours. a holds sums of one or
+// four parts, given by unit
+fn widen(a: int32*, n: int64, unit: int32, out: uint8*, w: int64) {
+  var low: int32 = if (unit == 1) 1 else 8;
+  var high: int32 = if (unit == 1) 2 else 7;
+  var shift: int32 = if (unit == 1) 2 else 4;
+  for x: int64 in 0..w {
+    var i: int64 = x / 2;
+    var left: bool = x % 2 == 0;
+    var other: int64 = if (left) i - 1 else i + 1;
+    if (other < 0 || other >= n) { other = i; }
+    out[x] = (uint8)((a[i] * 3 + a[other] + (if (left) low else high)) >> shift);
+  }
+}
+
+/// row y of a plane, brought to the full width w. across and down say how often each sample repeats
+export fn full_row(
+  p: Plane*,
+  y: int64,
+  w: int64,
+  across: int32,
+  down: int32,
+  sums: int32*,
+  out: uint8*
+) {
+  var at: int64 = y / (int64)down;
+  var near: uint8* = p->px + row_in(p, at) * p->stride;
+  var smooth_down: bool = down == 2 && across <= 2;
+  var next: int64 = if (y % 2 == 0) at - 1 else at + 1;
+  var far: uint8* = p->px + row_in(p, next) * p->stride;
+  if (across == 2 && down <= 2 && p->w > 2) {
+    for i: int64 in 0..p->w {
+      sums[i] = if (smooth_down) (int32)near[i] * 3 + (int32)far[i] else (int32)near[i];
+    }
+    widen(sums, p->w, if (smooth_down) 4 else 1, out, w);
+    return;
+  }
+  for x: int64 in 0..w {
+    var i: int64 = x / (int64)across;
+    out[x] = near[i];
+    if (smooth_down && across == 1) {
+      var round: int32 = if (y % 2 == 0) 1 else 2;
+      out[x] = (uint8)(((int32)near[i] * 3 + (int32)far[i] + round) >> 2);
+    }
+  }
+}
+
+fn row_in(p: Plane*, y: int64) -> int64 {
+  if (y < 0) { return 0; }
+  return if (y >= p->h) p->h - 1 else y;
+}
+
+/// brightness and two color differences to red, green and blue
+export fn to_rgb(y: int32, blue: int32, red: int32, out: uint8*) {
+  var cb: int32 = blue - 128;
+  var cr: int32 = red - 128;
+  out[0] = limit(y + ((91881 * cr + 32768) >> 16));
+  out[1] = limit(y + ((-22554 * cb - 46802 * cr + 32768) >> 16));
+  out[2] = limit(y + ((116130 * cb + 32768) >> 16));
+}

@@ -185,14 +185,26 @@ export fn mythic_dl_image(
   image: int32,
   opacity: float32
 ) {
+  mythic_dl_image_part(dl, r, radii, image, opacity, { w: 1.0, h: 1.0 });
+}
+
+/// part is what to show of the image, in shares of its width and height
+export fn mythic_dl_image_part(
+  dl: MythicDrawList*,
+  r: MythicRect,
+  radii: MythicCorners,
+  image: int32,
+  opacity: float32,
+  part: MythicRect
+) {
   var p: MythicCmd* = mythic_dl_cmd(dl, MYTHIC_CMD_IMAGE);
   set_shape(p, r, radii);
   p->color = 0xFFFFFFFF;
   p->a = opacity;
-  p->b = 0.0;
-  p->c = 0.0;
-  p->d = 1.0;
-  p->e = 1.0;
+  p->b = part.x;
+  p->c = part.y;
+  p->d = part.x + part.w;
+  p->e = part.y + part.h;
   p->res = image;
 }
 

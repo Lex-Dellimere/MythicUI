@@ -605,6 +605,11 @@ fn draw_gradient(fb: MythicFramebuffer, b: MythicRectI, c: MythicCmd*) {
 fn draw_image(r: MythicRenderer*, fb: MythicFramebuffer, b: MythicRectI, c: MythicCmd*) {
   var im: MythicImage* = mythic_images_get(r->images, c->res);
   if (im == 0 || im->px == 0 || c->w <= 0.0 || c->h <= 0.0) { return; }
+  var step: float32 = mythic_minf(
+    (c->d - c->b) * (float32)im->w / c->w,
+    (c->e - c->c) * (float32)im->h / c->h
+  );
+  im = mythic_image_at(im, mythic_image_level(im, step));
   var o: RShape = make_shape(c->x, c->y, c->w, c->h, c->radii);
   var s: Shade;
   s.kind = MYTHIC_CMD_IMAGE;

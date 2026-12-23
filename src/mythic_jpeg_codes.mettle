@@ -1,0 +1,225 @@
+// the bits and coefficients of a JPEG scan, plain or progressive
+import "mythic_base";
+
+const FAST: int32 = 9;
+const FAST_SIZE: int32 = 512;
+
+export struct Codes {
+  fast: uint16[512];    // length << 8 | value, 0 for a longer code
+  count: int32[17];
+  value: uint8[256];
+  set: bool;
+}
+
+export struct Bits {
+  p: uint8*;
+  n: int64;
+  at: int64;
+  hold: uint32;
+  have: int32;
+  marker: bool;        // the next bytes are a marker, so zeros follow
+}
+
+/// what a scan adds to a block
+export struct Scan {
+  progressive: bool;
+  from: int32;
+  end: int32;
+  high: int32;         // 0 for the first look at these coefficients
+  low: int32;
+  rest: int32;         // blocks still without coefficients
+}
+
+const PLACE: uint8[64] = [
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+  13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52,
+  45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+];
+
+/// the place in a block of coefficient k in file order
+export fn place_of(k: int32) -> int32 { return (int32)PLACE[k]; }
+
+/// counts are 16 bytes, one per code length, with the values behind them. false when they are wrong
+export fn make_codes(c: Codes*, counts: uint8*, total: int32) -> bool {
+  var code: int32 = 0;
+  var k: int32 = 0;
+  for i: int32 in 0..FAST_SIZE { c->fast[i] = (uint16)0; }
+  for i: int32 in 0..total { c->value[i] = counts[16 + i]; }
+  for long: int32 in 1..17 {
+    c->count[long] = (int32)counts[long - 1];
+    if (code + c->count[long] > (1 << long)) { return false; }
+    for i: int32 in 0..c->count[long] {
+      if (long <= FAST) {
+        var from: int32 = code << (FAST - long);
+        for one: int32 in from..from + (1 << (FAST - long)) {
+          c->fast[one] = (uint16)((long << 8) | (int32)c->value[k]);
+        }
+      }
+      code = code + 1;
+      k = k + 1;
+    }
+    code = code * 2;
+  }
+  c->set = true;
+  return true;
+}
+
+fn fill(b: Bits*) {
+  while (b->have <= 24) {
+    var one: uint32 = 0;
+    if (!b->marker && b->at < b->n) {
+      one = (uint32)b->p[b->at];
+      if (one == (uint32)0xFF) {
+        if (b->at + 1 < b->n && b->p[b->at + 1] == (uint8)0) { b->at = b->at + 1; }
+        else {
+          b->marker = true;
+          one = 0;
+        }
+      }
+      if (!b->marker) { b->at = b->at + 1; }
+    }
+    b->hold = b->hold | (one << (uint32)(24 - b->have));
+    b->have = b->have + 8;
+  }
+}
+
+fn bits(b: Bits*, n: int32) -> int32 {
+  if (n == 0) { return 0; }
+  if (b->have < n) { fill(b); }
+  var v: int32 = (int32)(b->hold >> (uint32)(32 - n));
+  b->hold = b->hold << (uint32)n;
+  b->have = b->have - n;
+  return v;
+}
+
+fn symbol(b: Bits*, c: Codes*) -> int32 {
+  if (b->have < 16) { fill(b); }
+  var e: int32 = (int32)c->fast[(int32)(b->hold >> (uint32)(32 - FAST))];
+  if (e != 0) {
+    b->hold = b->hold << (uint32)(e >> 8);
+    b->have = b->have - (e >> 8);
+    return e & 255;
+  }
+  var code: int32 = 0;
+  var first: int32 = 0;
+  var index: int32 = 0;
+  for long: int32 in 1..17 {
+    code = (code << 1) | bits(b, 1);
+    if (code - first < c->count[long]) { return (int32)c->value[(index + code - first) & 255]; }
+    index = index + c->count[long];
+    first = (first + c->count[long]) << 1;
+  }
+  return 0;
+}
+
+// a value of n bits, where a leading 0 means negative
+fn signed_bits(b: Bits*, n: int32) -> int32 {
+  if (n == 0) { return 0; }
+  var v: int32 = bits(b, n);
+  return if (v < (1 << (n - 1))) v - (1 << n) + 1 else v;
+}
+
+fn first_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*, start: int32) {
+  if (s->rest > 0) {
+    s->rest = s->rest - 1;
+    return;
+  }
+  var k: int32 = start;
+  while (k <= s->end) {
+    var one: int32 = symbol(b, ac);
+    var skip: int32 = one >> 4;
+    var n: int32 = one & 15;
+    if (n == 0) {
+      if (skip == 15) {
+        k = k + 16;
+        continue;
+      }
+      if (s->progressive) { s->rest = (1 << skip) - 1 + bits(b, skip); }
+      return;
+    }
+    k = k + skip;
+    if (k > 63) { return; }
+    to[place_of(k)] = (int16)(signed_bits(b, n) * (1 << s->low));
+    k = k + 1;
+  }
+}
+
+fn sharpen(b: Bits*, s: Scan*, at: int16*) {
+  if (bits(b, 1) == 0) { return; }
+  var step: int32 = 1 << s->low;
+  var v: int32 = (int32)*at;
+  if ((v & step) != 0) { return; }
+  *at = (int16)(if (v > 0) v + step else v - step);
+}
+
+// one more bit for coefficients an earlier scan has begun
+fn more_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*) {
+  var k: int32 = s->from;
+  while (s->rest == 0 && k <= s->end) {
+    var one: int32 = symbol(b, ac);
+    var skip: int32 = one >> 4;
+    var fresh: int32 = 0;
+    if ((one & 15) != 0) {
+      fresh = if (bits(b, 1) != 0) 1 << s->low else -(1 << s->low);
+    } else if (skip < 15) {
+      s->rest = (1 << skip) + bits(b, skip);
+      break;
+    }
+    while (k <= s->end) {
+      var at: int16* = to + place_of(k);
+      if (*at != (int16)0) { sharpen(b, s, at); }
+      else {
+        if (skip == 0) {
+          if (fresh != 0) { *at = (int16)fresh; }
+          k = k + 1;
+          break;
+        }
+        skip = skip - 1;
+      }
+      k = k + 1;
+    }
+  }
+  if (s->rest == 0) { return; }
+  while (k <= s->end) {
+    var at: int16* = to + place_of(k);
+    if (*at != (int16)0) { sharpen(b, s, at); }
+    k = k + 1;
+  }
+  s->rest = s->rest - 1;
+}
+
+/// reads one block. last is the first coefficient of the block before
+export fn read_block(b: Bits*, s: Scan*, dc: Codes*, ac: Codes*, last: int32*, to: int16*) {
+  if (s->from == 0) {
+    if (s->high != 0) {
+      if (bits(b, 1) != 0) { to[0] = (int16)((int32)to[0] | (1 << s->low)); }
+    } else {
+      *last = *last + signed_bits(b, symbol(b, dc) & 15);
+      to[0] = (int16)(*last * (1 << s->low));
+    }
+    if (s->progressive) { return; }
+    first_values(b, s, ac, to, 1);
+    return;
+  }
+  if (s->high == 0) { first_values(b, s, ac, to, s->from); }
+  else { more_values(b, s, ac, to); }
+}
+
+/// goes to the next marker of kind RST and starts afresh. false when another one comes
+export fn restart(b: Bits*, s: Scan*) -> bool {
+  b->hold = 0;
+  b->have = 0;
+  b->marker = false;
+  s->rest = 0;
+  while (b->at + 1 < b->n) {
+    var kind: int32 = (int32)b->p[b->at + 1];
+    if (b->p[b->at] != (uint8)0xFF || kind == 0 || kind == 0xFF) {
+      b->at = b->at + 1;
+      continue;
+    }
+    if (kind < 0xD0 || kind > 0xD7) { return false; }
+    b->at = b->at + 2;
+    return true;
+  }
+  return false;
+}

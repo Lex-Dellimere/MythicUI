@@ -145,6 +145,7 @@ export struct MythicNode {
   runs: MythicTextRun*;    // TEXT, frame arena copy, 0 for plain text
   run_count: int32;
   image: int32;            // IMAGE
+  image_fit: int32;        // MYTHIC_IMAGE_*
   paint: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void;  // set by mythic_node_paint
   paint_data: rawptr;
   frozen: bool;            // scratch for grow distribution

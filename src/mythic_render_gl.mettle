@@ -705,17 +705,19 @@ fn path_sprite(
 fn drop_freed(g: MythicGLRenderer*) {
   for i: int64 in 0..g->imgs.len {
     var s: GlImg* = &g->imgs.data[i];
-    var img: MythicImage* = mythic_images_get(g->images, (int32)i);
+    var img: MythicImage* = mythic_images_get(g->images, (int32)i / MYTHIC_IMAGE_LEVELS);
     if (s->tex == (uint32)0 || (img != 0 && img->px != 0)) { continue; }
     glDeleteTextures(1, &s->tex);
     s->tex = (uint32)0;
   }
 }
 
-fn image_tex(g: MythicGLRenderer*, id: int32, img: MythicImage*) -> uint32 {
+// img is image id halved level times
+fn image_tex(g: MythicGLRenderer*, id: int32, level: int32, img: MythicImage*) -> uint32 {
   var e: GlImg;
-  while (g->imgs.len <= (int64)id) { mythic_vec_push<GlImg>(&g->imgs, e); }
-  var s: GlImg* = &g->imgs.data[(int64)id];
+  var at: int64 = (int64)id * (int64)MYTHIC_IMAGE_LEVELS + (int64)level;
+  while (g->imgs.len <= at) { mythic_vec_push<GlImg>(&g->imgs, e); }
+  var s: GlImg* = &g->imgs.data[at];
   if (s->tex != (uint32)0 && s->gen == img->gen) { return s->tex; }
   glActiveTexture(GL_TEXTURE0 + (uint32)2);
   if (s->tex == (uint32)0) {
@@ -1027,7 +1029,13 @@ fn emit_cmd(g: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, reg: MythicRec
   } else if (k == MYTHIC_CMD_IMAGE) {
     var im: MythicImage* = mythic_images_get(g->images, c->res);
     if (im == 0 || im->px == 0 || c->w <= 0.0 || c->h <= 0.0) { return; }
-    var tex: uint32 = image_tex(g, c->res, im);
+    var step: float32 = mythic_minf(
+      (c->d - c->b) * (float32)im->w / c->w,
+      (c->e - c->c) * (float32)im->h / c->h
+    );
+    var level: int32 = mythic_image_level(im, step);
+    im = mythic_image_at(im, level);
+    var tex: uint32 = image_tex(g, c->res, level, im);
     var p: GlInst* = push_inst(g, b, b, 6, c->color, clip, tex);
     set_shape(p, shape_of(c->x, c->y, c->w, c->h, c->radii));
     var isx: float32 = (c->d - c->b) * (float32)im->w / c->w;

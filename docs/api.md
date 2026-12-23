@@ -417,13 +417,24 @@ Copied text stays available after the window closes. On Linux it belongs to your
 ## Images
 
 ```mettle
+fn mythic_image_load(ui: MythicUi*, path: string) -> int32
 fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32
 fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*)
 fn mythic_image_free(ui: MythicUi*, image: int32)
+fn mythic_image_size(ui: MythicUi*, image: int32) -> MythicVec2
 fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize, radius: float32)
+fn mythic_image_fit(
+  ui: MythicUi*,
+  image: int32,
+  w: MythicSize,
+  h: MythicSize,
+  radius: float32,
+  fit: int32
+)
+fn mythic_picture_read(data: uint8*, len: int64, w: int32*, h: int32*) -> uint8*
 ```
 
-`mythic_image_create` copies `w` by `h` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` shows it. `mythic_image_free` gives the memory back, and the ID must not be used after that.
+`mythic_image_load` opens a PNG or JPEG file and returns an ID, or -1 when it cannot be read. `mythic_image_create` copies `w` by `h` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` stretches it over the box. `mythic_image_fit` keeps its proportions: `MYTHIC_IMAGE_INSIDE` shows all of it, and `MYTHIC_IMAGE_COVER` fills the box and cuts off the rest. `mythic_image_free` gives the memory back, and the ID must not be used after that. `mythic_picture_read` only turns the bytes of a file into pixels, for your app to free, and may run on another thread.
 
 ## Fonts
 

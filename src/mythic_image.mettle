@@ -7,7 +7,10 @@ export struct MythicImage {
   h: int32;
   gen: int32;      // goes on counting when the slot gets another image
   px: uint32*;     // 0 once freed
+  half: MythicImage*;  // the same at half the size, made when it is first drawn small
 }
+
+export const MYTHIC_IMAGE_LEVELS: int32 = 12;
 
 export struct MythicImages {
   count: int32;
@@ -19,7 +22,67 @@ export fn mythic_images_create() -> MythicImages* {
   return im;
 }
 
+fn drop_halves(img: MythicImage*) {
+  if (img->half == 0) { return; }
+  drop_halves(img->half);
+  free((rawptr)img->half->px);
+  free((rawptr)img->half);
+  img->half = (MythicImage*)0;
+}
+
+fn sum_of(px: uint32*, a: int64, b: int64, c: int64, d: int64, shift: uint32) -> uint32 {
+  var sum: uint32 = ((px[a] >> shift) & (uint32)255) + ((px[b] >> shift) & (uint32)255);
+  sum = sum + ((px[c] >> shift) & (uint32)255) + ((px[d] >> shift) & (uint32)255);
+  return ((sum + (uint32)2) / (uint32)4) << shift;
+}
+
+fn make_half(img: MythicImage*) -> MythicImage* {
+  var out: MythicImage* = new MythicImage;
+  out->w = (img->w + 1) / 2;
+  out->h = (img->h + 1) / 2;
+  out->gen = img->gen;
+  out->px = (uint32*)mythic_malloc((int64)out->w * (int64)out->h * 4);
+  var w: int64 = (int64)img->w;
+  for y: int64 in 0..(int64)out->h {
+    var up: int64 = y * 2 * w;
+    var down: int64 = if (y * 2 + 1 < (int64)img->h) up + w else up;
+    for x: int64 in 0..(int64)out->w {
+      var left: int64 = x * 2;
+      var right: int64 = if (left + 1 < w) left + 1 else left;
+      var v: uint32 = 0;
+      for k: uint32 in 0..4 {
+        v = v | sum_of(img->px, up + left, up + right, down + left, down + right, k * (uint32)8);
+      }
+      out->px[y * (int64)out->w + x] = v;
+    }
+  }
+  return out;
+}
+
+/// how often an image is halved before one px of the screen covers less than two of its own
+export fn mythic_image_level(img: MythicImage*, step: float32) -> int32 {
+  var level: int32 = 0;
+  var left: float32 = step;
+  while (left >= 2.0 && level + 1 < MYTHIC_IMAGE_LEVELS && (img->w >> level) > 1
+      && (img->h >> level) > 1) {
+    left = left / 2.0;
+    level = level + 1;
+  }
+  return level;
+}
+
+/// the image halved level times
+export fn mythic_image_at(img: MythicImage*, level: int32) -> MythicImage* {
+  var out: MythicImage* = img;
+  for i: int32 in 0..level {
+    if (out->half == 0) { out->half = make_half(out); }
+    out = out->half;
+  }
+  return out;
+}
+
 fn load(img: MythicImage*, rgba: uint8*) {
+  drop_halves(img);
   var n: int64 = (int64)img->w * (int64)img->h;
   for i: int64 in 0..n {
     var r: uint32 = (uint32)rgba[i * 4];
@@ -49,6 +112,7 @@ export fn mythic_images_add(im: MythicImages*, w: int32, h: int32, rgba: uint8*)
   var p: MythicImage* = &im->list.data[id];
   p->w = w;
   p->h = h;
+  p->half = (MythicImage*)0;
   p->px = (uint32*)mythic_calloc((int64)w * (int64)h, 4);
   if (rgba != 0) { load(p, rgba); }
   return (int32)id;
@@ -58,6 +122,7 @@ export fn mythic_images_add(im: MythicImages*, w: int32, h: int32, rgba: uint8*)
 export fn mythic_images_free(im: MythicImages*, id: int32) {
   var p: MythicImage* = mythic_images_get(im, id);
   if (p == 0 || p->px == 0) { return; }
+  drop_halves(p);
   free((rawptr)p->px);
   p->px = (uint32*)0;
   p->gen = p->gen + 1;
@@ -76,6 +141,7 @@ export fn mythic_images_get(im: MythicImages*, id: int32) -> MythicImage* {
 export fn mythic_images_destroy(im: MythicImages*) {
   if (im == 0) { return; }
   for i: int64 in 0..im->list.len {
+    drop_halves(&im->list.data[i]);
     if (im->list.data[i].px != 0) { free((rawptr)im->list.data[i].px); }
   }
   mythic_vec_free<MythicImage>(&im->list);

@@ -118,6 +118,10 @@ export struct MythicTextStyle {
 export const MYTHIC_TEXT_WRAP: int32 = 1;
 export const MYTHIC_TEXT_ELLIPSIS: int32 = 2;
 export const MYTHIC_TEXT_TABULAR: int32 = 4;
+
+export const MYTHIC_IMAGE_STRETCH: int32 = 0;
+export const MYTHIC_IMAGE_INSIDE: int32 = 1;
+export const MYTHIC_IMAGE_COVER: int32 = 2;
 export const MYTHIC_FONT_REGULAR: int32 = 0;
 export const MYTHIC_FONT_MEDIUM: int32 = 1;
 export const MYTHIC_FONT_SEMIBOLD: int32 = 2;

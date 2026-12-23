@@ -1,0 +1,372 @@
+// reads JPEG pictures, plain and progressive, as RGBA with 8 bits and turned upright
+import "std/mem";
+import "mythic_base";
+import "mythic_jpeg_codes" as codes;
+import "mythic_jpeg_pixels" as pixels;
+
+const PIXELS_MAX: int64 = 134217728;
+
+struct Part {
+  id: int32;
+  across: int32;       // samples per unit
+  down: int32;
+  table: int32;
+  dc: int32;
+  ac: int32;
+  last: int32;
+  wide: int64;         // blocks per row in memory
+  high: int64;
+  blocks_w: int64;     // that are part of the picture
+  blocks_h: int64;
+  block: int16*;
+  plane: pixels.Plane;
+}
+
+struct Jpeg {
+  p: uint8*;
+  n: int64;
+  at: int64;
+  w: int64;
+  h: int64;
+  progressive: bool;
+  parts: int32;
+  part: Part[4];
+  across: int32;       // most samples per unit
+  down: int32;
+  table: uint16[256];
+  dc: codes.Codes[4];
+  ac: codes.Codes[4];
+  every: int32;        // units between restarts, 0 for none
+  adobe: int32;        // color kind it names, -1 for none
+  turned: int32;       // how the camera was held, 1 for upright
+  scans: int32;
+}
+
+fn u16(j: Jpeg*, at: int64) -> int32 {
+  if (at + 1 >= j->n) { return 0; }
+  return ((int32)j->p[at] << 8) | (int32)j->p[at + 1];
+}
+
+export fn is_jpeg(p: uint8*, n: int64) -> bool {
+  return n > 4 && p[0] == (uint8)0xFF && p[1] == (uint8)0xD8 && p[2] == (uint8)0xFF;
+}
+
+fn read_tables(j: Jpeg*, from: int64, end: int64) -> bool {
+  var at: int64 = from;
+  while (at < end) {
+    var one: int32 = (int32)j->p[at];
+    var wide: bool = (one >> 4) != 0;
+    var size: int64 = if (wide) 128 else 64;
+    if ((one & 15) > 3 || at + 1 + size > end) { return false; }
+    for k: int32 in 0..64 {
+      var v: int32 = if (wide) u16(j, at + 1 + (int64)k * 2) else (int32)j->p[at + 1 + (int64)k];
+      j->table[(one & 15) * 64 + codes.place_of(k)] = (uint16)v;
+    }
+    at = at + 1 + size;
+  }
+  return true;
+}
+
+fn read_codes(j: Jpeg*, from: int64, end: int64) -> bool {
+  var at: int64 = from;
+  while (at + 17 <= end) {
+    var one: int32 = (int32)j->p[at];
+    var total: int32 = 0;
+    for k: int64 in 0..16 { total = total + (int32)j->p[at + 1 + k]; }
+    if ((one & 15) > 3 || total > 256 || at + 17 + (int64)total > end) { return false; }
+    var c: codes.Codes* = if ((one >> 4) == 0) &j->dc[one & 15] else &j->ac[one & 15];
+    if (!codes.make_codes(c, j->p + at + 1, total)) { return false; }
+    at = at + 17 + (int64)total;
+  }
+  return true;
+}
+
+fn up(a: int64, b: int64) -> int64 { return (a + b - 1) / b; }
+
+fn read_frame(j: Jpeg*, from: int64, end: int64) -> bool {
+  if (j->parts != 0 || end - from < 9 || j->p[from] != (uint8)8) { return false; }
+  j->h = (int64)u16(j, from + 1);
+  j->w = (int64)u16(j, from + 3);
+  var parts: int32 = (int32)j->p[from + 5];
+  if (j->w < 1 || j->h < 1 || j->w * j->h > PIXELS_MAX) { return false; }
+  if (parts != 1 && parts != 3 && parts != 4) { return false; }
+  if (from + 6 + (int64)parts * 3 > end) { return false; }
+  j->across = 1;
+  j->down = 1;
+  for i: int32 in 0..parts {
+    var c: Part* = &j->part[i];
+    var at: int64 = from + 6 + (int64)i * 3;
+    c->id = (int32)j->p[at];
+    c->across = (int32)j->p[at + 1] >> 4;
+    c->down = (int32)j->p[at + 1] & 15;
+    c->table = (int32)j->p[at + 2];
+    if (c->across < 1 || c->across > 4 || c->down < 1 || c->down > 4) { return false; }
+    if (c->table > 3) { return false; }
+    j->across = mythic_maxi(j->across, c->across);
+    j->down = mythic_maxi(j->down, c->down);
+  }
+  var units_w: int64 = up(j->w, (int64)j->across * 8);
+  var units_h: int64 = up(j->h, (int64)j->down * 8);
+  for i: int32 in 0..parts {
+    var c: Part* = &j->part[i];
+    if (j->across % c->across != 0 || j->down % c->down != 0) { return false; }
+    c->plane.w = up(j->w * (int64)c->across, (int64)j->across);
+    c->plane.h = up(j->h * (int64)c->down, (int64)j->down);
+    c->blocks_w = up(c->plane.w, 8);
+    c->blocks_h = up(c->plane.h, 8);
+    c->wide = units_w * (int64)c->across;
+    c->high = units_h * (int64)c->down;
+    c->plane.stride = c->wide * 8;
+    c->block = (int16*)mythic_calloc(c->wide * c->high, 128);
+  }
+  j->parts = parts;
+  return true;
+}
+
+fn read_scan_head(j: Jpeg*, from: int64, end: int64, s: codes.Scan*, which: int32*) -> int32 {
+  if (j->parts == 0 || end - from < 6) { return 0; }
+  var n: int32 = (int32)j->p[from];
+  if (n < 1 || n > j->parts || from + 4 + (int64)n * 2 > end) { return 0; }
+  for i: int32 in 0..n {
+    which[i] = -1;
+    for k: int32 in 0..j->parts {
+      if (j->part[k].id == (int32)j->p[from + 1 + (int64)i * 2]) { which[i] = k; }
+    }
+    if (which[i] < 0) { return 0; }
+    var tables: int32 = (int32)j->p[from + 2 + (int64)i * 2];
+    if ((tables >> 4) > 3 || (tables & 15) > 3) { return 0; }
+    j->part[which[i]].dc = tables >> 4;
+    j->part[which[i]].ac = tables & 15;
+    j->part[which[i]].last = 0;
+  }
+  var at: int64 = from + 1 + (int64)n * 2;
+  s->progressive = j->progressive;
+  s->from = 0;
+  s->end = 63;
+  if (j->progressive) {
+    s->from = (int32)j->p[at];
+    s->end = (int32)j->p[at + 1];
+    s->high = (int32)j->p[at + 2] >> 4;
+    s->low = (int32)j->p[at + 2] & 15;
+    if (s->from > s->end || s->end > 63 || s->low > 13) { return 0; }
+    if (s->from > 0 && n != 1) { return 0; }
+  }
+  return n;
+}
+
+fn has_codes(j: Jpeg*, s: codes.Scan*, c: Part*) -> bool {
+  var wants_dc: bool = s->from == 0 && s->high == 0;
+  var wants_ac: bool = s->from > 0 || !s->progressive;
+  return (!wants_dc || j->dc[c->dc].set) && (!wants_ac || j->ac[c->ac].set);
+}
+
+fn read_unit(j: Jpeg*, b: codes.Bits*, s: codes.Scan*, c: Part*, x: int64, y: int64) {
+  var to: int16* = c->block + (y * c->wide + x) * 64;
+  codes.read_block(b, s, &j->dc[c->dc], &j->ac[c->ac], &c->last, to);
+}
+
+fn read_scan(j: Jpeg*, from: int64, end: int64) -> bool {
+  var s: codes.Scan;
+  var which: int32[4];
+  var n: int32 = read_scan_head(j, from, end, &s, &which[0]);
+  if (n == 0) { return false; }
+  for i: int32 in 0..n { if (!has_codes(j, &s, &j->part[which[i]])) { return false; } }
+  var b: codes.Bits = { p: j->p, n: j->n, at: end };
+  var one: Part* = &j->part[which[0]];
+  var wide: int64 = one->blocks_w;
+  var high: int64 = one->blocks_h;
+  if (n > 1) {
+    wide = up(j->w, (int64)j->across * 8);
+    high = up(j->h, (int64)j->down * 8);
+  }
+  var left: int32 = j->every;
+  for unit: int64 in 0..wide * high {
+    if (j->every > 0 && left == 0) {
+      if (!codes.restart(&b, &s)) { break; }
+      for i: int32 in 0..n { j->part[which[i]].last = 0; }
+      left = j->every;
+    }
+    left = left - 1;
+    var x: int64 = unit % wide;
+    var y: int64 = unit / wide;
+    if (n == 1) {
+      read_unit(j, &b, &s, one, x, y);
+      continue;
+    }
+    for i: int32 in 0..n {
+      var c: Part* = &j->part[which[i]];
+      for k: int64 in 0..(int64)(c->across * c->down) {
+        var in_x: int64 = x * (int64)c->across + k % (int64)c->across;
+        read_unit(j, &b, &s, c, in_x, y * (int64)c->down + k / (int64)c->across);
+      }
+    }
+  }
+  j->at = b.at;
+  j->scans = j->scans + 1;
+  return true;
+}
+
+// the camera's note on how it was held, in the EXIF part
+fn read_turn(j: Jpeg*, from: int64, end: int64) {
+  if (end - from < 14 || u16(j, from) != 0x4578) { return; }      // Ex
+  var base: int64 = from + 6;
+  var small_first: bool = j->p[base] == (uint8)73;
+  var list: int64 = base + exif(j, base + 4, 4, small_first);
+  if (list + 2 > end) { return; }
+  for i: int64 in 0..exif(j, list, 2, small_first) {
+    var one: int64 = list + 2 + i * 12;
+    if (one + 12 > end) { return; }
+    if (exif(j, one, 2, small_first) != 0x112) { continue; }
+    var v: int32 = (int32)exif(j, one + 8, 2, small_first);
+    if (v >= 1 && v <= 8) { j->turned = v; }
+    return;
+  }
+}
+
+fn exif(j: Jpeg*, at: int64, size: int64, small_first: bool) -> int64 {
+  var v: int64 = 0;
+  if (at + size > j->n) { return 0; }
+  for i: int64 in 0..size {
+    var k: int64 = if (small_first) size - 1 - i else i;
+    v = (v << 8) | (int64)j->p[at + k];
+  }
+  return v;
+}
+
+// goes through the parts of the file. true when there is something to draw
+fn read_file(j: Jpeg*) -> bool {
+  j->at = 2;
+  while (j->at + 3 < j->n) {
+    var kind: int32 = (int32)j->p[j->at + 1];
+    if (j->p[j->at] != (uint8)0xFF || kind == 0 || kind == 0xFF || (kind >= 0xD0 && kind <= 0xD7)) {
+      j->at = j->at + 1;
+      continue;
+    }
+    if (kind == 0xD9) { break; }
+    var from: int64 = j->at + 4;
+    var end: int64 = j->at + 2 + (int64)u16(j, j->at + 2);
+    if (end < from || end > j->n) { break; }
+    j->at = end;
+    var ok: bool = true;
+    if (kind == 0xDB) { ok = read_tables(j, from, end); }
+    else if (kind == 0xC4) { ok = read_codes(j, from, end); }
+    else if (kind == 0xDD && end - from >= 2) { j->every = u16(j, from); }
+    else if (kind >= 0xC0 && kind <= 0xC2) {
+      j->progressive = kind == 0xC2;
+      ok = read_frame(j, from, end);
+    } else if (kind > 0xC2 && kind < 0xD0 && kind != 0xC8 && kind != 0xCC) { ok = false; }
+    else if (kind == 0xE1) { read_turn(j, from, end); }
+    else if (kind == 0xEE && end - from >= 12 && j->p[from] == (uint8)65) {
+      j->adobe = (int32)j->p[from + 11];
+    } else if (kind == 0xDA) { ok = read_scan(j, from, end); }
+    if (!ok) { break; }
+  }
+  return j->scans > 0;
+}
+
+fn draw_planes(j: Jpeg*) {
+  for i: int32 in 0..j->parts {
+    var c: Part* = &j->part[i];
+    c->plane.px = (uint8*)mythic_malloc(c->plane.stride * c->high * 8);
+    for y: int64 in 0..c->blocks_h {
+      for x: int64 in 0..c->blocks_w {
+        var to: uint8* = c->plane.px + y * 8 * c->plane.stride + x * 8;
+        var from: int16* = c->block + (y * c->wide + x) * 64;
+        pixels.draw_block(from, &j->table[c->table * 64], to, c->plane.stride);
+      }
+    }
+  }
+}
+
+fn is_plain_rgb(j: Jpeg*) -> bool {
+  if (j->adobe >= 0) { return j->adobe == 0; }
+  return j->part[0].id == 82 && j->part[1].id == 71 && j->part[2].id == 66;     // R G B
+}
+
+// four inks, as Adobe stores them: 255 for no ink
+fn put_inks(j: Jpeg*, row: uint8**, x: int64, to: uint8*) {
+  var c: uint8[4] = [row[0][x], row[1][x], row[2][x], 255];
+  if (j->adobe == 2) {
+    pixels.to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], &c[0]);
+    for k: int32 in 0..3 { c[k] = (uint8)(255 - (int32)c[k]); }
+  }
+  var black: int32 = (int32)row[3][x];
+  for k: int32 in 0..3 {
+    var v: int32 = (int32)c[k];
+    if (j->adobe < 0) { v = 255 - v; }
+    to[k] = (uint8)((v * (if (j->adobe < 0) 255 - black else black) + 127) / 255);
+  }
+}
+
+fn draw(j: Jpeg*) -> uint8* {
+  draw_planes(j);
+  var out: uint8* = (uint8*)mythic_malloc(j->w * j->h * 4);
+  var sums: int32* = (int32*)mythic_malloc((j->w + 16) * 4);
+  var rows: uint8* = (uint8*)mythic_malloc((j->w + 16) * 4);
+  var row: uint8*[4];
+  for i: int32 in 0..4 { row[i] = rows + (int64)i * (j->w + 16); }
+  var plain: bool = j->parts == 3 && is_plain_rgb(j);
+  for y: int64 in 0..j->h {
+    for i: int32 in 0..j->parts {
+      var c: Part* = &j->part[i];
+      var across: int32 = j->across / c->across;
+      pixels.full_row(&c->plane, y, j->w, across, j->down / c->down, sums, row[i]);
+    }
+    for x: int64 in 0..j->w {
+      var to: uint8* = out + (y * j->w + x) * 4;
+      to[3] = 255;
+      if (j->parts == 1 || plain) {
+        for k: int32 in 0..3 { to[k] = row[if (plain) k else 0][x]; }
+      } else if (j->parts == 4) { put_inks(j, &row[0], x, to); }
+      else { pixels.to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], to); }
+    }
+  }
+  free((rawptr)rows);
+  free((rawptr)sums);
+  return out;
+}
+
+// brings a picture upright, by the eight ways a camera notes
+fn turn_upright(j: Jpeg*, px: uint8*) -> uint8* {
+  if (j->turned <= 1) { return px; }
+  var w: int64 = j->w;
+  var h: int64 = j->h;
+  var swaps: bool = j->turned >= 5;
+  var out: uint32* = (uint32*)mythic_malloc(w * h * 4);
+  var wide: int64 = if (swaps) h else w;
+  for y: int64 in 0..h {
+    for x: int64 in 0..w {
+      var a: int64 = x;
+      var b: int64 = y;
+      if (j->turned == 2 || j->turned == 3 || j->turned == 7 || j->turned == 8) { a = w - 1 - x; }
+      if (j->turned == 3 || j->turned == 4 || j->turned == 6 || j->turned == 7) { b = h - 1 - y; }
+      var to: int64 = if (swaps) a * wide + b else b * wide + a;
+      out[to] = ((uint32*)px)[y * w + x];
+    }
+  }
+  free((rawptr)px);
+  j->w = wide;
+  j->h = if (swaps) w else h;
+  return (uint8*)out;
+}
+
+/// w * h * 4 bytes the caller frees, or 0 for a damaged picture. a file that ends too early gives
+/// what is there
+export fn read(p: uint8*, n: int64, w: int32*, h: int32*) -> uint8* {
+  if (!is_jpeg(p, n)) { return (uint8*)0; }
+  var j: Jpeg* = new Jpeg;
+  j->p = p;
+  j->n = n;
+  j->adobe = -1;
+  j->turned = 1;
+  var out: uint8* = 0;
+  if (read_file(j)) { out = turn_upright(j, draw(j)); }
+  *w = (int32)j->w;
+  *h = (int32)j->h;
+  for i: int32 in 0..4 {
+    if (j->part[i].block != 0) { free((rawptr)j->part[i].block); }
+    if (j->part[i].plane.px != 0) { free((rawptr)j->part[i].plane.px); }
+  }
+  free((rawptr)j);
+  return out;
+}

@@ -1,0 +1,65 @@
+// pictures from files: PNG and JPEG
+import "std/mem";
+import "std/io";
+import "mythic_base";
+import "mythic_memory";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_folder";
+import "mythic_image";
+import "mythic_ctx";
+import "mythic_png_read" as png;
+import "mythic_jpeg_read" as jpeg;
+
+const FILE_MAX: int64 = 268435456;
+
+/// RGBA bytes, w * h * 4, of a PNG or JPEG picture, for the caller to free. 0 when it is neither or
+/// damaged. does not touch the window, so another thread may call it
+export fn mythic_picture_read(data: uint8*, len: int64, w: int32*, h: int32*) -> uint8* {
+  if (png.is_png(data, len)) { return png.read(data, len, w, h); }
+  return jpeg.read(data, len, w, h);
+}
+
+fn read_file(path: string, len: int64*) -> uint8* {
+  var fp: cstring = mythic_path_open(path);
+  if (fp == 0) { return (uint8*)0; }
+  var cap: int64 = 262144;
+  var n: int64 = 0;
+  var data: uint8* = (uint8*)mythic_malloc(cap);
+  while (n < FILE_MAX) {
+    var got: int64 = fread((cstring)(data + n), 1, cap - n, fp);
+    if (got <= 0) { break; }
+    n = n + got;
+    if (n < cap) { continue; }
+    cap = cap * 2;
+    data = (uint8*)mythic_realloc((rawptr)data, cap);
+  }
+  fclose(fp);
+  *len = n;
+  return data;
+}
+
+/// an image ID for the PNG or JPEG file at path, -1 when it cannot be read
+export fn mythic_image_load(ui: MythicUi*, path: string) -> int32 {
+  var len: int64 = 0;
+  var data: uint8* = read_file(path, &len);
+  if (data == 0) { return -1; }
+  var w: int32 = 0;
+  var h: int32 = 0;
+  var rgba: uint8* = mythic_picture_read(data, len, &w, &h);
+  free((rawptr)data);
+  if (rgba == 0) { return -1; }
+  var id: int32 = mythic_image_create(ui, w, h, rgba);
+  free((rawptr)rgba);
+  return id;
+}
+
+/// width and height in its own px, zero for an unknown ID
+export fn mythic_image_size(ui: MythicUi*, image: int32) -> MythicVec2 {
+  var size: MythicVec2;
+  var img: MythicImage* = mythic_images_get(ui->images, image);
+  if (img == 0 || img->px == 0) { return size; }
+  size.x = (float32)img->w;
+  size.y = (float32)img->h;
+  return size;
+}

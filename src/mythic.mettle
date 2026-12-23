@@ -29,6 +29,7 @@ import "mythic_paint";
 import "mythic_paint_runs";
 import "mythic_layout";
 import "mythic_icons";
+import "mythic_picture";
 import "mythic_w_basic";
 import "mythic_w_toggle";
 import "mythic_w_text_input";

@@ -164,7 +164,21 @@ export fn mythic_text_size(ui: MythicUi*, s: string, style: MythicTextStyle) -> 
 }
 
 export fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize, radius: float32) {
+  mythic_image_fit(ui, image, w, h, radius, MYTHIC_IMAGE_STRETCH);
+}
+
+/// keeps the image's proportions: MYTHIC_IMAGE_INSIDE shows all of it in the middle of the box,
+/// MYTHIC_IMAGE_COVER fills the box and cuts off what stands over
+export fn mythic_image_fit(
+  ui: MythicUi*,
+  image: int32,
+  w: MythicSize,
+  h: MythicSize,
+  radius: float32,
+  fit: int32
+) {
   var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_IMAGE);
+  n->image_fit = fit;
   n->image = image;
   n->box.width = w;
   n->box.height = h;
@@ -785,6 +799,32 @@ export fn mythic_lay_tree(root: MythicNode*, avail: MythicRect) {
   position_pass(root);
 }
 
+fn paint_image(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
+  var r: MythicRect = mythic_paint_dev_rect(p, n->rect);
+  var part: MythicRect = { w: 1.0, h: 1.0 };
+  var img: MythicImage* = mythic_images_get(ui->images, n->image);
+  if (img != 0 && img->px != 0 && r.w > 0.0 && r.h > 0.0) {
+    var across: float32 = r.w / (float32)img->w;
+    var down: float32 = r.h / (float32)img->h;
+    if (n->image_fit == MYTHIC_IMAGE_INSIDE) {
+      var size: float32 = mythic_minf(across, down);
+      var w: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->w * size));
+      var h: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->h * size));
+      r.x = r.x + mythic_floorf((r.w - w) / 2.0);
+      r.y = r.y + mythic_floorf((r.h - h) / 2.0);
+      r.w = w;
+      r.h = h;
+    } else if (n->image_fit == MYTHIC_IMAGE_COVER) {
+      var size: float32 = mythic_maxf(across, down);
+      part.w = across / size;
+      part.h = down / size;
+      part.x = (1.0 - part.w) / 2.0;
+      part.y = (1.0 - part.h) / 2.0;
+    }
+  }
+  mythic_dl_image_part(p->dl, r, n->box.radius, n->image, p->opacity, part);
+}
+
 fn paint_node(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
   var b: MythicBox* = &n->box;
   var saved: float32 = p->opacity;
@@ -810,7 +850,7 @@ fn paint_node(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
       mythic_paint_text(p, n->text, n->style, tp, n->color);
     }
   } else if (n->kind == MYTHIC_NODE_IMAGE) {
-    mythic_dl_image(p->dl, mythic_paint_dev_rect(p, n->rect), b->radius, n->image, p->opacity);
+    paint_image(ui, p, n);
   }
   var mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void = n->paint;
   if (mythic_paint_cb != 0) { mythic_paint_cb(ui, p, n->rect, n->paint_data); }

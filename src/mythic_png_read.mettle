@@ -1,0 +1,242 @@
+// reads PNG pictures of every color type and depth, interlaced ones too, as RGBA with 8 bits
+import "std/mem";
+import "mythic_base";
+import "mythic_inflate" as inflate;
+
+const SIDE_MAX: int64 = 32768;
+const PIXELS_MAX: int64 = 134217728;
+
+const GRAY: int32 = 0;
+const RGB: int32 = 2;
+const PALETTE: int32 = 3;
+const GRAY_ALPHA: int32 = 4;
+const RGBA: int32 = 6;
+
+struct Png {
+  p: uint8*;
+  n: int64;
+  w: int64;
+  h: int64;
+  depth: int32;
+  color: int32;
+  woven: bool;
+  colors: int64;       // offset of the palette
+  color_count: int32;
+  clear: int64;        // offset of what is transparent
+  clear_len: int64;
+  packed: uint8*;
+  packed_len: int64;
+  out: uint8*;
+}
+
+fn u32(p: uint8*) -> int64 {
+  return ((int64)p[0] << 24) | ((int64)p[1] << 16) | ((int64)p[2] << 8) | (int64)p[3];
+}
+
+export fn is_png(p: uint8*, n: int64) -> bool {
+  return n > 33 && p[0] == (uint8)137 && tag_is(p + 1, 80, 78, 71, 13);
+}
+
+fn channels(color: int32) -> int32 {
+  if (color == RGB) { return 3; }
+  if (color == GRAY_ALPHA) { return 2; }
+  return if (color == RGBA) 4 else 1;
+}
+
+fn head_ok(g: Png*) -> bool {
+  if (g->w < 1 || g->h < 1 || g->w > SIDE_MAX || g->h > SIDE_MAX) { return false; }
+  if (g->w * g->h > PIXELS_MAX) { return false; }
+  var d: int32 = g->depth;
+  if (d != 1 && d != 2 && d != 4 && d != 8 && d != 16) { return false; }
+  if (g->color == GRAY) { return true; }
+  if (g->color == PALETTE) { return d <= 8; }
+  return d >= 8 && (g->color == RGB || g->color == GRAY_ALPHA || g->color == RGBA);
+}
+
+fn tag_is(p: uint8*, a: int32, b: int32, c: int32, d: int32) -> bool {
+  return p[0] == (uint8)a && p[1] == (uint8)b && p[2] == (uint8)c && p[3] == (uint8)d;
+}
+
+// finds the parts of the file and joins the packed ones
+fn read_parts(g: Png*) -> bool {
+  var at: int64 = 8;
+  g->packed = (uint8*)mythic_malloc(g->n);
+  while (at + 12 <= g->n) {
+    var len: int64 = u32(g->p + at);
+    var tag: uint8* = g->p + at + 4;
+    var body: int64 = at + 8;
+    if (body + len + 4 > g->n) { break; }
+    if (tag_is(tag, 73, 72, 68, 82) && len >= 13) {              // IHDR
+      g->w = u32(g->p + body);
+      g->h = u32(g->p + body + 4);
+      g->depth = (int32)g->p[body + 8];
+      g->color = (int32)g->p[body + 9];
+      g->woven = g->p[body + 12] != (uint8)0;
+    } else if (tag_is(tag, 80, 76, 84, 69)) {                    // PLTE
+      g->colors = body;
+      g->color_count = (int32)mythic_mini((int32)(len / 3), 256);
+    } else if (tag_is(tag, 116, 82, 78, 83)) {                   // tRNS
+      g->clear = body;
+      g->clear_len = len;
+    } else if (tag_is(tag, 73, 68, 65, 84)) {                    // IDAT
+      memcpy((rawptr)(g->packed + g->packed_len), (rawptr)(g->p + body), len);
+      g->packed_len = g->packed_len + len;
+    } else if (tag_is(tag, 73, 69, 78, 68)) { break; }           // IEND
+    at = body + len + 4;
+  }
+  return head_ok(g) && (g->color != PALETTE || g->color_count > 0);
+}
+
+fn row_bytes(g: Png*, w: int64) -> int64 {
+  return (w * (int64)(channels(g->color) * g->depth) + 7) / 8;
+}
+
+fn nearest(a: int32, b: int32, c: int32) -> int32 {
+  var guess: int32 = a + b - c;
+  var da: int32 = if (guess > a) guess - a else a - guess;
+  var db: int32 = if (guess > b) guess - b else b - guess;
+  var dc: int32 = if (guess > c) guess - c else c - guess;
+  if (da <= db && da <= dc) { return a; }
+  return if (db <= dc) b else c;
+}
+
+// takes back what was subtracted from a row. up is the row above, 0 for the first
+fn unfilter(kind: int32, row: uint8*, up: uint8*, n: int64, step: int64) -> bool {
+  if (kind > 4) { return false; }
+  for i: int64 in 0..n {
+    var a: int32 = if (i >= step) (int32)row[i - step] else 0;
+    var b: int32 = if (up != 0) (int32)up[i] else 0;
+    var add: int32 = 0;
+    if (kind == 1) { add = a; }
+    else if (kind == 2) { add = b; }
+    else if (kind == 3) { add = (a + b) / 2; }
+    else if (kind == 4) {
+      add = nearest(a, b, if (up != 0 && i >= step) (int32)up[i - step] else 0);
+    } else { return true; }
+    row[i] = (uint8)((int32)row[i] + add);
+  }
+  return true;
+}
+
+fn sample(g: Png*, row: uint8*, i: int64) -> int32 {
+  if (g->depth == 8) { return (int32)row[i]; }
+  if (g->depth == 16) { return ((int32)row[i * 2] << 8) | (int32)row[i * 2 + 1]; }
+  var per: int64 = (int64)(8 / g->depth);
+  var shift: int32 = 8 - g->depth * ((int32)(i % per) + 1);
+  return ((int32)row[i / per] >> shift) & ((1 << g->depth) - 1);
+}
+
+fn to8(g: Png*, v: int32) -> uint8 {
+  if (g->depth == 8) { return (uint8)v; }
+  if (g->depth == 16) { return (uint8)(v >> 8); }
+  return (uint8)(v * 255 / ((1 << g->depth) - 1));
+}
+
+// value k of the one color that is transparent
+fn is_clear(g: Png*, k: int64, v: int32) -> bool {
+  if (g->clear == 0 || g->clear_len < k * 2 + 2) { return false; }
+  return (((int32)g->p[g->clear + k * 2] << 8) | (int32)g->p[g->clear + k * 2 + 1]) == v;
+}
+
+fn put_pixel(g: Png*, row: uint8*, x: int64, to: uint8*) {
+  to[3] = 255;
+  if (g->color == PALETTE) {
+    var one: int32 = sample(g, row, x);
+    if (one >= g->color_count) { one = 0; }
+    for k: int64 in 0..3 { to[k] = g->p[g->colors + (int64)one * 3 + k]; }
+    if (g->clear != 0 && (int64)one < g->clear_len) { to[3] = g->p[g->clear + (int64)one]; }
+    return;
+  }
+  var n: int64 = (int64)channels(g->color);
+  var a: int32 = sample(g, row, x * n);
+  if (n <= 2) {
+    to[0] = to8(g, a);
+    to[1] = to[0];
+    to[2] = to[0];
+    if (n == 2) { to[3] = to8(g, sample(g, row, x * n + 1)); }
+    else if (is_clear(g, 0, a)) { to[3] = 0; }
+    return;
+  }
+  var b: int32 = sample(g, row, x * n + 1);
+  var c: int32 = sample(g, row, x * n + 2);
+  to[0] = to8(g, a);
+  to[1] = to8(g, b);
+  to[2] = to8(g, c);
+  if (n == 4) { to[3] = to8(g, sample(g, row, x * n + 3)); }
+  else if (is_clear(g, 0, a) && is_clear(g, 1, b) && is_clear(g, 2, c)) { to[3] = 0; }
+}
+
+// one pass of an interlaced picture, or all of a plain one
+struct Pass { x: int64; y: int64; dx: int64; dy: int64; }
+
+fn pass_of(g: Png*, i: int32) -> Pass {
+  var x: int64[7] = [0, 4, 0, 2, 0, 1, 0];
+  var y: int64[7] = [0, 0, 4, 0, 2, 0, 1];
+  var dx: int64[7] = [8, 8, 4, 4, 2, 2, 1];
+  var dy: int64[7] = [8, 8, 8, 4, 4, 2, 2];
+  var p: Pass = { dx: 1, dy: 1 };
+  if (!g->woven) { return p; }
+  p.x = x[i];
+  p.y = y[i];
+  p.dx = dx[i];
+  p.dy = dy[i];
+  return p;
+}
+
+fn pass_size(g: Png*, p: Pass, w: int64*, h: int64*) -> int64 {
+  *w = (g->w - p.x + p.dx - 1) / p.dx;
+  *h = (g->h - p.y + p.dy - 1) / p.dy;
+  if (g->w <= p.x || g->h <= p.y) { return 0; }
+  return (row_bytes(g, *w) + 1) * *h;
+}
+
+fn draw_pass(g: Png*, p: Pass, raw: uint8*) -> bool {
+  var w: int64 = 0;
+  var h: int64 = 0;
+  if (pass_size(g, p, &w, &h) == 0) { return true; }
+  var n: int64 = row_bytes(g, w);
+  var step: int64 = (int64)mythic_maxi(1, channels(g->color) * g->depth / 8);
+  var up: uint8* = 0;
+  for y: int64 in 0..h {
+    var row: uint8* = raw + y * (n + 1) + 1;
+    if (!unfilter((int32)row[-1], row, up, n, step)) { return false; }
+    up = row;
+    for x: int64 in 0..w {
+      put_pixel(g, row, x, g->out + ((p.y + y * p.dy) * g->w + p.x + x * p.dx) * 4);
+    }
+  }
+  return true;
+}
+
+fn draw(g: Png*) -> bool {
+  var passes: int32 = if (g->woven) 7 else 1;
+  var size: int64 = 0;
+  var w: int64 = 0;
+  var h: int64 = 0;
+  for i: int32 in 0..passes { size = size + pass_size(g, pass_of(g, i), &w, &h); }
+  var raw: uint8* = (uint8*)mythic_malloc(size + 1);
+  var ok: bool = inflate.unpack(g->packed, g->packed_len, raw, size) == size;
+  var at: int64 = 0;
+  g->out = (uint8*)mythic_calloc(g->w * g->h, 4);
+  for i: int32 in 0..passes {
+    var p: Pass = pass_of(g, i);
+    ok = ok && draw_pass(g, p, raw + at);
+    at = at + pass_size(g, p, &w, &h);
+  }
+  free((rawptr)raw);
+  return ok;
+}
+
+/// w * h * 4 bytes the caller frees, or 0 for a damaged picture
+export fn read(p: uint8*, n: int64, w: int32*, h: int32*) -> uint8* {
+  var g: Png = { p: p, n: n };
+  var ok: bool = is_png(p, n) && read_parts(&g) && draw(&g);
+  if (g.packed != 0) { free((rawptr)g.packed); }
+  if (!ok) {
+    if (g.out != 0) { free((rawptr)g.out); }
+    return (uint8*)0;
+  }
+  *w = (int32)g.w;
+  *h = (int32)g.h;
+  return g.out;
+}
