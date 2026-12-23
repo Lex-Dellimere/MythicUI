@@ -1,0 +1,215 @@
+// a dock's arrangement as one line of text, such as
+// dock1 (r 0 (t 240 *"files" -"outline") (m 0 *f"main.ves"))
+// r row, c column, t tabs, m tabs that stay. * in front, + open, - closed, f a file
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_dock_types";
+import "mythic_dock_tree" as tree;
+
+const HEAD: string = "dock1 ";
+const DEPTH: int32 = 24;
+const PANES: int32 = 256;
+const TABS: int32 = 2048;
+
+struct Writer {
+  d: MythicDock*;
+  out: uint8*;       // 0 while the length is counted
+  n: int64;
+}
+
+fn put(w: Writer*, b: int32) {
+  if (w->out != 0) { w->out[w->n] = (uint8)b; }
+  w->n = w->n + 1;
+}
+
+fn put_number(w: Writer*, v: int64) {
+  if (v >= 10) { put_number(w, v / 10); }
+  put(w, 48 + (int32)(v % 10));
+}
+
+fn put_name(w: Writer*, t: MythicDockTab*, front: uint64) {
+  put(w, 32);
+  if (!t->open) { put(w, 45); }              // -
+  else if (t->key == front) { put(w, 42); }  // *
+  else { put(w, 43); }                       // +
+  if (t->file) { put(w, 102); }
+  put(w, 34);
+  for i: int64 in 0..t->len {
+    var b: int32 = (int32)t->name[i];
+    if (b == 34 || b == 92) { put(w, 92); }
+    if (b == 10) {
+      put(w, 92);
+      b = 110;
+    }
+    put(w, b);
+  }
+  put(w, 34);
+}
+
+fn put_pane(w: Writer*, i: int32) {
+  var p: MythicDockPane* = tree.pane_at(w->d, i);
+  put(w, 40);
+  if (p->kind == MYTHIC_PANE_ROW) { put(w, 114); }
+  else if (p->kind == MYTHIC_PANE_COLUMN) { put(w, 99); }
+  else { put(w, if (p->stays) 109 else 116); }
+  put(w, 32);
+  put_number(w, (int64)mythic_iround(mythic_maxf(0.0, p->size)));
+  for k: int64 in 0..p->tabs.len { put_name(w, &p->tabs.data[k], p->front); }
+  var c: int32 = p->first;
+  while (c != 0) {
+    put(w, 32);
+    put_pane(w, c);
+    c = tree.pane_at(w->d, c)->next;
+  }
+  put(w, 41);
+}
+
+fn put_all(w: Writer*) {
+  for i: int64 in 0..HEAD.length { put(w, (int32)(uint8)HEAD[i]); }
+  put_pane(w, w->d->root);
+}
+
+/// the arrangement as text, for mythic_dock_load. valid for this frame
+export fn mythic_dock_text(ui: MythicUi*, d: MythicDock*) -> string {
+  tree.ready(d);
+  if (d->listed) { tree.drop_lost_files(d); }
+  var w: Writer = { d: d };
+  put_all(&w);
+  w.out = (uint8*)mythic_arena_alloc(ui->arena, w.n + 1);
+  w.n = 0;
+  put_all(&w);
+  w.out[w.n] = (uint8)0;
+  return mythic_str_view(w.out, w.n);
+}
+
+struct Reader {
+  d: MythicDock*;
+  s: uint8*;
+  n: int64;
+  at: int64;
+  panes: int32;
+  tabs: int32;
+  middles: int32;
+}
+
+fn peek(r: Reader*) -> int32 {
+  while (r->at < r->n && (r->s[r->at] == (uint8)32 || r->s[r->at] == (uint8)10)) {
+    r->at = r->at + 1;
+  }
+  return if (r->at < r->n) (int32)r->s[r->at] else -1;
+}
+
+fn take(r: Reader*, b: int32) -> bool {
+  if (peek(r) != b) { return false; }
+  r->at = r->at + 1;
+  return true;
+}
+
+fn read_size(r: Reader*) -> float32 {
+  var v: int64 = 0;
+  if (peek(r) < 48 || peek(r) > 57) { return -1.0; }
+  while (r->at < r->n && r->s[r->at] >= (uint8)48 && r->s[r->at] <= (uint8)57) {
+    if (v < 100000) { v = v * 10 + (int64)(r->s[r->at] - (uint8)48); }
+    r->at = r->at + 1;
+  }
+  return (float32)v;
+}
+
+fn read_tab(r: Reader*, pane: int32, mark: int32) -> bool {
+  r->at = r->at + 1;
+  r->tabs = r->tabs + 1;
+  var file: bool = r->at < r->n && r->s[r->at] == (uint8)102;
+  if (file) { r->at = r->at + 1; }
+  if (r->tabs > TABS || r->at >= r->n || r->s[r->at] != (uint8)34) { return false; }
+  var from: int64 = r->at + 1;
+  var end: int64 = from;
+  while (end < r->n && r->s[end] != (uint8)34) {
+    end = end + (if (r->s[end] == (uint8)92) 2 else 1);
+  }
+  if (end >= r->n || end == from) { return false; }
+  var name: uint8* = (uint8*)mythic_malloc(end - from + 1);
+  var n: int64 = 0;
+  var i: int64 = from;
+  while (i < end) {
+    var escaped: bool = r->s[i] == (uint8)92;
+    if (escaped) { i = i + 1; }
+    name[n] = r->s[i];
+    if (escaped && r->s[i] == (uint8)110) { name[n] = (uint8)10; }
+    n = n + 1;
+    i = i + 1;
+  }
+  r->at = end + 1;
+  var t: MythicDockTab = tree.make_tab(mythic_str_view(name, n));
+  free((rawptr)name);
+  if (tree.find(r->d, t.key).pane != 0) {
+    free((rawptr)t.name);
+    return false;
+  }
+  t.open = mark != 45;
+  t.file = file;
+  if (mark == 42) { tree.pane_at(r->d, pane)->front = t.key; }
+  tree.put_tab(r->d, pane, 0x7FFFFFFF, t);
+  return true;
+}
+
+fn kind_of(b: int32) -> int32 {
+  if (b == 114) { return MYTHIC_PANE_ROW; }
+  if (b == 99) { return MYTHIC_PANE_COLUMN; }
+  return if (b == 116 || b == 109) MYTHIC_PANE_STACK else -1;
+}
+
+// 0 when the text is damaged
+fn read_pane(r: Reader*, depth: int32) -> int32 {
+  r->panes = r->panes + 1;
+  if (depth > DEPTH || r->panes > PANES || !take(r, 40)) { return 0; }
+  var letter: int32 = peek(r);
+  var kind: int32 = kind_of(letter);
+  if (kind < 0) { return 0; }
+  r->at = r->at + 1;
+  var pane: int32 = tree.new_pane(r->d, kind);
+  if (letter == 109) {
+    tree.pane_at(r->d, pane)->stays = true;
+    r->middles = r->middles + 1;
+  }
+  var size: float32 = read_size(r);
+  if (size < 0.0) { return 0; }
+  tree.pane_at(r->d, pane)->size = size;
+  var parts: int32 = 0;
+  while (peek(r) != 41) {
+    var mark: int32 = peek(r);
+    if (kind == MYTHIC_PANE_STACK) {
+      if ((mark != 42 && mark != 43 && mark != 45) || !read_tab(r, pane, mark)) { return 0; }
+    } else {
+      var child: int32 = read_pane(r, depth + 1);
+      if (child == 0) { return 0; }
+      tree.add_child(r->d, pane, child);
+    }
+    parts = parts + 1;
+  }
+  r->at = r->at + 1;
+  if (parts < 2 && kind != MYTHIC_PANE_STACK) { return 0; }
+  if (parts == 0 && letter != 109) { return 0; }
+  return pane;
+}
+
+/// takes over a saved arrangement. false when the text is damaged, and the dock stays as it was
+export fn mythic_dock_load(d: MythicDock*, text: string) -> bool {
+  var fresh: MythicDock;
+  var none: MythicDockPane;
+  if (text.length < HEAD.length) { return false; }
+  for i: int64 in 0..HEAD.length { if (text[i] != HEAD[i]) { return false; } }
+  mythic_vec_push<MythicDockPane>(&fresh.panes, none);
+  var r: Reader = { d: &fresh, s: (uint8*)text.chars, n: (int64)text.length, at: HEAD.length };
+  fresh.root = read_pane(&r, 0);
+  if (fresh.root == 0 || r.middles != 1 || peek(&r) != -1) {
+    tree.free_all(&fresh);
+    return false;
+  }
+  fresh.changes = d->changes + 1;
+  fresh.told = d->told;
+  tree.free_all(d);
+  *d = fresh;
+  return true;
+}

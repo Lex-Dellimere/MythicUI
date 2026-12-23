@@ -121,9 +121,9 @@ fn mythic_doc_tabs(
 ) -> MythicDocTabsEvent
 ```
 
-A strip of tabs for open files. Your app owns the list: each `MythicDocTab` has an `id` of its own, a `label` and `changed`, which shows a dot until the file is saved. Tabs that do not fit scroll with the wheel, and the selected one comes into view.
+A strip of tabs for open files. A [dock](#docking) has such strips built in. Your app owns the list: each `MythicDocTab` has an `id` of its own, a `label` and `changed`, which shows a dot until the file is saved. Tabs that do not fit scroll with the wheel, and the selected one comes into view. A button at the end lists them all.
 
-The result tells what the user did. `selected` is true when `*selected` changed. `close` is the tab to close, or -1: the user clicked its cross, middle-clicked it or pressed Delete. `from` and `to` ask you to move a tab to a new place in your list, or are -1. `*selected` already fits the list after the move.
+The result tells what the user did. `selected` is true when `*selected` changed. `close` is the tab to close, or -1: the user clicked its cross, middle-clicked it or pressed Delete. `from` and `to` ask you to move a tab to a new place in your list, or are -1. `*selected` already fits the list after the move. `menu` and `twice` are the tab that was right clicked or double-clicked, or -1.
 
 ```mettle
 var ev: MythicDocTabsEvent = mythic_doc_tabs(ui, "docs", &app->tabs[0], app->count, &app->current);
@@ -254,6 +254,60 @@ mythic_split_next(ui);
   mythic_label(ui, "Editor");
 mythic_split_end(ui);
 ```
+
+## Docking
+
+```mettle
+fn mythic_dock_begin(
+  ui: MythicUi*,
+  id_label: string,
+  d: MythicDock*,
+  panels: MythicPanel*,
+  n: int32,
+  b: MythicBox
+)
+fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool
+fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent
+```
+
+A dock arranges panels in splits and stacks of tabs. The user drags a tab to an edge of another panel, to the rim of the dock or into another row of tabs, moves the lines between panels, and double-clicks a tab to let it fill the dock. Escape stops a drag.
+
+Your app owns the `MythicDock` and hands over every panel that exists, each frame. A `MythicPanel` has a `name`, which tells it from the others and is what a saved arrangement keeps, and a `title` for its tab. `side` is where it goes the first time it is shown. With `hidden` it takes no room for a while and keeps its place. `min_width` and `min_height` are its least size.
+
+`mythic_dock_next` opens a box for each panel that is seen and gives its index in your list, or -1 for the middle when no file is open.
+
+A panel with `file` set is an open document. Panels with files share the room that the others leave, and the middle stays when the last one is closed. The cross on its tab only asks: the event's `close` is its index, and leaving it out of the list closes it. Any other panel closes by itself and keeps its place. `menu` is the panel whose tab was right clicked. Both are -1 for none. `changed` tells you to save the arrangement.
+
+```mettle
+mythic_dock_begin(ui, "dock", &app->dock, &app->panels[0], app->count, all);
+var at: int32 = 0;
+while (mythic_dock_next(ui, &at)) { draw_panel(ui, app, at); }
+var ev: MythicDockEvent = mythic_dock_end(ui);
+if (ev.close >= 0) { close_file(app, ev.close); }
+```
+
+```mettle
+fn mythic_dock_show(d: MythicDock*, name: string)
+fn mythic_dock_close(d: MythicDock*, name: string)
+fn mythic_dock_is_open(d: MythicDock*, name: string) -> bool
+fn mythic_dock_move(d: MythicDock*, name: string, beside: string, side: int32)
+fn mythic_dock_fill(d: MythicDock*, name: string)
+fn mythic_dock_active(d: MythicDock*) -> string
+fn mythic_dock_forget(d: MythicDock*, name: string)
+fn mythic_dock_text(ui: MythicUi*, d: MythicDock*) -> string
+fn mythic_dock_load(d: MythicDock*, text: string) -> bool
+fn mythic_dock_free(d: MythicDock*)
+```
+
+These do the same from menus and keys. `mythic_dock_show` opens a panel in its place and brings it to the front. `mythic_dock_move` puts a panel at a side of another one, or of the whole dock when `beside` is empty: `MYTHIC_SIDE_LEFT`, `RIGHT`, `TOP`, `BOTTOM`, or `MIDDLE` for a tab next to it. `mythic_dock_fill` lets a panel fill the dock and puts it back. `mythic_dock_active` is the name of the panel used last.
+
+`mythic_dock_text` gives the arrangement as one line of text, valid for the frame, and `mythic_dock_load` takes it back. A damaged text returns false and changes nothing. Files that are not in your list are left out of the text, so list the open ones before the first frame after a load.
+
+```text
+dock1 (c 0 (r 700 (t 240 *"files" +"outline") (m 0 *f"main.c")) (t 230 *"output" -"search"))
+```
+
+`r` is a row, `c` a column, `t` a stack of tabs and `m` the stack for files. The number is the size along the split in logical px. `*` marks the tab in front, `+` an open one, `-` a closed one, and `f` a file.
 
 ## Styled text
 

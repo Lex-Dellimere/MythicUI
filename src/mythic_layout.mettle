@@ -23,8 +23,8 @@ export fn mythic_box_begin(ui: MythicUi*, b: MythicBox) {
   ui->cur = n;
 }
 
-/// a box over the open one's children, shift px from its corner and outside its layout. close it
-/// with mythic_end
+/// a box over the open one's children and outside its layout, placed in it by its own align_x and
+/// align_y and moved by shift px. close it with mythic_end
 export fn mythic_overlay_begin(ui: MythicUi*, b: MythicBox, shift: MythicVec2) {
   var n: MythicNode* = mythic_ctx_overlay_add(ui);
   n->box = b;
@@ -479,6 +479,11 @@ fn wrap_pass(n: MythicNode*, fonts: MythicFonts*, scale: float32) {
     return;
   }
   var c: MythicNode* = n->first;
+  while (c != 0) {
+    wrap_pass(c, fonts, scale);
+    c = c->next;
+  }
+  c = n->over;
   while (c != 0) {
     wrap_pass(c, fonts, scale);
     c = c->next;

@@ -1,0 +1,90 @@
+// where a panel in the user's hand would go
+import "mythic_base";
+import "mythic_types";
+import "mythic_hit";
+import "mythic_dock_types";
+import "mythic_dock_tree" as tree;
+
+const EDGE: float32 = 18.0;        // at the rim of the dock, for a place along its whole side
+const BAND_MIN: float32 = 32.0;    // at the sides of a stack, for a place beside it
+const BAND_MAX: float32 = 160.0;
+
+export struct Target {
+  pane: int32;       // 0 for nowhere
+  side: int32;
+  at: int32;         // among the tabs
+  strip: bool;       // into a row of tabs, which makes room itself
+  rect: MythicRect;
+}
+
+fn seen(p: MythicDockPane*) -> int32 {
+  var n: int32 = 0;
+  for i: int64 in 0..p->tabs.len { if (tree.is_shown(&p->tabs.data[i])) { n = n + 1; } }
+  return n;
+}
+
+// the part of rect at a side, size px deep
+fn part_of(rect: MythicRect, side: int32, size: float32) -> MythicRect {
+  var out: MythicRect = rect;
+  if (side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_RIGHT) { out.w = size; }
+  if (side == MYTHIC_SIDE_TOP || side == MYTHIC_SIDE_BOTTOM) { out.h = size; }
+  if (side == MYTHIC_SIDE_RIGHT) { out.x = rect.x + rect.w - size; }
+  if (side == MYTHIC_SIDE_BOTTOM) { out.y = rect.y + rect.h - size; }
+  return out;
+}
+
+// the side of rect that p is in the band of, or the middle
+fn side_at(rect: MythicRect, p: MythicVec2, across: float32, down: float32) -> int32 {
+  var best: float32 = 1.0;
+  var side: int32 = MYTHIC_SIDE_MIDDLE;
+  var depth: float32[5];
+  depth[MYTHIC_SIDE_LEFT] = (p.x - rect.x) / across;
+  depth[MYTHIC_SIDE_RIGHT] = (rect.x + rect.w - p.x) / across;
+  depth[MYTHIC_SIDE_TOP] = (p.y - rect.y) / down;
+  depth[MYTHIC_SIDE_BOTTOM] = (rect.y + rect.h - p.y) / down;
+  for i: int32 in 1..5 {
+    if (depth[i] < 0.0 || depth[i] >= best) { continue; }
+    best = depth[i];
+    side = i;
+  }
+  return side;
+}
+
+fn band(extent: float32) -> float32 {
+  return mythic_clampf(extent * 0.25, BAND_MIN, BAND_MAX);
+}
+
+/// the place at p, in dock px, among the stacks that are seen
+export fn target(
+  d: MythicDock*,
+  key: uint64,
+  stack: int32*,
+  count: int32,
+  p: MythicVec2
+) -> Target {
+  var t: Target;
+  var all: MythicRect = tree.pane_at(d, d->root)->rect;
+  if (!mythic_in_rect(all, p)) { return t; }
+  if (count > 1) {
+    t.side = side_at(all, p, EDGE, EDGE);
+    if (t.side != MYTHIC_SIDE_MIDDLE) {
+      t.pane = d->root;
+      t.rect = part_of(all, t.side, tree.drop_size(d, key, d->root, t.side));
+      return t;
+    }
+  }
+  var from: int32 = tree.find(d, key).pane;
+  for i: int32 in 0..count {
+    var pane: MythicDockPane* = tree.pane_at(d, stack[i]);
+    if (!mythic_in_rect(pane->rect, p)) { continue; }
+    t.side = side_at(pane->rect, p, band(pane->rect.w), band(pane->rect.h));
+    if (stack[i] == from && (t.side == MYTHIC_SIDE_MIDDLE || seen(pane) < 2)) { return t; }
+    t.pane = stack[i];
+    t.at = (int32)pane->tabs.len;
+    t.rect = pane->rect;
+    if (t.side == MYTHIC_SIDE_MIDDLE) { return t; }
+    t.rect = part_of(pane->rect, t.side, tree.drop_size(d, key, t.pane, t.side));
+    return t;
+  }
+  return t;
+}

@@ -1,0 +1,60 @@
+// what an app does with the panels of a dock
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_dock_types";
+import "mythic_dock_tree" as tree;
+
+/// frees everything. the dock can be used again
+export fn mythic_dock_free(d: MythicDock*) { tree.free_all(d); }
+
+/// forgets a panel and its place
+export fn mythic_dock_forget(d: MythicDock*, name: string) {
+  var at: MythicDockPlace = tree.find(d, tree.key_of(name));
+  if (at.pane == 0) { return; }
+  tree.drop(d, at);
+}
+
+/// brings a panel back to its place and to the front
+export fn mythic_dock_show(d: MythicDock*, name: string) {
+  tree.show(d, tree.key_of(name));
+}
+
+/// closes a panel. it keeps its place
+export fn mythic_dock_close(d: MythicDock*, name: string) {
+  var at: MythicDockPlace = tree.find(d, tree.key_of(name));
+  if (at.pane != 0 && tree.tab_at(d, at)->open) { tree.close(d, at); }
+}
+
+export fn mythic_dock_is_open(d: MythicDock*, name: string) -> bool {
+  var at: MythicDockPlace = tree.find(d, tree.key_of(name));
+  return at.pane != 0 && tree.tab_at(d, at)->open;
+}
+
+/// puts a panel at a side of another, or of the whole window when beside is empty.
+/// MYTHIC_SIDE_MIDDLE makes it a tab next to the other
+export fn mythic_dock_move(d: MythicDock*, name: string, beside: string, side: int32) {
+  tree.ready(d);
+  var key: uint64 = tree.key_of(name);
+  if (tree.find(d, key).pane == 0) { tree.settle(d, tree.make_tab(name)); }
+  var target: int32 = d->root;
+  var at: int32 = 0;
+  if (beside.length > 0) {
+    var other: MythicDockPlace = tree.find(d, tree.key_of(beside));
+    if (other.pane == 0) { return; }
+    target = other.pane;
+    at = other.tab + 1;
+  } else if (side == MYTHIC_SIDE_MIDDLE) { target = tree.middle(d); }
+  tree.place(d, key, target, side, at);
+}
+
+/// lets a panel fill the whole room, or puts it back when it does
+export fn mythic_dock_fill(d: MythicDock*, name: string) { tree.fill(d, tree.key_of(name)); }
+
+/// the name of the panel used last, "" for none. valid until the arrangement changes
+export fn mythic_dock_active(d: MythicDock*) -> string {
+  var at: MythicDockPlace = tree.find(d, d->active);
+  if (d->active == 0 || at.pane == 0) { return ""; }
+  var t: MythicDockTab* = tree.tab_at(d, at);
+  return mythic_str_view(t->name, t->len);
+}

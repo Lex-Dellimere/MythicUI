@@ -1,0 +1,77 @@
+// panels arranged in splits and stacks of tabs
+import "mythic_base";
+import "mythic_types";
+
+export const MYTHIC_SIDE_MIDDLE: int32 = 0;   // as a tab beside the others
+export const MYTHIC_SIDE_LEFT: int32 = 1;
+export const MYTHIC_SIDE_RIGHT: int32 = 2;
+export const MYTHIC_SIDE_TOP: int32 = 3;
+export const MYTHIC_SIDE_BOTTOM: int32 = 4;
+
+export const MYTHIC_PANE_STACK: int32 = 0;
+export const MYTHIC_PANE_ROW: int32 = 1;
+export const MYTHIC_PANE_COLUMN: int32 = 2;
+
+export struct MythicPanel {
+  name: string;         // tells it from the others and is kept in a saved arrangement
+  title: string;        // on its tab, the name when empty
+  side: int32;          // where it goes the first time it is shown
+  file: bool;           // an open file: closing its tab only asks, see MythicDockEvent.close
+  changed: bool;        // unsaved, a dot on its tab
+  hidden: bool;         // takes no room for now and keeps its place
+  min_width: float32;   // logical px, 0 for 120
+  min_height: float32;  // 0 for 80
+}
+
+export struct MythicDockTab {
+  name: uint8*;
+  len: int64;
+  key: uint64;
+  open: bool;       // a closed one keeps its place
+  file: bool;
+  hidden: bool;
+  side: int32;
+  listed: int32;    // place in the app's list plus 1, 0 when it is not there
+  least: MythicVec2;
+}
+
+/// a stack of tabs, or a split that holds other panes. 0 stands for no pane
+export struct MythicDockPane {
+  used: bool;
+  kind: int32;
+  parent: int32;
+  first: int32;
+  next: int32;
+  size: float32;    // logical px along the parent. panes with files share what the others leave
+  stays: bool;      // shown while it is empty
+  tabs: MythicVec<MythicDockTab>;
+  front: uint64;    // key of the tab in front
+  shown: bool;
+  grows: bool;
+  least: MythicVec2;
+  rect: MythicRect;
+}
+
+/// the app owns it. a zeroed one is an empty stack in the middle
+export struct MythicDock {
+  panes: MythicVec<MythicDockPane>;
+  root: int32;
+  active: uint64;     // key of the panel used last
+  filled: uint64;     // key of the panel that fills the room, 0 for none
+  asked: uint64;      // to be shown once the app lists it
+  listed: bool;       // the app has given its panels since the arrangement was loaded
+  changes: int64;     // counts what a saved arrangement would show
+  told: int64;        // changes at the last event
+  dragged: uint64;    // panel held over the dock, 0 for none
+}
+
+export struct MythicDockEvent {
+  changed: bool;      // the arrangement differs from the last frame, so save it
+  close: int32;       // file whose close button was used, else -1. leave it out to close it
+  menu: int32;        // panel whose tab was right clicked, else -1
+}
+
+export struct MythicDockPlace {
+  pane: int32;    // 0 when it is nowhere
+  tab: int32;
+}

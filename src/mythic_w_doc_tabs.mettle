@@ -3,11 +3,15 @@ import "mythic_base";
 import "mythic_types";
 import "mythic_theme";
 import "mythic_ctx";
+import "mythic_hit";
 import "mythic_anim";
 import "mythic_paint";
 import "mythic_layout";
 import "mythic_icons";
+import "mythic_w_popup";
+import "mythic_w_menu";
 
+export const MYTHIC_DOC_TABS_HEIGHT: float32 = 36.0;
 const HEIGHT: float32 = 36.0;
 const PAD: float32 = 12.0;
 const LABEL_MIN: float32 = 32.0;
@@ -16,6 +20,8 @@ const SLOT: float32 = 20.0;       // close button or unsaved mark
 const SLOT_GAP: float32 = 6.0;
 const FADE: float32 = 24.0;       // at a cut edge, also where a dragged tab scrolls the strip
 const DRAG_SPEED: float32 = 600.0;  // px per second at the very edge
+const PULL: float32 = 14.0;       // how far above or below the strip a tab leaves it
+const MORE: float32 = 32.0;       // button that lists every tab, shown when they do not fit
 
 export struct MythicDocTab {
   id: uint64;      // the document's own number, so its tab keeps its place in animations
@@ -28,6 +34,16 @@ export struct MythicDocTabsEvent {
   close: int32;    // tab whose close button, middle click or Delete key was used, else -1
   from: int32;     // move tab from to index to in your list, else -1
   to: int32;
+  menu: int32;     // tab that was right clicked, else -1
+  twice: int32;    // tab that was double clicked, else -1
+  pulled: int32;   // tab that is held outside the strip, else -1
+  guest_at: int32; // place the guest would take, else -1
+}
+
+export struct MythicDocTabsOpts {
+  quiet: bool;     // the keyboard is elsewhere, so the selected tab stands out less
+  pull: bool;      // a tab can be dragged out of the strip, see pulled in the event
+  guest: float32;  // width of a tab from elsewhere held over this strip, 0 for none
 }
 
 struct Strip {
@@ -41,7 +57,10 @@ struct Strip {
   scroll: float32;
   held: int32;       // tab under the pointer's button, -1 none
   lifted: bool;      // and it moves
-  drop_at: int32;    // where it would land
+  pulled: bool;      // out of the strip, and its place stays, dimmed
+  drop_at: int32;    // where it or the guest would land
+  guest: float32;
+  more: bool;        // the tabs do not fit
 }
 
 struct TabLook {
@@ -63,18 +82,36 @@ fn label_style(ui: MythicUi*) -> MythicTextStyle {
   return style;
 }
 
+/// width of a tab with this label
+export fn mythic_doc_tab_width(ui: MythicUi*, label: string) -> float32 {
+  var text: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
+  text = mythic_clampf(text, LABEL_MIN, LABEL_MAX);
+  return mythic_ceilf(PAD + text + SLOT_GAP + SLOT + SLOT_GAP);
+}
+
 fn measure(ui: MythicUi*, s: Strip*) {
-  var style: MythicTextStyle = mythic_theme(ui)->type.label;
   for i: int32 in 0..s->n {
-    var label: float32 = mythic_text_size(ui, s->tabs[i].label, style).x;
-    label = mythic_clampf(label, LABEL_MIN, LABEL_MAX);
-    s->width[i] = mythic_ceilf(PAD + label + SLOT_GAP + SLOT + SLOT_GAP);
+    s->width[i] = mythic_doc_tab_width(ui, s->tabs[i].label);
     s->all = s->all + s->width[i];
+  }
+}
+
+// left edges with a gap for the guest
+fn arrange_others(s: Strip*) {
+  var x: float32 = 0.0;
+  for i: int32 in 0..s->n {
+    if (i == s->drop_at) { x = x + s->guest; }
+    s->place[i] = x;
+    x = x + s->width[i];
   }
 }
 
 // left edges in the order the user sees, with the held tab taken to its drop place
 fn arrange(s: Strip*) {
+  if (s->guest > 0.0) {
+    arrange_others(s);
+    return;
+  }
   var x: float32 = 0.0;
   for spot: int32 in 0..s->n {
     var i: int32 = spot;
@@ -101,7 +138,7 @@ fn drop_place(s: Strip*, left: float32) -> int32 {
   return at;
 }
 
-fn most_scroll(s: Strip*) -> float32 { return mythic_maxf(0.0, s->all - s->view); }
+fn most_scroll(s: Strip*) -> float32 { return mythic_maxf(0.0, s->all + s->guest - s->view); }
 
 fn show_tab(st: MythicWState*, s: Strip*, i: int32) {
   var left: float32 = s->place[i] - FADE;
@@ -176,9 +213,16 @@ fn close_button(ui: MythicUi*, shown: bool) -> MythicResp {
   return if (shown || r.hovered) r else none;
 }
 
-struct TabInput { r: MythicResp; close: bool; }
+struct TabInput { r: MythicResp; close: bool; menu: bool; }
 
-fn tab_node(ui: MythicUi*, s: Strip*, i: int32, x: float32, selected: bool) -> TabInput {
+fn tab_node(
+  ui: MythicUi*,
+  s: Strip*,
+  i: int32,
+  x: float32,
+  selected: bool,
+  quiet: bool
+) -> TabInput {
   var out: TabInput;
   var id: uint64 = tab_id(s, i);
   var colors: MythicColors* = &mythic_theme(ui)->colors;
@@ -196,31 +240,71 @@ fn tab_node(ui: MythicUi*, s: Strip*, i: int32, x: float32, selected: bool) -> T
   out.r = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
   mythic_focusable_group(ui, id, MYTHIC_FOCUS_WANTS_ARROWS, s->id, (int64)i, selected);
   var lifted: bool = s->lifted && s->held == i;
-  var hot: bool = out.r.hovered || lifted;
+  var away: bool = s->pulled && s->held == i;
+  var hot: bool = !away && (out.r.hovered || lifted);
   var tone: uint32 = if (selected) colors->text_primary else colors->text_secondary;
+  if (away) { tone = colors->text_disabled; }
   mythic_box_begin(ui, { width: mythic_grow() });
   mythic_text(ui, s->tabs[i].label, label_style(ui), tone);
   mythic_end(ui);
   var changed: bool = s->tabs[i].changed;
-  var close: MythicResp = close_button(ui, hot || (selected && !changed));
+  var close: MythicResp = close_button(ui, hot || (selected && !changed && !away));
   hot = hot || close.hovered;
   out.close = close.clicked || (out.r.hovered && ui->in.mouse_pressed[2]);
+  out.menu = out.r.right_clicked || close.right_clicked;
   mythic_end(ui);
 
   var a: MythicStateAnim = mythic_anim_states(ui, id, out.r);
   var clear: uint32 = colors->bg_hover & 0x00FFFFFF;
   var bg: uint32 = if (selected) colors->bg_surface else clear;
-  node->box.bg = mythic_color_lerp(bg, colors->bg_hover, if (hot) 1.0 else a.hover);
+  var warm: float32 = if (hot) 1.0 else if (away) 0.0 else a.hover;
+  node->box.bg = mythic_color_lerp(bg, colors->bg_hover, warm);
   // solid, the others slide under it
   if (lifted) { node->box.bg = colors->bg_surface_raised; }
   var look: TabLook* = (TabLook*)mythic_arena_alloc_zero(ui->arena, sizeof(TabLook));
   look->selected = selected;
   look->focus = a.focus;
-  look->line = colors->text_primary;
+  look->line = if (quiet || away) colors->border_strong else colors->text_primary;
   look->ring = colors->focus_ring;
   if (changed && !hot) { look->mark = colors->text_secondary; }
   mythic_node_paint(ui, &paint_tab, (rawptr)look);
   return out;
+}
+
+// opens a menu with every tab, which goes to the one chosen
+fn more_button(ui: MythicUi*, s: Strip*, bar: MythicRect, selected: int32*) -> bool {
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var id: uint64 = mythic_id(ui, "##more");
+  var b: MythicBox = {
+    id: id,
+    width: mythic_fixed(MORE),
+    height: mythic_fixed(HEIGHT),
+    pad: mythic_pad_xy((MORE - 16.0) / 2.0, (HEIGHT - 16.0) / 2.0),
+    bg: colors->bg_window
+  };
+  mythic_overlay_begin(ui, b, { x: s->view });
+  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  var hot: MythicStateAnim = mythic_anim_states(ui, id, r);
+  var tone: uint32 = mythic_color_lerp(colors->text_secondary, colors->text_primary, hot.hover);
+  mythic_icon(ui, MYTHIC_ICON_CHEVRON_DOWN, 16.0, tone);
+  mythic_end(ui);
+  if (r.clicked) {
+    var under: MythicRect = { x: bar.x + s->view, y: bar.y, w: MORE, h: HEIGHT };
+    mythic_popup_open_rect(ui, "##all", under);
+  }
+  var chosen: bool = false;
+  if (!mythic_menu_popup_begin(ui, "##all")) { return false; }
+  for i: int32 in 0..s->n {
+    mythic_push_id_int(ui, (int64)i);
+    var mark: int32 = if (i == *selected) MYTHIC_ICON_CHECK else MYTHIC_ICON_NONE;
+    if (mythic_menu_item(ui, s->tabs[i].label, "", mark)) {
+      chosen = i != *selected;
+      *selected = i;
+    }
+    mythic_pop_id(ui);
+  }
+  mythic_end(ui);
+  return chosen;
 }
 
 struct Edges { bg: uint32; left: bool; right: bool; line: uint32; }
@@ -266,6 +350,37 @@ fn follow_move(selected: int32*, from: int32, to: int32) {
   else if (to <= i && i < from) { *selected = i + 1; }
 }
 
+/// lightly fills a place that something held would take, over the open box
+export fn mythic_ctx_drop_mark(ui: MythicUi*, r: MythicRect) {
+  var accent: uint32 = mythic_theme(ui)->colors.accent & (uint32)0x00FFFFFF;
+  var b: MythicBox = {
+    width: mythic_fixed(r.w),
+    height: mythic_fixed(r.h),
+    bg: accent | (uint32)0x1C000000,
+    border_color: accent | (uint32)0x70000000,
+    border_width: 1.0
+  };
+  mythic_overlay_begin(ui, b, { x: r.x, y: r.y });
+  mythic_end(ui);
+}
+
+fn show_guest(ui: MythicUi*, s: Strip*) {
+  var x: float32 = 0.0;
+  for i: int32 in 0..s->drop_at { x = x + s->width[i]; }
+  mythic_ctx_drop_mark(ui, { x: x - s->scroll, w: s->guest, h: HEIGHT });
+}
+
+// where the pointer holds the lifted tab or the guest, before scrolling
+fn hold(ui: MythicUi*, s: Strip*, st: MythicWState*, x: float32) -> float32 {
+  var at: float32 = x + s->scroll;
+  if (s->held < 0) { return at - s->guest / 2.0; }
+  if (st->f[3] == 0.0) {
+    st->f[2] = at - ui->in.mouse.x + ui->last_click_pos.x - s->place[s->held];
+    st->f[3] = 1.0;
+  }
+  return mythic_clampf(at - st->f[2], 0.0, mythic_maxf(0.0, s->all - s->width[s->held]));
+}
+
 /// a strip of document tabs over the parent's width. the wheel scrolls tabs that do not fit,
 /// dragging reorders them. after a move, change your list the same way: *selected already fits it
 export fn mythic_doc_tabs(
@@ -275,10 +390,22 @@ export fn mythic_doc_tabs(
   n: int32,
   selected: int32*
 ) -> MythicDocTabsEvent {
-  var ev: MythicDocTabsEvent = { close: -1, from: -1, to: -1 };
+  return mythic_doc_tabs_ex(ui, id_label, tabs, n, selected, { });
+}
+
+export fn mythic_doc_tabs_ex(
+  ui: MythicUi*,
+  id_label: string,
+  tabs: MythicDocTab*,
+  n: int32,
+  selected: int32*,
+  o: MythicDocTabsOpts
+) -> MythicDocTabsEvent {
+  var ev: MythicDocTabsEvent =
+      { close: -1, from: -1, to: -1, menu: -1, twice: -1, pulled: -1, guest_at: -1 };
   var id: uint64 = mythic_id(ui, id_label);
   var colors: MythicColors* = &mythic_theme(ui)->colors;
-  var s: Strip = { id: id, tabs: tabs, n: n, held: -1 };
+  var s: Strip = { id: id, tabs: tabs, n: n, held: -1, guest: o.guest };
   s.width = (float32*)mythic_arena_alloc_zero(ui->arena, (int64)(n + 1) * 4);
   s.place = (float32*)mythic_arena_alloc_zero(ui->arena, (int64)(n + 1) * 4);
   keys(ui, &s, selected, &ev);
@@ -292,26 +419,30 @@ export fn mythic_doc_tabs(
   mythic_box_begin(ui, strip);
   var bar: MythicRect = mythic_interact(ui, id, 0).rect;
   var st: MythicWState* = mythic_state(ui, id);
-  s.view = bar.w;
   measure(ui, &s);
+  s.more = bar.w > 0.0 && s.all > bar.w;
+  s.view = if (s.more) bar.w - MORE else bar.w;
   for i: int32 in 0..n { if (ui->active_id == tab_id(&s, i)) { s.held = i; } }
   s.lifted = s.held >= 0 && ui->drag_on;
-  var grab: float32 = 0.0;
-  if (s.lifted) { drag_scroll(ui, &s, st, ui->in.mouse.x - bar.x); }
+  var x: float32 = ui->in.mouse.x - bar.x;
+  var y: float32 = ui->in.mouse.y - bar.y;
+  var near: MythicRect = { x: -PULL, y: -PULL, w: bar.w + 2.0 * PULL, h: HEIGHT + 2.0 * PULL };
+  if (s.lifted && o.pull && !mythic_in_rect(near, { x: x, y: y })) {
+    s.pulled = true;
+    s.lifted = false;
+    ev.pulled = s.held;
+  }
+  var moving: bool = s.lifted || s.guest > 0.0;
+  if (moving) { drag_scroll(ui, &s, st, x); }
   arrange(&s);
   scroll_strip(ui, &s, st, *selected);
-  var rest: float32 = 0.0;
-  if (s.held >= 0) { rest = s.place[s.held]; }
-  if (s.lifted) {
-    if (st->f[3] == 0.0) {
-      st->f[2] = ui->last_click_pos.x - bar.x + s.scroll - rest;
-      st->f[3] = 1.0;
-    }
-    grab = ui->in.mouse.x - bar.x + s.scroll - st->f[2];
-    grab = mythic_clampf(grab, 0.0, mythic_maxf(0.0, s.all - s.width[s.held]));
+  var grab: float32 = 0.0;
+  if (moving) {
+    grab = hold(ui, &s, st, x);
     s.drop_at = drop_place(&s, grab);
+    if (!s.lifted) { ev.guest_at = s.drop_at; }
     arrange(&s);
-  } else if (ui->pass == 0) {
+  } else if (ui->pass == 0 && !s.pulled) {
     st->f[3] = 0.0;
   }
 
@@ -324,11 +455,13 @@ export fn mythic_doc_tabs(
       else if (turn >= s.held) { i = turn + 1; }
     }
     var tid: uint64 = tab_id(&s, i);
-    if (s.lifted && i == s.held) { mythic_anim_set(ui, tid, 5 | MYTHIC_ANIM_MOVE, grab); }
     var goal: float32 = if (s.lifted && i == s.held) grab else s.place[i];
-    var x: float32 = mythic_anim_smooth(ui, tid, 5 | MYTHIC_ANIM_MOVE, goal, tau, tau);
-    var t: TabInput = tab_node(ui, &s, i, x - s.scroll, i == *selected);
+    if (s.lifted && i == s.held) { mythic_anim_set(ui, tid, 5 | MYTHIC_ANIM_MOVE, goal); }
+    var left: float32 = mythic_anim_smooth(ui, tid, 5 | MYTHIC_ANIM_MOVE, goal, tau, tau);
+    var t: TabInput = tab_node(ui, &s, i, left - s.scroll, i == *selected, o.quiet);
     if (t.close) { ev.close = i; }
+    if (t.menu) { ev.menu = i; }
+    if (t.r.press_count == 2) { ev.twice = i; }
     if (t.r.press_count > 0 && i != *selected) {
       *selected = i;
       ev.selected = true;
@@ -346,9 +479,14 @@ export fn mythic_doc_tabs(
   e->bg = colors->bg_window;
   e->left = s.scroll > 0.5;
   e->right = s.scroll < most_scroll(&s) - 0.5;
-  mythic_overlay_begin(ui, { width: mythic_grow(), height: mythic_grow() }, { });
+  mythic_overlay_begin(ui, { width: mythic_fixed(s.view), height: mythic_grow() }, { });
   mythic_end(ui);
   mythic_node_paint(ui, &paint_edges, (rawptr)e);
+  if (s.guest > 0.0) { show_guest(ui, &s); }
+  if (s.more && more_button(ui, &s, bar, selected)) {
+    ev.selected = true;
+    mythic_request_repass(ui);
+  }
   var hair: MythicBox = {
     width: mythic_grow(),
     height: mythic_fixed(1),

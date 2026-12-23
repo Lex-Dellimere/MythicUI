@@ -196,7 +196,7 @@ export fn mythic_ctx_laid_hits(ui: MythicUi*) -> MythicVec<MythicHit>* {
 }
 
 /// makes the last declared node with box.id == id (or the open container) interactive. The
-/// response uses the previous frame's rects.
+/// response uses the previous frame's rects. With flags 0 and no such node it only reads them.
 export fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp {
   var r: MythicResp;
   r.id = id;
@@ -206,7 +206,9 @@ export fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp
     if (ui->cur != 0 && ui->cur->box.id == id) { n = ui->cur; }
   }
   var off: bool = ui->disabled_depth > 0 || ui->pop.inert > 0;
-  if (n != 0 && !off) { n->hit_id = id; }
+  // a node with an ID of its own keeps it
+  var other: bool = n != 0 && n->box.id != id && (n->box.id != 0 || flags == 0);
+  if (n != 0 && !off && !other) { n->hit_id = id; }
   r.rect = mythic_ctx_hit_rect(mythic_ctx_laid_hits(ui), id);
   if (id == ui->active_id) { ui->active_seen = true; }
   if (off || id == 0) {
