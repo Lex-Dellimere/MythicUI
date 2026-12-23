@@ -6,6 +6,7 @@ import "mythic_folder";
 import "mythic_ttf";
 import "mythic_glyph";
 import "mythic_system_fonts";
+import "mythic_rule_tables";
 
 // IBM Plex Mono, renamed "Mythic Mono Alt" since "Plex" is a Reserved Font Name
 export const MYTHIC_FONT_MONO_ALT: int32 = 4;
@@ -50,6 +51,7 @@ export struct MythicFonts {
   arena1: MythicArena;
   cur_arena: int32;
   tnum: MythicVec<int32>;                   // per font: max digit advance (font units)
+  rules: MythicVec<MythicFontRules>;        // per font, read when a word first needs them
   fallbacks: MythicVec<MythicFallbacks>;    // per font
   faces: MythicVec<MythicFaces>;            // per font
   chain_version: int32;                     // changes with any fallback, part of the layout key
@@ -167,6 +169,8 @@ fn add_ttf(fonts: MythicFonts*, added: MythicTtf) -> int32 {
   }
 
   mythic_vec_push<int32>(&fonts->tnum, tn);
+  var unread: MythicFontRules;
+  mythic_vec_push<MythicFontRules>(&fonts->rules, unread);
   var none: MythicFallbacks;
   mythic_vec_push<MythicFallbacks>(&fonts->fallbacks, none);
   var alone: MythicFaces;
@@ -527,6 +531,18 @@ export fn mythic_fonts_frame_begin(fonts: MythicFonts*, frame_number: int64) {
   }
 }
 
+/// how a font swaps, joins and places its glyphs
+export fn mythic_fonts_rules(fonts: MythicFonts*, font: int32) -> MythicFontRules* {
+  var index: int32 = if (font < 0 || font >= fonts->count) 0 else font;
+  var rules: MythicFontRules* = &fonts->rules.data[index];
+
+  if (!rules->read) {
+    *rules = mythic_font_rules_open(mythic_fonts_ttf(fonts, index));
+  }
+
+  return rules;
+}
+
 export fn mythic_fonts_tnum(fonts: MythicFonts*, font: int32) -> int32 {
   var index: int32 = font;
 
@@ -553,6 +569,7 @@ export fn mythic_fonts_destroy(fonts: MythicFonts*) {
   mythic_glyph_cache_free(&fonts->glyphs);
   mythic_vec_free<MythicTtf>(&fonts->ttfs);
   mythic_vec_free<int32>(&fonts->tnum);
+  mythic_vec_free<MythicFontRules>(&fonts->rules);
   mythic_vec_free<MythicFallbacks>(&fonts->fallbacks);
   mythic_vec_free<MythicFaces>(&fonts->faces);
 

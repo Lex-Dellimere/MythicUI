@@ -1,0 +1,511 @@
+// reading direction of characters (Unicode annex 9). Controls that force a direction count as
+// plain symbols, because they can disguise source code
+import "mythic_types";
+import "mythic_base";
+import "mythic_bidi_table";
+
+// classes of the annex, as in the table
+const L: uint8 = 0;
+const R: uint8 = 1;
+const AL: uint8 = 2;
+const EN: uint8 = 3;
+const ES: uint8 = 4;
+const ET: uint8 = 5;
+const AN: uint8 = 6;
+const CS: uint8 = 7;
+const NSM: uint8 = 8;
+const BN: uint8 = 9;
+const B: uint8 = 10;
+const S: uint8 = 11;
+const WS: uint8 = 12;
+const ON: uint8 = 13;
+
+// how a letter joins those beside it. causing is a stroke that joins both and has no shapes
+export const MYTHIC_JOINS_NOT: int32 = 0;
+export const MYTHIC_JOINS_RIGHT: int32 = 1;
+export const MYTHIC_JOINS_LEFT: int32 = 2;
+export const MYTHIC_JOINS_BOTH: int32 = 3;
+export const MYTHIC_JOINS_CAUSING: int32 = 4;
+export const MYTHIC_JOINS_SKIPPED: int32 = 5;
+
+const FIRST_MARK: uint32 = 0x300;
+const FIRST_TURNED: uint32 = 0x590;
+const OPEN_MOST: int32 = 63;    // brackets inside each other
+
+fn class_entry(code: uint32) -> uint32 {
+  var low: int32 = 0;
+  var high: int32 = MYTHIC_BIDI_CLASSES_COUNT;
+
+  while (high - low > 1) {
+    var middle: int32 = (low + high) / 2;
+
+    if ((MYTHIC_BIDI_CLASSES[middle] >> (uint32)8) <= code) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+
+  return MYTHIC_BIDI_CLASSES[low];
+}
+
+fn class_of(code: uint32) -> uint8 {
+  return (uint8)(class_entry(code) & (uint32)15);
+}
+
+/// MYTHIC_JOINS_*
+export fn mythic_bidi_joining(code: uint32) -> int32 {
+  if (code < FIRST_MARK) {
+    return MYTHIC_JOINS_NOT;
+  }
+
+  return (int32)((class_entry(code) >> (uint32)4) & (uint32)15);
+}
+
+/// a mark that sits on the character before it
+export fn mythic_bidi_is_mark(code: uint32) -> bool {
+  return code >= FIRST_MARK && class_of(code) == NSM;
+}
+
+/// a letter that is read from right to left
+export fn mythic_bidi_is_turned(code: uint32) -> bool {
+  if (code < FIRST_TURNED) {
+    return false;
+  }
+
+  var class: uint8 = class_of(code);
+
+  return class == R || class == AL || class == AN;
+}
+
+/// what a character looks like in text that reads from right to left
+export fn mythic_bidi_mirrored(code: uint32) -> uint32 {
+  var low: int32 = 0;
+  var high: int32 = MYTHIC_BIDI_MIRRORS_COUNT;
+
+  while (high - low > 1) {
+    var middle: int32 = (low + high) / 2;
+
+    if ((MYTHIC_BIDI_MIRRORS[middle] >> (uint32)16) <= code) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+
+  var entry: uint32 = MYTHIC_BIDI_MIRRORS[low];
+
+  return if ((entry >> (uint32)16) == code) entry & (uint32)0xFFFF else code;
+}
+
+// 1 for an opening bracket, 2 for a closing one
+fn bracket_kind(code: uint32) -> uint32 {
+  for entry in MYTHIC_BIDI_BRACKETS {
+    if ((entry >> (uint32)2) == code) {
+      return entry & (uint32)3;
+    }
+  }
+
+  return 0;
+}
+
+// the two angle brackets that Unicode has twice count as the same
+fn same_bracket(code: uint32) -> uint32 {
+  if (code == (uint32)0x2329) {
+    return 0x3008;
+  }
+
+  return if (code == (uint32)0x232A) 0x3009 else code;
+}
+
+// one paragraph without the characters that take no part
+struct Paragraph {
+  codes: uint32*;
+  classes: uint8*;     // change with each rule
+  first: uint8*;       // as they were
+  count: int32;
+  way: uint8;          // L or R, the direction of the paragraph
+}
+
+struct Pair {
+  open: int32;
+  close: int32;
+}
+
+var g_codes: MythicVec<uint32>;
+var g_classes: MythicVec<uint8>;
+var g_places: MythicVec<int32>;
+var g_pairs: MythicVec<Pair>;
+
+// marks take the class of what they sit on, and numbers behind Arabic letters become Arabic ones
+fn resolve_marks(text: Paragraph*) {
+  var last: uint8 = text->way;
+  var strong: uint8 = text->way;
+
+  for i: int32 in 0..text->count {
+    var class: uint8 = if (text->classes[i] == NSM) last else text->classes[i];
+    last = class;
+
+    if (class == L || class == R || class == AL) {
+      strong = class;
+    }
+
+    text->classes[i] = if (class == EN && strong == AL) AN else class;
+  }
+
+  for i: int32 in 0..text->count {
+    if (text->classes[i] == AL) {
+      text->classes[i] = R;
+    }
+  }
+}
+
+// a sign between two numbers of one kind belongs to them
+fn resolve_separators(text: Paragraph*) {
+  for i: int32 in 1..text->count - 1 {
+    var before: uint8 = text->classes[i - 1];
+    var class: uint8 = text->classes[i];
+
+    if (before != text->classes[i + 1]) {
+      continue;
+    }
+
+    if (before == EN && (class == ES || class == CS)) {
+      text->classes[i] = EN;
+    } else if (before == AN && class == CS) {
+      text->classes[i] = AN;
+    }
+  }
+}
+
+// signs such as % and $ belong to a number beside them
+fn resolve_terminators(text: Paragraph*) {
+  var at: int32 = 0;
+
+  while (at < text->count) {
+    var end: int32 = at;
+
+    while (end < text->count && text->classes[end] == ET) {
+      end = end + 1;
+    }
+
+    var before: bool = at > 0 && text->classes[at - 1] == EN;
+    var behind: bool = end < text->count && text->classes[end] == EN;
+
+    for k: int32 in at..end {
+      text->classes[k] = if (before || behind) EN else ON;
+    }
+
+    at = if (end > at) end else at + 1;
+  }
+}
+
+// signs left over are neutral, and numbers in text from left to right count as letters of it
+fn resolve_numbers(text: Paragraph*) {
+  var strong: uint8 = text->way;
+
+  for i: int32 in 0..text->count {
+    var class: uint8 = text->classes[i];
+
+    if (class == ES || class == CS) {
+      text->classes[i] = ON;
+    } else if (class == L || class == R) {
+      strong = class;
+    } else if (class == EN && strong == L) {
+      text->classes[i] = L;
+    }
+  }
+}
+
+fn sort_pairs() {
+  var pairs: Pair* = g_pairs.data;
+
+  for i: int64 in 1..g_pairs.len {
+    var moved: Pair = pairs[i];
+    var at: int64 = i;
+
+    while (at > 0 && pairs[at - 1].open > moved.open) {
+      pairs[at] = pairs[at - 1];
+      at = at - 1;
+    }
+
+    pairs[at] = moved;
+  }
+}
+
+// brackets that are open while a paragraph is read
+struct OpenBrackets {
+  closers: uint32[63];
+  places: int32[63];
+  depth: int32;
+}
+
+// closes the bracket that ends at place, and with it those left open inside
+fn close_bracket(open: OpenBrackets*, code: uint32, place: int32) {
+  var at: int32 = open->depth - 1;
+
+  while (at >= 0 && open->closers[at] != same_bracket(code)) {
+    at = at - 1;
+  }
+
+  if (at < 0) {
+    return;
+  }
+
+  mythic_vec_push<Pair>(&g_pairs, { open: open->places[at], close: place });
+  open->depth = at;
+}
+
+fn find_pairs(text: Paragraph*) {
+  var open: OpenBrackets;
+  mythic_vec_clear<Pair>(&g_pairs);
+
+  for i: int32 in 0..text->count {
+    var kind: uint32 = if (text->classes[i] == ON) bracket_kind(text->codes[i]) else (uint32)0;
+
+    if (kind == (uint32)1 && open.depth == OPEN_MOST) {
+      break;
+    }
+
+    if (kind == (uint32)1) {
+      open.closers[open.depth] = same_bracket(mythic_bidi_mirrored(text->codes[i]));
+      open.places[open.depth] = i;
+      open.depth = open.depth + 1;
+    } else if (kind == (uint32)2) {
+      close_bracket(&open, text->codes[i], i);
+    }
+  }
+
+  sort_pairs();
+}
+
+// numbers count as text from right to left here
+fn strong_way(class: uint8) -> uint8 {
+  return if (class == EN || class == AN) R else class;
+}
+
+fn is_strong(class: uint8) -> bool {
+  return class == L || class == R;
+}
+
+// a bracket and the marks on it
+fn set_bracket(text: Paragraph*, place: int32, way: uint8) {
+  text->classes[place] = way;
+  var mark: int32 = place + 1;
+
+  while (mark < text->count && text->first[mark] == NSM) {
+    text->classes[mark] = way;
+    mark = mark + 1;
+  }
+}
+
+// the direction of the letters before a place, that of the paragraph at its start
+fn way_before(text: Paragraph*, place: int32) -> uint8 {
+  var at: int32 = place - 1;
+
+  while (at >= 0 && !is_strong(strong_way(text->classes[at]))) {
+    at = at - 1;
+  }
+
+  return if (at >= 0) strong_way(text->classes[at]) else text->way;
+}
+
+// both brackets of a pair read the way of what is in them
+fn resolve_pair(text: Paragraph*, pair: Pair) {
+  var same: bool = false;
+  var other: bool = false;
+
+  for i: int32 in pair.open + 1..pair.close {
+    var way: uint8 = strong_way(text->classes[i]);
+    same = same || way == text->way;
+    other = other || (is_strong(way) && way != text->way);
+  }
+
+  if (!same && !other) {
+    return;
+  }
+
+  var way: uint8 = if (same) text->way else way_before(text, pair.open);
+  set_bracket(text, pair.open, way);
+  set_bracket(text, pair.close, way);
+}
+
+// what is left reads as the letters on both sides do, or as the paragraph
+fn resolve_neutrals(text: Paragraph*) {
+  var at: int32 = 0;
+
+  while (at < text->count) {
+    var end: int32 = at;
+
+    while (end < text->count && !is_strong(strong_way(text->classes[end]))) {
+      end = end + 1;
+    }
+
+    var before: uint8 = if (at > 0) strong_way(text->classes[at - 1]) else text->way;
+    var behind: uint8 = if (end < text->count) strong_way(text->classes[end]) else text->way;
+
+    for k: int32 in at..end {
+      text->classes[k] = if (before == behind) before else text->way;
+    }
+
+    at = if (end > at) end else at + 1;
+  }
+}
+
+fn first_strong(codes: uint32*, code_count: int32) -> uint8 {
+  for i: int32 in 0..code_count {
+    var class: uint8 = class_of(codes[i]);
+
+    if (class == L) {
+      return L;
+    }
+
+    if (class == R || class == AL) {
+      return R;
+    }
+  }
+
+  return L;
+}
+
+// the characters that take part, with g_places for where they were
+fn gather(codes: uint32*, code_count: int32, way: uint8) -> Paragraph {
+  mythic_vec_reserve<uint32>(&g_codes, (int64)code_count);
+  mythic_vec_reserve<uint8>(&g_classes, (int64)code_count * 2);
+  mythic_vec_reserve<int32>(&g_places, (int64)code_count);
+  var text: Paragraph = { codes: g_codes.data, classes: g_classes.data, way: way };
+  text.first = text.classes + (int64)code_count;
+
+  for i: int32 in 0..code_count {
+    var class: uint8 = class_of(codes[i]);
+
+    if (class == BN) {
+      continue;
+    }
+
+    text.codes[text.count] = codes[i];
+    text.classes[text.count] = class;
+    text.first[text.count] = class;
+    g_places.data[text.count] = i;
+    text.count = text.count + 1;
+  }
+
+  return text;
+}
+
+fn level_of(text: Paragraph*, place: int32) -> uint8 {
+  var class: uint8 = text->classes[place];
+  var first: uint8 = text->first[place];
+
+  if (first == S || first == B) {
+    return text->way;
+  }
+
+  if (text->way == L) {
+    return if (class == R) 1 else if (class == EN || class == AN) 2 else 0;
+  }
+
+  return if (class == R) 1 else 2;
+}
+
+// characters that took no part follow the one before them, and spaces before a tab or at the end
+// the paragraph
+fn settle_rest(codes: uint32*, code_count: int32, way: uint8, levels: uint8*) {
+  for i: int32 in 1..code_count {
+    if (class_of(codes[i]) == BN) {
+      levels[i] = levels[i - 1];
+    }
+  }
+
+  var rest: bool = true;
+
+  for back: int32 in 0..code_count {
+    var at: int32 = code_count - 1 - back;
+    var class: uint8 = class_of(codes[at]);
+    var separates: bool = class == S || class == B;
+    rest = separates || (rest && (class == WS || class == BN));
+
+    if (rest) {
+      levels[at] = way;
+    }
+  }
+}
+
+/// levels of one paragraph without its line end. an odd level reads from right to left. returns
+/// the level of the paragraph, 1 when its first letter reads that way and from_left is false
+export fn mythic_bidi_levels(
+  codes: uint32*,
+  code_count: int32,
+  from_left: bool,
+  levels: uint8*
+) -> uint8 {
+  var way: uint8 = if (from_left) L else first_strong(codes, code_count);
+  var text: Paragraph = gather(codes, code_count, way);
+  resolve_marks(&text);
+  resolve_separators(&text);
+  resolve_terminators(&text);
+  resolve_numbers(&text);
+  find_pairs(&text);
+
+  for i: int64 in 0..g_pairs.len {
+    resolve_pair(&text, g_pairs.data[i]);
+  }
+
+  resolve_neutrals(&text);
+
+  for i: int32 in 0..code_count {
+    levels[i] = way;
+  }
+
+  for i: int32 in 0..text.count {
+    levels[g_places.data[i]] = level_of(&text, i);
+  }
+
+  settle_rest(codes, code_count, way, levels);
+
+  return way;
+}
+
+fn turn_around(order: int32*, from: int32, end: int32) {
+  var left: int32 = from;
+  var right: int32 = end - 1;
+
+  while (left < right) {
+    var held: int32 = order[left];
+    order[left] = order[right];
+    order[right] = held;
+    left = left + 1;
+    right = right - 1;
+  }
+}
+
+// turns every stretch of at least a level around
+fn turn_level(levels: uint8*, item_count: int32, order: int32*, level: uint8) {
+  var at: int32 = 0;
+
+  while (at < item_count) {
+    var end: int32 = at;
+
+    while (end < item_count && levels[order[end]] >= level) {
+      end = end + 1;
+    }
+
+    turn_around(order, at, end);
+    at = if (end > at) end else at + 1;
+  }
+}
+
+/// order[k] becomes the item shown at place k from the left, for a line of items
+export fn mythic_bidi_visual_order(levels: uint8*, item_count: int32, order: int32*) {
+  var highest: uint8 = 0;
+
+  for i: int32 in 0..item_count {
+    order[i] = i;
+    highest = if (levels[i] > highest) levels[i] else highest;
+  }
+
+  while (highest > (uint8)0) {
+    turn_level(levels, item_count, order, highest);
+    highest = highest - (uint8)1;
+  }
+}

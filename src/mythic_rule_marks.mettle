@@ -1,0 +1,132 @@
+// puts marks on letters, on ligatures and on other marks, by the anchors in GPOS
+import "mythic_types";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+
+const PASS_KINDS: uint32 = 14;       // lookup flags for letters, ligatures and marks
+const ON_LIGATURE: int32 = 5;
+const ON_MARK: int32 = 6;
+
+// whether two marks sit on the same letter
+fn same_letter(first: MythicRuleGlyph*, second: MythicRuleGlyph*) -> bool {
+  if (first->ligature == second->ligature) {
+    return first->ligature == 0 || first->part == second->part;
+  }
+
+  return (first->ligature > 0 && first->part == 0) || (second->ligature > 0 && second->part == 0);
+}
+
+fn mark_before(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  word: MythicRuleWord*,
+  place: int32
+) -> int32 {
+  var near: MythicLookup = *lookup;
+  near.flag = lookup->flag & ~PASS_KINDS;
+  var at: int32 = mythic_rule_beside(rules, &near, word, place, -1);
+
+  if (at < 0 || word->glyphs.data[at].kind != MYTHIC_RULE_MARK) {
+    return -1;
+  }
+
+  return if (same_letter(&word->glyphs.data[at], &word->glyphs.data[place])) at else -1;
+}
+
+fn letter_before(word: MythicRuleWord*, place: int32) -> int32 {
+  var at: int32 = place - 1;
+
+  while (at >= 0 && word->glyphs.data[at].kind == MYTHIC_RULE_MARK) {
+    at = at - 1;
+  }
+
+  return at;
+}
+
+// the part of a ligature that a mark belongs to, the last one when it does not know
+fn part_under(base: MythicRuleGlyph*, mark: MythicRuleGlyph*, part_count: int32) -> int32 {
+  var known: bool = mark->ligature == base->ligature && mark->ligature > 0 && mark->part > 0;
+
+  return if (known) mythic_mini(mark->part, part_count) else part_count;
+}
+
+// where the anchors of the glyph a mark sits on begin, 0 for none. kinds is how many each has
+fn base_anchors(
+  table: MythicRuleTable*,
+  at: int64,
+  kind: int32,
+  base_index: int32,
+  base: MythicRuleGlyph*,
+  mark: MythicRuleGlyph*,
+  row: int64*
+) -> int64 {
+  var kinds: int64 = (int64)mythic_rule_u16(table, at + 6);
+  var rows: int64 = mythic_rule_below(table, at, 10);
+  *row = 2 + (int64)base_index * kinds * 2;
+
+  if (kind != ON_LIGATURE) {
+    return rows;
+  }
+
+  var from: int64 = mythic_rule_below(table, rows, 2 + (int64)base_index * 2);
+  var part_count: int32 = mythic_rule_u16(table, from);
+
+  if (from == 0 || part_count == 0) {
+    return 0;
+  }
+
+  *row = 2 + (int64)(part_under(base, mark, part_count) - 1) * kinds * 2;
+
+  return from;
+}
+
+/// sets the mark at place by a part of a lookup. returns the place behind it, -1 when the part
+/// says nothing about it
+export fn mythic_rule_place_mark(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  word: MythicRuleWord*,
+  place: int32,
+  at: int64,
+  kind: int32
+) -> int32 {
+  var table: MythicRuleTable* = lookup->table;
+  var mark: MythicRuleGlyph* = &word->glyphs.data[place];
+  var index: int32 = mythic_rule_covered(table, mythic_rule_below(table, at, 2), mark->glyph);
+
+  if (index < 0) {
+    return -1;
+  }
+
+  var on: int32 =
+      if (kind == ON_MARK) mark_before(rules, lookup, word, place) else letter_before(word, place);
+
+  if (on < 0) {
+    return -1;
+  }
+
+  var base: MythicRuleGlyph* = &word->glyphs.data[on];
+  var base_index: int32 =
+      mythic_rule_covered(table, mythic_rule_below(table, at, 4), base->glyph);
+  var marks: int64 = mythic_rule_below(table, at, 8);
+  var mark_kind: int32 = mythic_rule_u16(table, marks + 2 + (int64)index * 4);
+
+  if (base_index < 0 || marks == 0 || mark_kind >= mythic_rule_u16(table, at + 6)) {
+    return -1;
+  }
+
+  var row: int64 = 0;
+  var anchors: int64 = base_anchors(table, at, kind, base_index, base, mark, &row);
+  var own: int64 = mythic_rule_below(table, marks, 4 + (int64)index * 4);
+  var target: int64 = mythic_rule_below(table, anchors, row + (int64)mark_kind * 2);
+
+  if (own == 0 || anchors == 0 || target == 0) {
+    return -1;
+  }
+
+  mark->on = on;
+  mark->dx = mythic_rule_i16(table, target + 2) - mythic_rule_i16(table, own + 2);
+  mark->dy = mythic_rule_i16(table, target + 4) - mythic_rule_i16(table, own + 4);
+
+  return place + 1;
+}

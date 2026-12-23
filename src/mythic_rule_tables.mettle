@@ -1,0 +1,261 @@
+// reads the rules a font brings for its glyphs: the GSUB, GPOS and GDEF tables. a place that lies
+// outside of a table reads as 0, which ends every search
+import "mythic_types";
+import "mythic_ttf";
+
+export const MYTHIC_RULE_LETTER: int32 = 1;
+export const MYTHIC_RULE_LIGATURE: int32 = 2;
+export const MYTHIC_RULE_MARK: int32 = 3;
+
+/// GSUB or GPOS, or the whole font for GDEF. places are offsets in data
+export struct MythicRuleTable {
+  data: uint8*;
+  len: int64;
+  scripts: int64;
+  features: int64;
+  lookups: int64;
+}
+
+export struct MythicFontRules {
+  letters: MythicRuleTable;    // GSUB, one glyph for another
+  marks: MythicRuleTable;      // GPOS, where marks go
+  whole: MythicRuleTable;
+  kinds: int64;                // in whole, 0 for none
+  mark_kinds: int64;
+  mark_sets: int64;
+  read: bool;
+}
+
+/// one rule set
+export struct MythicLookup {
+  table: MythicRuleTable*;
+  at: int64;                   // 0 when there is none
+  kind: int32;
+  flag: uint32;
+  mark_set: int32;             // of the marks that count, -1 for all
+  part_count: int32;
+  placing: bool;               // from GPOS
+}
+
+export fn mythic_rule_u16(table: MythicRuleTable*, at: int64) -> int32 {
+  if (at < 0 || at + 2 > table->len) {
+    return 0;
+  }
+
+  return ((int32)table->data[at] << 8) | (int32)table->data[at + 1];
+}
+
+export fn mythic_rule_i16(table: MythicRuleTable*, at: int64) -> int32 {
+  var value: int32 = mythic_rule_u16(table, at);
+
+  return if (value >= 32768) value - 65536 else value;
+}
+
+export fn mythic_rule_u32(table: MythicRuleTable*, at: int64) -> int64 {
+  return ((int64)mythic_rule_u16(table, at) << 16) | (int64)mythic_rule_u16(table, at + 2);
+}
+
+/// follows the offset in a field of what starts at at, 0 for none
+export fn mythic_rule_below(table: MythicRuleTable*, at: int64, field: int64) -> int64 {
+  var offset: int32 = mythic_rule_u16(table, at + field);
+
+  return if (offset == 0) 0 else at + (int64)offset;
+}
+
+fn open_table(face: MythicTtf*, tag: string) -> MythicRuleTable {
+  var table: MythicRuleTable;
+  var length: int64 = 0;
+  var at: int64 = mythic_ttf_table(face, tag, &length);
+
+  if (at == 0 || length < 10) {
+    return table;
+  }
+
+  table.data = face->data + at;
+  table.len = length;
+  table.scripts = mythic_rule_below(&table, 0, 4);
+  table.features = mythic_rule_below(&table, 0, 6);
+  table.lookups = mythic_rule_below(&table, 0, 8);
+
+  return table;
+}
+
+/// face keeps its data as long as the rules are in use
+export fn mythic_font_rules_open(face: MythicTtf*) -> MythicFontRules {
+  var rules: MythicFontRules = { read: true };
+  rules.letters = open_table(face, "GSUB");
+  rules.marks = open_table(face, "GPOS");
+  rules.whole.data = face->data;
+  rules.whole.len = face->len;
+  var length: int64 = 0;
+  var at: int64 = mythic_ttf_table(face, "GDEF", &length);
+
+  if (at == 0) {
+    return rules;
+  }
+
+  rules.kinds = mythic_rule_below(&rules.whole, at, 4);
+  rules.mark_kinds = mythic_rule_below(&rules.whole, at, 10);
+
+  // the sets came with version 1.2
+  if (mythic_rule_u16(&rules.whole, at + 2) >= 2) {
+    rules.mark_sets = mythic_rule_below(&rules.whole, at, 12);
+  }
+
+  return rules;
+}
+
+/// place of a glyph in a coverage table, -1 when it is not there
+export fn mythic_rule_covered(table: MythicRuleTable*, at: int64, glyph: int32) -> int32 {
+  if (at == 0) {
+    return -1;
+  }
+
+  var ranges: bool = mythic_rule_u16(table, at) == 2;
+  var size: int64 = if (ranges) 6 else 2;
+  var low: int32 = 0;
+  var high: int32 = mythic_rule_u16(table, at + 2);
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+    var entry: int64 = at + 4 + (int64)middle * size;
+    var first: int32 = mythic_rule_u16(table, entry);
+    var last: int32 = if (ranges) mythic_rule_u16(table, entry + 2) else first;
+
+    if (glyph < first) {
+      high = middle;
+    } else if (glyph > last) {
+      low = middle + 1;
+    } else {
+      return if (ranges) mythic_rule_u16(table, entry + 4) + glyph - first else middle;
+    }
+  }
+
+  return -1;
+}
+
+// a class table that lists every glyph from its first one on
+fn class_in_list(table: MythicRuleTable*, at: int64, glyph: int32) -> int32 {
+  var place: int32 = glyph - mythic_rule_u16(table, at + 2);
+
+  if (place < 0 || place >= mythic_rule_u16(table, at + 4)) {
+    return 0;
+  }
+
+  return mythic_rule_u16(table, at + 6 + (int64)place * 2);
+}
+
+/// class of a glyph in a class table, 0 for those it leaves out
+export fn mythic_rule_class(table: MythicRuleTable*, at: int64, glyph: int32) -> int32 {
+  if (at == 0) {
+    return 0;
+  }
+
+  if (mythic_rule_u16(table, at) == 1) {
+    return class_in_list(table, at, glyph);
+  }
+
+  var low: int32 = 0;
+  var high: int32 = mythic_rule_u16(table, at + 2);
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+    var entry: int64 = at + 4 + (int64)middle * 6;
+
+    if (glyph < mythic_rule_u16(table, entry)) {
+      high = middle;
+    } else if (glyph > mythic_rule_u16(table, entry + 2)) {
+      low = middle + 1;
+    } else {
+      return mythic_rule_u16(table, entry + 4);
+    }
+  }
+
+  return 0;
+}
+
+/// MYTHIC_RULE_*, 0 when the font does not say
+export fn mythic_rule_kind_of(rules: MythicFontRules*, glyph: int32) -> int32 {
+  return mythic_rule_class(&rules->whole, rules->kinds, glyph);
+}
+
+export fn mythic_rule_lookup(
+  table: MythicRuleTable*,
+  lookup_index: int32,
+  placing: bool
+) -> MythicLookup {
+  var lookup: MythicLookup = { table: table, mark_set: -1, placing: placing };
+
+  if (table->lookups == 0 || lookup_index >= mythic_rule_u16(table, table->lookups)) {
+    return lookup;
+  }
+
+  lookup.at = mythic_rule_below(table, table->lookups, 2 + (int64)lookup_index * 2);
+  lookup.kind = mythic_rule_u16(table, lookup.at);
+  lookup.flag = (uint32)mythic_rule_u16(table, lookup.at + 2);
+  lookup.part_count = mythic_rule_u16(table, lookup.at + 4);
+
+  if ((lookup.flag & (uint32)16) != 0) {
+    lookup.mark_set = mythic_rule_u16(table, lookup.at + 6 + (int64)lookup.part_count * 2);
+  }
+
+  return lookup;
+}
+
+/// where a part of the lookup starts. *kind becomes its own kind when it lies far off
+export fn mythic_rule_part(lookup: MythicLookup*, part_index: int32, kind: int32*) -> int64 {
+  var table: MythicRuleTable* = lookup->table;
+  var at: int64 = mythic_rule_below(table, lookup->at, 6 + (int64)part_index * 2);
+  var far: int32 = if (lookup->placing) 9 else 7;
+  *kind = lookup->kind;
+
+  if (lookup->kind != far || at == 0) {
+    return at;
+  }
+
+  *kind = mythic_rule_u16(table, at + 2);
+
+  return at + mythic_rule_u32(table, at + 4);
+}
+
+/// tag has four letters
+export fn mythic_rule_tag_is(table: MythicRuleTable*, at: int64, tag: string) -> bool {
+  for i: int64 in 0..4 {
+    if (at + i >= table->len || table->data[at + i] != (uint8)tag[i]) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+fn script_at(table: MythicRuleTable*, tag: string) -> int64 {
+  if (table->scripts == 0) {
+    return 0;
+  }
+
+  for i: int32 in 0..mythic_rule_u16(table, table->scripts) {
+    var field: int64 = 2 + (int64)i * 6;
+
+    if (mythic_rule_tag_is(table, table->scripts + field, tag)) {
+      return mythic_rule_below(table, table->scripts, field + 4);
+    }
+  }
+
+  return 0;
+}
+
+/// the features of a script, or of the font when it does not know the script
+export fn mythic_rule_language(table: MythicRuleTable*, script: string) -> int64 {
+  var tries: string[3] = [script, "DFLT", "latn"];
+
+  for tag in tries {
+    var at: int64 = script_at(table, tag);
+
+    if (at != 0) {
+      return mythic_rule_below(table, at, 0);
+    }
+  }
+
+  return 0;
+}

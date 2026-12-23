@@ -2,28 +2,11 @@
 import "mythic_base";
 import "mythic_types";
 import "mythic_text_types";
-
-// first glyph at offset or behind it. behind the last one is the end of the text
-fn glyph_at(layout: MythicTextLayout*, offset: int64) -> int32 {
-  var low: int32 = 0;
-  var high: int32 = layout->glyph_count;
-
-  while (low < high) {
-    var middle: int32 = (low + high) / 2;
-
-    if ((int64)layout->offsets[middle] < offset) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-
-  return low;
-}
+import "mythic_text_caret";
 
 /// an offset where text wraps is in the lower row
 export fn mythic_row_of(layout: MythicTextLayout*, offset: int64) -> int32 {
-  var glyph: int32 = glyph_at(layout, offset);
+  var glyph: int32 = mythic_text_glyph_at(layout, offset);
   var low: int32 = 0;
   var high: int32 = layout->line_count - 1;
 
@@ -42,7 +25,7 @@ export fn mythic_row_of(layout: MythicTextLayout*, offset: int64) -> int32 {
 
 /// px from the left edge of the text to the caret at offset
 export fn mythic_row_caret(layout: MythicTextLayout*, offset: int64) -> float32 {
-  return layout->glyphs[glyph_at(layout, offset)].x;
+  return mythic_text_caret_at(layout, mythic_text_glyph_at(layout, offset));
 }
 
 export fn mythic_row_start(layout: MythicTextLayout*, row: int32) -> int64 {
@@ -65,15 +48,31 @@ export fn mythic_row_end(layout: MythicTextLayout*, row: int32) -> int64 {
 
 /// the offset in a row nearest to across, in px from the left edge of the text
 export fn mythic_row_offset_at(layout: MythicTextLayout*, row: int32, across: float32) -> int64 {
-  var glyph: int32 = layout->line_first[row];
-  var end: int32 = end_glyph(layout, row);
-
-  while (glyph < end
-      && across >= (layout->glyphs[glyph].x + layout->glyphs[glyph + 1].x) * 0.5) {
-    glyph = glyph + 1;
-  }
+  var first: int32 = layout->line_first[row];
+  var glyph: int32 = mythic_text_nearest_glyph(layout, first, end_glyph(layout, row), across);
 
   return (int64)layout->offsets[glyph];
+}
+
+/// the offset a caret goes to when it moves to the right or to the left as it is seen, -1 at the
+/// edge of the row. for text with levels, where the next character may lie on the other side
+export fn mythic_row_step(layout: MythicTextLayout*, offset: int64, to_right: bool) -> int64 {
+  var row: int32 = mythic_row_of(layout, offset);
+  var here: float32 = mythic_row_caret(layout, offset);
+  var best: int32 = -1;
+  var best_distance: float32 = 1.0e9;
+
+  for i: int32 in layout->line_first[row]..end_glyph(layout, row) + 1 {
+    var there: float32 = mythic_text_caret_at(layout, i);
+    var distance: float32 = if (to_right) there - here else here - there;
+
+    if (distance > 0.01 && distance < best_distance) {
+      best = i;
+      best_distance = distance;
+    }
+  }
+
+  return if (best < 0) (int64)-1 else (int64)layout->offsets[best];
 }
 
 /// px, every row of a layout is as high as the others

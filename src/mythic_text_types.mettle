@@ -19,11 +19,16 @@ export struct MythicTextLayout {
   min_width: float32;
   line_count: int32;
   glyph_count: int32;
-  glyphs: MythicGlyphPos*;  // relative to the layout origin
+  glyphs: MythicGlyphPos*;  // relative to the layout origin, in reading order
   offsets: int32*;          // byte offset per glyph
   line_first: int32*;
   line_baseline: float32*;
   fonts: int32*;            // font per glyph, 0 when all are the spec's
+  // room of each glyph, which it may stand outside of. 0 when it goes from glyph to glyph
+  lefts: float32*;
+  widths: float32*;
+  levels: uint8*;           // odd reads from right to left, 0 when all is read from the left
+  from_right: bool*;        // per line, whether it starts at the right, 0 with levels
 }
 
 export const MYTHIC_DECO_UNDERLINE: int32 = 1;

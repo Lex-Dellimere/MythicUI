@@ -740,6 +740,28 @@ A character a font lacks comes from another font. The built-in ones cover Latin,
 
 A tab character moves to the next multiple of 4 spaces, or of `MythicTextStyle.tab` spaces when that is set.
 
+## Arabic and Hebrew
+
+Text in Arabic and Hebrew reads from right to left, also in the middle of an English line, and numbers in it stay as they are. Arabic letters join, and vowel marks sit on their letters, as the rules in the font say. Every label, field and styled text does this by itself. A line whose first letter is Arabic or Hebrew starts at the right in a text that wraps and in a field. The shipped fonts have no such letters, so they come from a font of the system or from one you add with `mythic_font_fallback`.
+
+Set `MYTHIC_TEXT_LTR` in the flags of a `MythicTextStyle` to start every line at the left, for source code with a Hebrew comment. Characters that force a direction have no effect, because they can disguise source code. Scripts of India and Southeast Asia whose syllables change places are drawn letter by letter.
+
+```mettle
+fn mythic_text_offset_at(layout: MythicTextLayout*, point: MythicVec2) -> int64
+fn mythic_text_caret_pos(layout: MythicTextLayout*, offset: int64) -> MythicVec2
+fn mythic_text_spans(
+  layout: MythicTextLayout*,
+  line: int32,
+  from: int64,
+  to: int64,
+  spans: MythicVec2*,
+  most: int32
+) -> int32
+fn mythic_row_step(layout: MythicTextLayout*, offset: int64, to_right: bool) -> int64
+```
+
+These are for a view that draws text itself. In a line that reads both ways the x of a glyph does not grow with its offset, so do not work out places from `glyphs`. `mythic_text_spans` gives the stretches from `x` to `y` that a selection takes on a line, up to `most` of them. `mythic_row_step` is where the caret goes with an arrow key, or -1 at the edge. It is for layouts whose `levels` is not 0. In all others the next character lies to the right.
+
 ## Memory
 
 ```mettle

@@ -25,6 +25,7 @@ struct Breaker {
   start: int32;         // first item of the open line
   break_at: int32;      // first item after its last chance to break, -1 for none
   pen: float32;
+  gap: float32;         // tracking behind the last item
 }
 
 fn space_width(fonts: MythicFonts*, spec: MythicTextSpec) -> float32 {
@@ -49,13 +50,29 @@ fn begin_line(breaker: Breaker*, item_index: int32) {
   breaker->lines.count = breaker->lines.count + 1;
 }
 
+// where the next line starts when an item does not fit. letters that belong together stay so,
+// unless they fill the line
+fn next_start(breaker: Breaker*, item_index: int32) -> int32 {
+  if (breaker->break_at > breaker->start) {
+    return breaker->break_at;
+  }
+
+  var at: int32 = item_index;
+
+  while (at > breaker->start && breaker->items->list[at].glued) {
+    at = at - 1;
+  }
+
+  return if (at > breaker->start) at else item_index;
+}
+
 // places an item and returns the item to go on with, an earlier one when its word moves down
 fn place(breaker: Breaker*, item_index: int32, spec: MythicTextSpec*, stop: float32) -> int32 {
   var item: MythicTextItem* = &breaker->items->list[item_index];
   var leads: bool = item_index == breaker->start;
 
   if (item->glyph < 0) {
-    item->across = if (leads) 0.0 else breaker->pen - spec->tracking_px;
+    item->across = if (leads) 0.0 else breaker->pen - breaker->gap;
     begin_line(breaker, item_index + 1);
 
     return item_index + 1;
@@ -71,13 +88,14 @@ fn place(breaker: Breaker*, item_index: int32, spec: MythicTextSpec*, stop: floa
   var over: bool = across + item->advance > spec->max_width + ROUNDING;
 
   if (wraps && over && !leads && !mythic_break_is_space(item->code)) {
-    begin_line(breaker, if (breaker->break_at > breaker->start) breaker->break_at else item_index);
+    begin_line(breaker, next_start(breaker, item_index));
 
     return breaker->start;
   }
 
   item->across = across;
-  breaker->pen = across + item->advance + spec->tracking_px;
+  breaker->gap = if (item->tight) 0.0 else spec->tracking_px;
+  breaker->pen = across + item->advance + breaker->gap;
   var last: bool = item_index + 1 == breaker->items->count;
 
   if (mythic_break_may_end_between(item->code, if (last) SPACE else (item + 1)->code)) {

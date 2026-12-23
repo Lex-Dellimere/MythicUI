@@ -9,6 +9,7 @@ import "mythic_focus";
 import "mythic_paint";
 import "mythic_layout";
 import "mythic_text";
+import "mythic_text_caret";
 import "mythic_w_basic";
 import "mythic_text_buf";
 import "mythic_text_field";
@@ -100,35 +101,42 @@ fn offset_under_pointer(field: MythicField*) -> int64 {
   return mythic_textbuf_snap(field->buf, offset);
 }
 
+// how far text is scrolled at rest: its start shows, at the right edge when it starts there
+fn scroll_at_rest(layout: MythicTextLayout*, width: float32, room: float32) -> float32 {
+  return if (mythic_text_starts_right(layout, 0)) width - room else 0.0;
+}
+
 // scrolls the text so that the caret shows
 fn follow_caret(input: Input*) {
   var field: MythicField* = &input->field;
-  var room: float32 = field->response.rect.w - input->pad_left - input->pad_right;
+  var room: float32 = field->response.rect.w - input->pad_left - input->pad_right - 2.0;
   var scroll: float32* = scroll_of(field);
 
-  if (!mythic_field_focused(field)) {
+  if (field->ui->fonts == 0 || field->buf->len == 0 || room <= 2.0) {
     *scroll = 0.0;
 
     return;
   }
 
-  if (!mythic_field_edited(field) || room <= 4.0 || field->ui->fonts == 0) {
+  var layout: MythicTextLayout* = mythic_field_layout(field);
+  var width: float32 = layout->width / field->scale;
+  var rest: float32 = scroll_at_rest(layout, width, room);
+
+  if (!mythic_field_focused(field)) {
+    *scroll = rest;
+
     return;
   }
 
-  var layout: MythicTextLayout* = mythic_field_layout(field);
-  var caret: float32 = 0.0;
-  var width: float32 = 0.0;
-
-  if (field->buf->len > 0) {
-    caret = mythic_text_caret_pos(layout, field->ui->edit.cursor).x / field->scale;
-    width = layout->width / field->scale;
+  if (!mythic_field_edited(field)) {
+    return;
   }
 
+  var caret: float32 = mythic_text_caret_pos(layout, field->ui->edit.cursor).x / field->scale;
   var wanted: float32 = mythic_minf(*scroll, caret - 2.0);
-  wanted = mythic_maxf(wanted, caret - room + 2.0);
-  wanted = mythic_minf(wanted, mythic_maxf(0.0, width - room + 2.0));
-  *scroll = mythic_maxf(0.0, wanted);
+  wanted = mythic_maxf(wanted, caret - room);
+  wanted = mythic_minf(wanted, mythic_maxf(rest, width - room));
+  *scroll = mythic_maxf(mythic_minf(0.0, rest), wanted);
 }
 
 fn add_paint(input: Input*) {

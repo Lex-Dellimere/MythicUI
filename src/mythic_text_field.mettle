@@ -8,6 +8,9 @@ import "mythic_hit";
 import "mythic_focus";
 import "mythic_text_types";
 import "mythic_text";
+import "mythic_text_rows";
+import "mythic_text_caret";
+import "mythic_utf8";
 import "mythic_text_buf";
 import "mythic_text_edit";
 
@@ -175,10 +178,73 @@ fn take_typing(field: MythicField*) {
   }
 }
 
+// the end of the selection that is seen farther to a side
+fn far_end(field: MythicField*, layout: MythicTextLayout*, to_right: bool) -> int64 {
+  var low: int64 = mythic_edit_low(&field->ui->edit);
+  var high: int64 = mythic_edit_high(&field->ui->edit);
+  var rises: bool = mythic_row_caret(layout, high) >= mythic_row_caret(layout, low);
+
+  return if (rises == to_right) high else low;
+}
+
+// where an arrow leads in text that turns: beside the caret as it is seen. at the edge of a row,
+// and for whole words, on or back in reading order
+fn turned_target(field: MythicField*, layout: MythicTextLayout*, press: MythicKeyEvent) -> int64 {
+  var buf: MythicTextBuf* = field->buf;
+  var at: int64 = field->ui->edit.cursor;
+  var to_right: bool = press.key == MYTHIC_KEY_RIGHT;
+  var from_right: bool = mythic_text_starts_right(layout, mythic_row_of(layout, at));
+  var onward: bool = to_right != from_right;
+
+  if ((press.mods & MYTHIC_MOD_CTRL) != 0) {
+    return if (onward) mythic_textbuf_word_right(buf, at) else mythic_textbuf_word_left(buf, at);
+  }
+
+  var beside: int64 = mythic_row_step(layout, at, to_right);
+
+  if (beside >= 0) {
+    return beside;
+  }
+
+  if (onward) {
+    return mythic_utf8_next(buf->data, buf->len, at);
+  }
+
+  return mythic_utf8_prev(buf->data, buf->len, at);
+}
+
+// the left and right arrows in text that turns. false for other keys and other text
+fn take_turned_arrow(field: MythicField*, press: MythicKeyEvent) -> bool {
+  var edit: MythicEditState* = &field->ui->edit;
+  var arrow: bool = press.key == MYTHIC_KEY_LEFT || press.key == MYTHIC_KEY_RIGHT;
+  var extend: bool = (press.mods & MYTHIC_MOD_SHIFT) != 0;
+
+  if (!arrow || (press.mods & (MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) != 0) {
+    return false;
+  }
+
+  var layout: MythicTextLayout* = mythic_field_layout(field);
+
+  if (layout->levels == 0) {
+    return false;
+  }
+
+  var to: int64 = turned_target(field, layout, press);
+
+  if (!extend && edit->cursor != edit->anchor) {
+    to = far_end(field, layout, press.key == MYTHIC_KEY_RIGHT);
+  }
+
+  mythic_edit_move_to(edit, to, extend);
+  mythic_edit_touch(field->ui);
+
+  return true;
+}
+
 fn take_one_key(field: MythicField*, press: MythicKeyEvent) -> bool {
   var take_own_key: fn(MythicField*, MythicKeyEvent) -> bool = field->take_key;
 
-  if (take_own_key != 0 && take_own_key(field, press)) {
+  if ((take_own_key != 0 && take_own_key(field, press)) || take_turned_arrow(field, press)) {
     return true;
   }
 

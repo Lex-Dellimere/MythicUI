@@ -5,6 +5,7 @@ import "mythic_dl";
 import "mythic_ttf";
 import "mythic_fonts";
 import "mythic_text";
+import "mythic_text_caret";
 import "mythic_paint";
 
 // one laid out text being drawn, in device px
@@ -96,6 +97,54 @@ fn paint_wave(
   );
 }
 
+// lines under and through a stretch, from x to y in device px
+fn paint_lines(
+  painter: MythicPainter*,
+  text: RunText*,
+  run: MythicTextRun*,
+  span: MythicVec2,
+  baseline: float32
+) {
+  var color: uint32 = if (run->deco_color == (uint32)0) run->color else run->deco_color;
+  var shown: uint32 = mythic_paint_color(painter, color);
+  var em: float32 = text->spec.size_px;
+  var thick: float32 = mythic_maxf(1.0, mythic_roundf(em / 14.0));
+  var drop: float32 = mythic_maxf(1.0, mythic_roundf(em * 0.1));
+  var rise: float32 = mythic_fonts_metrics(painter->fonts, text->spec.font, em).x_height * 0.5;
+
+  if ((run->deco & MYTHIC_DECO_UNDERLINE) != 0) {
+    paint_bar(painter, span.x, span.y, baseline + drop, thick, shown);
+  }
+
+  if ((run->deco & MYTHIC_DECO_WAVY) != 0) {
+    paint_wave(painter, span.x, span.y, baseline + drop, em, shown);
+  }
+
+  if ((run->deco & MYTHIC_DECO_STRIKE) != 0) {
+    paint_bar(painter, span.x, span.y, baseline - mythic_roundf(rise), thick, shown);
+  }
+}
+
+// the stretches that glyphs [first, last) of a line take, without the text's origin
+fn find_spans(
+  painter: MythicPainter*,
+  text: RunText*,
+  first: int32,
+  last: int32,
+  line_end: int32,
+  spans: MythicVec2*,
+  most: int32
+) -> int32 {
+  if (text->l->levels != 0) {
+    return mythic_text_turned_spans(text->l, first, last, spans, most);
+  }
+
+  spans[0].x = text->l->glyphs[first].x;
+  spans[0].y = glyph_right(painter, text, last - 1, line_end);
+
+  return 1;
+}
+
 fn paint_deco(
   painter: MythicPainter*,
   text: RunText*,
@@ -103,18 +152,6 @@ fn paint_deco(
   to: int32,
   run: MythicTextRun*
 ) {
-  var color: uint32 = run->deco_color;
-
-  if (color == (uint32)0) {
-    color = run->color;
-  }
-
-  color = mythic_paint_color(painter, color);
-  var em: float32 = text->spec.size_px;
-  var thick: float32 = mythic_maxf(1.0, mythic_roundf(em / 14.0));
-  var drop: float32 = mythic_maxf(1.0, mythic_roundf(em * 0.1));
-  var rise: float32 = mythic_fonts_metrics(painter->fonts, text->spec.font, em).x_height * 0.5;
-
   for line: int32 in 0..text->l->line_count {
     var first: int32 = mythic_maxi(from, text->l->line_first[line]);
     var line_end: int32 = text->l->line_first[line + 1];
@@ -128,25 +165,16 @@ fn paint_deco(
       continue;
     }
 
-    var x0: float32 = mythic_roundf(text->origin.x + text->l->glyphs[first].x);
-    var x1: float32 = mythic_roundf(text->origin.x + glyph_right(
-      painter,
-      text,
-      last - 1,
-      line_end
-    ));
-    var base: float32 = mythic_roundf(text->origin.y) + text->l->line_baseline[line];
+    var spans: MythicVec2[8];
+    var count: int32 = find_spans(painter, text, first, last, line_end, &spans[0], 8);
+    var baseline: float32 = mythic_roundf(text->origin.y) + text->l->line_baseline[line];
 
-    if ((run->deco & MYTHIC_DECO_UNDERLINE) != 0) {
-      paint_bar(painter, x0, x1, base + drop, thick, color);
-    }
-
-    if ((run->deco & MYTHIC_DECO_WAVY) != 0) {
-      paint_wave(painter, x0, x1, base + drop, em, color);
-    }
-
-    if ((run->deco & MYTHIC_DECO_STRIKE) != 0) {
-      paint_bar(painter, x0, x1, base - mythic_roundf(rise), thick, color);
+    for i: int32 in 0..count {
+      var span: MythicVec2 = {
+        x: mythic_roundf(text->origin.x + spans[i].x),
+        y: mythic_roundf(text->origin.x + spans[i].y)
+      };
+      paint_lines(painter, text, run, span, baseline);
     }
   }
 }

@@ -1,0 +1,102 @@
+// puts the items of a line in the order they are seen, where some read from right to left
+import "mythic_types";
+import "mythic_base";
+import "mythic_bidi";
+import "mythic_text_breaks";
+import "mythic_text_items";
+
+var g_line_levels: MythicVec<uint8>;
+var g_order: MythicVec<int32>;
+
+fn is_turned(item: MythicTextItem*) -> bool {
+  return (item->level & (uint8)1) != (uint8)0;
+}
+
+// spaces at the end of a line lie where its paragraph ends
+fn settle_spaces(items: MythicTextItem*, item_count: int32) {
+  var at: int32 = item_count - 1;
+
+  while (at >= 0 && mythic_break_is_space(items[at].code)) {
+    items[at].level = items[at].base;
+    at = at - 1;
+  }
+}
+
+fn find_order(items: MythicTextItem*, item_count: int32) -> int32* {
+  mythic_vec_reserve<uint8>(&g_line_levels, (int64)item_count);
+  mythic_vec_reserve<int32>(&g_order, (int64)item_count);
+
+  for i: int32 in 0..item_count {
+    g_line_levels.data[i] = items[i].level;
+  }
+
+  mythic_bidi_visual_order(g_line_levels.data, item_count, g_order.data);
+
+  return g_order.data;
+}
+
+// tracking stands behind an item in reading order, which is on its left in turned text
+fn gap_after(items: MythicTextItem*, order: int32*, place: int32, last: int32) -> int32 {
+  var turned: bool = is_turned(&items[order[place]]);
+
+  return if (turned && place < last) order[place + 1] else order[place];
+}
+
+// lets the room of each item go on to the next one, over kerning and tracking, so that a selection
+// has no gaps
+fn close_gaps(items: MythicTextItem*, order: int32*, item_count: int32) {
+  var next: MythicTextItem* = (MythicTextItem*)0;
+
+  for back: int32 in 0..item_count {
+    var item: MythicTextItem* = &items[order[item_count - 1 - back]];
+
+    if (item->advance <= 0.0) {
+      continue;
+    }
+
+    if (next != 0) {
+      item->advance = next->across - item->across;
+    }
+
+    next = item;
+  }
+}
+
+/// sets where the items of a line stand, from pen on. no item is a line feed
+export fn mythic_text_turn_line(
+  items: MythicTextItem*,
+  item_count: int32,
+  tracking: float32,
+  pen: float32
+) {
+  settle_spaces(items, item_count);
+  var order: int32* = find_order(items, item_count);
+  var at: float32 = pen;
+
+  for i: int32 in 0..item_count {
+    var item: MythicTextItem* = &items[order[i]];
+
+    if (i > 0 && !is_turned(item)) {
+      at = at + item->kern;
+    }
+
+    item->across = at;
+    at = at + item->advance;
+
+    if (!items[gap_after(items, order, i, item_count - 1)].tight) {
+      at = at + tracking;
+    }
+  }
+
+  close_gaps(items, order, item_count);
+}
+
+/// from the start of the first item to the end of the last one in reading order, spaces at the end
+/// included. call it before the line is turned
+export fn mythic_text_line_extent(items: MythicTextItem*, item_count: int32) -> float32 {
+  if (item_count == 0) {
+    return 0.0;
+  }
+
+  return items[item_count - 1].across + items[item_count - 1].advance;
+}

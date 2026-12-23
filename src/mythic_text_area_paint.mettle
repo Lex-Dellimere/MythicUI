@@ -7,6 +7,7 @@ import "mythic_fonts";
 import "mythic_text_types";
 import "mythic_text";
 import "mythic_text_rows";
+import "mythic_text_caret";
 import "mythic_paint";
 import "mythic_text_field_look";
 
@@ -33,32 +34,48 @@ fn row_top(rows: Rows*, row: int32) -> float32 {
   return rows->top + mythic_roundf((float32)row * rows->height);
 }
 
-// right edge of the selection in a row it goes on behind, with a mark for the line feed
-fn open_end(rows: Rows*, row: int32) -> float32 {
-  var end: float32 = mythic_row_caret(rows->layout, mythic_row_end(rows->layout, row));
+fn paint_bar(rows: Rows*, row: int32, from: float32, to: float32) {
+  var bar: MythicRect = { x: rows->left + mythic_roundf(from), y: row_top(rows, row) };
+  bar.w = rows->left + mythic_roundf(to) - bar.x;
+  bar.h = row_top(rows, row + 1) - bar.y;
+  mythic_field_paint_bar(rows->painter, bar, rows->words->selection);
+}
 
-  return mythic_minf(end + rows->spec.size_px * 0.4, rows->spec.max_width);
+// a mark for the line feed or space at the end of a row that the selection goes on behind
+fn paint_row_end(rows: Rows*, row: int32) {
+  var at: float32 = mythic_row_caret(rows->layout, mythic_row_end(rows->layout, row));
+  var width: float32 = rows->spec.size_px * 0.4;
+
+  if (mythic_text_starts_right(rows->layout, row)) {
+    paint_bar(rows, row, mythic_maxf(0.0, at - width), at);
+  } else {
+    paint_bar(rows, row, at, mythic_minf(at + width, rows->spec.max_width));
+  }
 }
 
 fn paint_selection(rows: Rows*) {
   var low: int64 = rows->words->low;
   var high: int64 = rows->words->high;
+  var last: int32 = mythic_row_of(rows->layout, high);
+  var from: int32 = mythic_maxi(mythic_row_of(rows->layout, low), rows->first);
 
   if (low == high) {
     return;
   }
 
-  var first: int32 = mythic_row_of(rows->layout, low);
-  var last: int32 = mythic_row_of(rows->layout, high);
+  for row: int32 in from..mythic_mini(last, rows->last) + 1 {
+    var spans: MythicVec2[8];
+    var row_end: int64 = mythic_row_end(rows->layout, row);
+    var end: int64 = if (high < row_end) high else row_end;
+    var count: int32 = mythic_text_spans(rows->layout, row, low, end, &spans[0], 8);
 
-  for row: int32 in mythic_maxi(first, rows->first)..mythic_mini(last, rows->last) + 1 {
-    var from: float32 = if (row == first) mythic_row_caret(rows->layout, low) else 0.0;
-    var to: float32 =
-        if (row == last) mythic_row_caret(rows->layout, high) else open_end(rows, row);
-    var bar: MythicRect = { x: rows->left + mythic_roundf(from), y: row_top(rows, row) };
-    bar.w = rows->left + mythic_roundf(to) - bar.x;
-    bar.h = row_top(rows, row + 1) - bar.y;
-    mythic_field_paint_bar(rows->painter, bar, rows->words->selection);
+    for i: int32 in 0..count {
+      paint_bar(rows, row, spans[i].x, spans[i].y);
+    }
+
+    if (row < last) {
+      paint_row_end(rows, row);
+    }
   }
 }
 

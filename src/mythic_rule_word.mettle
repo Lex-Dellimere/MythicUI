@@ -1,0 +1,224 @@
+// the glyphs of one word while the rules of a font change them
+import "mythic_types";
+import "mythic_base";
+import "mythic_rule_tables";
+
+const GLYPHS_MOST: int64 = 4096;    // a damaged font must not grow a word without end
+
+export struct MythicRuleGlyph {
+  glyph: int32;
+  item: int32;        // the character it stands for
+  form: int32;        // the one set of rules for forms that applies, 0 for none
+  kind: int32;        // MYTHIC_RULE_*
+  ligature: int32;    // marks and ligatures that belong together share a number
+  part: int32;        // of the ligature, from 1, that a mark sits on
+  parts: int32;
+  dx: int32;          // where its origin is from that of the glyph it sits on, in font units
+  dy: int32;
+  on: int32;          // place of that glyph, -1 for none
+}
+
+/// owner names for each character the one whose glyph also shows it
+export struct MythicRuleWord {
+  glyphs: MythicVec<MythicRuleGlyph>;
+  owner: int32*;
+  count: int32;       // characters
+  ligatures: int32;   // numbers given so far
+}
+
+// marks of a kind the rule does not look at
+fn passes_mark(rules: MythicFontRules*, lookup: MythicLookup*, glyph: int32) -> bool {
+  var whole: MythicRuleTable* = &rules->whole;
+
+  if (lookup->mark_set < 0) {
+    var wanted: int32 = (int32)(lookup->flag >> (uint32)8);
+
+    return wanted != 0 && mythic_rule_class(whole, rules->mark_kinds, glyph) != wanted;
+  }
+
+  if (rules->mark_sets == 0 || lookup->mark_set >= mythic_rule_u16(whole, rules->mark_sets + 2)) {
+    return true;
+  }
+
+  var entry: int64 = rules->mark_sets + 4 + (int64)lookup->mark_set * 4;
+  var listed: int64 = rules->mark_sets + mythic_rule_u32(whole, entry);
+
+  return mythic_rule_covered(whole, listed, glyph) < 0;
+}
+
+/// whether a rule looks past a glyph
+export fn mythic_rule_passes(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  one: MythicRuleGlyph*
+) -> bool {
+  var known: bool = one->kind >= MYTHIC_RULE_LETTER && one->kind <= MYTHIC_RULE_MARK;
+
+  if (known && (lookup->flag & ((uint32)1 << (uint32)one->kind)) != 0) {
+    return true;
+  }
+
+  return one->kind == MYTHIC_RULE_MARK && passes_mark(rules, lookup, one->glyph);
+}
+
+/// next glyph the rule looks at behind place, or before it with step -1. -1 at the end
+export fn mythic_rule_beside(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  word: MythicRuleWord*,
+  place: int32,
+  step: int32
+) -> int32 {
+  var at: int32 = place + step;
+
+  while (at >= 0 && (int64)at < word->glyphs.len) {
+    if (!mythic_rule_passes(rules, lookup, &word->glyphs.data[at])) {
+      return at;
+    }
+
+    at = at + step;
+  }
+
+  return -1;
+}
+
+export fn mythic_rule_set_glyph(
+  rules: MythicFontRules*,
+  one: MythicRuleGlyph*,
+  glyph: int32
+) {
+  var kind: int32 = mythic_rule_kind_of(rules, glyph);
+  one->glyph = glyph;
+  one->kind = if (kind != 0) kind else one->kind;
+}
+
+fn remove_glyph(word: MythicRuleWord*, place: int32) {
+  for i: int64 in (int64)place + 1..word->glyphs.len {
+    word->glyphs.data[i - 1] = word->glyphs.data[i];
+  }
+
+  word->glyphs.len = word->glyphs.len - 1;
+}
+
+/// puts the glyphs listed at at for the one at place. returns the place behind them, -1 when the
+/// word is too long
+export fn mythic_rule_split(
+  rules: MythicFontRules*,
+  word: MythicRuleWord*,
+  place: int32,
+  table: MythicRuleTable*,
+  at: int64
+) -> int32 {
+  var added: int32 = mythic_rule_u16(table, at);
+
+  if (added == 0) {
+    remove_glyph(word, place);
+
+    return place;
+  }
+
+  if (word->glyphs.len + (int64)added > GLYPHS_MOST) {
+    return -1;
+  }
+
+  var one: MythicRuleGlyph = word->glyphs.data[place];
+
+  for i: int32 in 1..added {
+    mythic_vec_push<MythicRuleGlyph>(&word->glyphs, one);
+  }
+
+  var last: int64 = word->glyphs.len - 1;
+
+  while (last >= (int64)(place + added)) {
+    word->glyphs.data[last] = word->glyphs.data[last - (int64)(added - 1)];
+    last = last - 1;
+  }
+
+  for i: int32 in 0..added {
+    var glyph: int32 = mythic_rule_u16(table, at + 2 + (int64)i * 2);
+    word->glyphs.data[place + i] = one;
+    mythic_rule_set_glyph(rules, &word->glyphs.data[place + i], glyph);
+  }
+
+  return place + added;
+}
+
+// marks behind a glyph that joins a ligature note the part they sit on, with before parts in front
+// of it. behind the last glyph only marks of its own ligature do. the others go to the last part
+fn keep_marks(word: MythicRuleWord*, from: int32, end: int32, before: int32, last: bool) {
+  var one: MythicRuleGlyph* = &word->glyphs.data[from];
+  var parts: int32 = mythic_maxi(one->parts, 1);
+
+  for i: int32 in from + 1..end {
+    var mark: MythicRuleGlyph* = &word->glyphs.data[i];
+    var own: bool = one->ligature > 0 && mark->ligature == one->ligature;
+
+    if (mark->kind != MYTHIC_RULE_MARK || (last && !own)) {
+      return;
+    }
+
+    mark->ligature = word->ligatures;
+    mark->part = before + (if (mark->part > 0) mythic_mini(mark->part, parts) else parts);
+  }
+}
+
+// the characters of a glyph that goes are shown by another one
+fn hand_over(word: MythicRuleWord*, gone: int32, owner: int32) {
+  for i: int32 in 0..word->count {
+    if (word->owner[i] == gone) {
+      word->owner[i] = owner;
+    }
+  }
+}
+
+fn all_marks(word: MythicRuleWord*, places: int32*, place_count: int32) -> bool {
+  for i: int32 in 0..place_count {
+    if (word->glyphs.data[places[i]].kind != MYTHIC_RULE_MARK) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/// makes the glyphs at places one. marks between them stay
+export fn mythic_rule_join(
+  rules: MythicFontRules*,
+  word: MythicRuleWord*,
+  places: int32*,
+  place_count: int32,
+  glyph: int32
+) {
+  var marks: bool = all_marks(word, places, place_count);
+  var owner: int32 = word->glyphs.data[places[0]].item;
+  var parts: int32 = 0;
+  word->ligatures = word->ligatures + 1;
+
+  for i: int32 in 0..place_count {
+    var last: bool = i + 1 == place_count;
+    var end: int32 = if (last) (int32)word->glyphs.len else places[i + 1];
+
+    if (!marks) {
+      keep_marks(word, places[i], end, parts, last);
+    }
+
+    parts = parts + mythic_maxi(word->glyphs.data[places[i]].parts, 1);
+  }
+
+  for i: int32 in 1..place_count {
+    hand_over(word, word->glyphs.data[places[i]].item, owner);
+  }
+
+  for back: int32 in 1..place_count {
+    remove_glyph(word, places[place_count - back]);
+  }
+
+  var joined: MythicRuleGlyph* = &word->glyphs.data[places[0]];
+  joined->kind = if (marks) MYTHIC_RULE_MARK else MYTHIC_RULE_LIGATURE;
+  mythic_rule_set_glyph(rules, joined, glyph);
+
+  if (!marks) {
+    joined->ligature = word->ligatures;
+    joined->parts = parts;
+  }
+}

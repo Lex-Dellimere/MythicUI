@@ -128,6 +128,7 @@ export struct MythicTextStyle {
 export const MYTHIC_TEXT_WRAP: int32 = 1;
 export const MYTHIC_TEXT_ELLIPSIS: int32 = 2;
 export const MYTHIC_TEXT_TABULAR: int32 = 4;
+export const MYTHIC_TEXT_LTR: int32 = 8;       // starts at the left even with a Hebrew first letter
 
 export const MYTHIC_IMAGE_STRETCH: int32 = 0;
 export const MYTHIC_IMAGE_INSIDE: int32 = 1;

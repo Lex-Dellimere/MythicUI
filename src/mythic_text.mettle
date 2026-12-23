@@ -1,4 +1,4 @@
-// text layouts from the cache, drawing them, and the caret in them
+// text layouts from the cache, and drawing them
 import "mythic_types";
 import "mythic_base";
 import "mythic_utf8";
@@ -8,6 +8,7 @@ import "mythic_glyph";
 import "mythic_dl";
 import "mythic_text_types";
 import "mythic_text_place";
+import "mythic_text_caret";
 
 // colors and decorations do not move glyphs, so they stay out of the key
 fn layout_key(
@@ -237,58 +238,4 @@ export fn mythic_text_emit_pushed(
   command->res = spec.font;
   command->first = first;
   command->count = count;
-}
-
-/// point is in layout-relative device px
-export fn mythic_text_offset_at(layout: MythicTextLayout*, point: MythicVec2) -> int64 {
-  if (layout == 0 || layout->line_count == 0) {
-    return 0;
-  }
-
-  var line: int32 = 0;
-
-  while (line + 1 < layout->line_count
-      && point.y >= (layout->line_baseline[line] + layout->line_baseline[line + 1]) * 0.5 + 0.0) {
-    line = line + 1;
-  }
-
-  var first: int32 = layout->line_first[line];
-  var last: int32 = layout->line_first[line + 1];   // exclusive, the sentinel on the last line
-  var i: int32 = first;
-
-  while (i < last) {
-    var nx: float32 = layout->glyphs[i + 1].x;
-
-    if (layout->glyphs[i].glyph < 0) {  // '\n' ends the line
-      return (int64)layout->offsets[i];
-    }
-
-    if (point.x < (layout->glyphs[i].x + nx) * 0.5) {
-      return (int64)layout->offsets[i];
-    }
-
-    i = i + 1;
-  }
-
-  return (int64)layout->offsets[last];
-}
-
-/// x and baseline in layout-relative device px
-export fn mythic_text_caret_pos(layout: MythicTextLayout*, offset: int64) -> MythicVec2 {
-  var point: MythicVec2;
-
-  if (layout == 0) {
-    return point;
-  }
-
-  var i: int32 = 0;
-
-  while (i < layout->glyph_count && (int64)layout->offsets[i] < offset) {
-    i = i + 1;
-  }
-
-  point.x = layout->glyphs[i].x;
-  point.y = layout->glyphs[i].y;
-
-  return point;
 }

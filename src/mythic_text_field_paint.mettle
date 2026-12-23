@@ -59,9 +59,14 @@ fn paint_selection(line: Line*, layout: MythicTextLayout*) {
     return;
   }
 
-  var left: float32 = mythic_roundf(line->left + mythic_text_caret_pos(layout, words->low).x);
-  var right: float32 = mythic_roundf(line->left + mythic_text_caret_pos(layout, words->high).x);
-  paint_bar(line, left, right - left, words->selection);
+  var spans: MythicVec2[8];
+  var count: int32 = mythic_text_spans(layout, 0, words->low, words->high, &spans[0], 8);
+
+  for i: int32 in 0..count {
+    var left: float32 = mythic_roundf(line->left + spans[i].x);
+    var right: float32 = mythic_roundf(line->left + spans[i].y);
+    paint_bar(line, left, right - left, words->selection);
+  }
 }
 
 fn paint_text(line: Line*, text: string, left: float32, color: uint32) {

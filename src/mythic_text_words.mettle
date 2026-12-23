@@ -1,0 +1,399 @@
+// reads text into items, a word at a time where letters join, carry marks or read from the right
+import "std/mem";
+import "mythic_types";
+import "mythic_base";
+import "mythic_utf8";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_bidi";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+import "mythic_shape";
+import "mythic_text_breaks";
+import "mythic_text_types";
+import "mythic_text_items";
+
+const WORD_MOST: int32 = 256;           // characters shaped together
+const FIRST_BYTE: uint8 = 0xCC;         // of the first character that can need any of this
+const LINE_FEED: uint32 = 10;
+const TAB: uint32 = 9;
+
+var g_chars: MythicVec<MythicShapeChar>;
+var g_codes: MythicVec<uint32>;
+var g_levels: MythicVec<uint8>;
+var g_owners: MythicVec<int32>;
+var g_glyph_items: MythicVec<int32>;
+var g_word: MythicRuleWord;
+var g_word_items: MythicVec<MythicTextItem>;
+
+fn needs_words(text: uint8*, byte_count: int64) -> bool {
+  var code: uint32 = 0;
+
+  for i: int64 in 0..byte_count {
+    if (text[i] < FIRST_BYTE) {
+      continue;
+    }
+
+    mythic_utf8_decode(text, byte_count, i, &code);
+
+    if (mythic_bidi_is_turned(code) || mythic_shape_wants(code)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+fn is_control(code: uint32) -> bool {
+  return code == LINE_FEED || code == TAB;
+}
+
+fn has_glyph(fonts: MythicFonts*, font: int32, code: uint32) -> bool {
+  return mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, font), code) != 0;
+}
+
+// a mark stays in the font of its letter when that has it
+fn pick_font(
+  shaper: MythicTextShaper*,
+  one: MythicShapeChar*,
+  before: MythicShapeChar*,
+  wanted: int32
+) -> int32 {
+  var follows: bool = before != 0 && !is_control(before->code);
+  var is_mark: bool = mythic_bidi_is_mark(one->code);
+
+  if (follows && (one->unseen || (is_mark && has_glyph(shaper->fonts, before->font, one->code)))) {
+    return before->font;
+  }
+
+  if (one->unseen || is_control(one->code)) {
+    return wanted;
+  }
+
+  return mythic_fonts_pick(shaper->fonts, wanted, one->code);
+}
+
+fn read_chars(shaper: MythicTextShaper*, text: uint8*, byte_count: int64) -> int32 {
+  mythic_vec_reserve<MythicShapeChar>(&g_chars, (int64)mythic_utf8_count(text, byte_count) + 1);
+  var chars: MythicShapeChar* = g_chars.data;
+  var char_count: int32 = 0;
+  var next: int64 = 0;
+
+  while (next < byte_count) {
+    var one: MythicShapeChar = { offset: (int32)next };
+    next = mythic_utf8_decode(text, byte_count, next, &one.code);
+    one.unseen = mythic_break_is_unseen(one.code);
+    var before: MythicShapeChar* =
+        if (char_count > 0) chars + (int64)(char_count - 1) else (MythicShapeChar*)0;
+    var wanted: int32 = mythic_text_wanted_font(shaper, (int64)one.offset);
+    one.font = pick_font(shaper, &one, before, wanted);
+    chars[char_count] = one;
+    char_count = char_count + 1;
+  }
+
+  return char_count;
+}
+
+// each line feed ends a paragraph, whose first letter tells where it starts
+fn set_levels(chars: MythicShapeChar*, char_count: int32, from_left: bool) {
+  mythic_vec_reserve<uint32>(&g_codes, (int64)char_count);
+  mythic_vec_reserve<uint8>(&g_levels, (int64)char_count);
+  var codes: uint32* = g_codes.data;
+  var levels: uint8* = g_levels.data;
+  var from: int32 = 0;
+
+  for i: int32 in 0..char_count {
+    codes[i] = chars[i].code;
+  }
+
+  while (from < char_count) {
+    var end: int32 = from;
+
+    while (end < char_count && codes[end] != LINE_FEED) {
+      end = end + 1;
+    }
+
+    var part: int64 = (int64)from;
+    var base: uint8 = mythic_bidi_levels(codes + part, end - from, from_left, levels + part);
+
+    for i: int32 in from..mythic_mini(end + 1, char_count) {
+      chars[i].level = if (i < end) levels[i] else base;
+      chars[i].base = base;
+    }
+
+    from = end + 1;
+  }
+}
+
+fn item_of(one: MythicShapeChar*) -> MythicTextItem {
+  var item: MythicTextItem = {
+    font: one->font,
+    code: one->code,
+    offset: one->offset,
+    level: one->level,
+    base: one->base
+  };
+
+  return item;
+}
+
+// a word while its glyphs become items
+struct Word {
+  shaper: MythicTextShaper*;
+  chars: MythicShapeChar*;
+  char_count: int32;
+  glyphs: MythicRuleWord*;
+  item_of_glyph: int32*;
+  starts: int32*;                 // first item of each character, and the end
+}
+
+// adds the items of a character, whose glyphs are the next ones from glyph_index on. one without
+// a glyph has a blank
+fn add_char(word: Word*, char_index: int32, glyph_index: int64) -> int64 {
+  var glyphs: MythicVec<MythicRuleGlyph>* = &word->glyphs->glyphs;
+  var item: MythicTextItem = item_of(&word->chars[char_index]);
+  var next: int64 = glyph_index;
+  item.glued = char_index > 0;
+
+  if (next >= glyphs->len || glyphs->data[next].item != char_index) {
+    item.glyph = mythic_ttf_glyph_index(word->shaper->face, 32);
+    mythic_vec_push<MythicTextItem>(&g_word_items, item);
+
+    return next;
+  }
+
+  while (next < glyphs->len && glyphs->data[next].item == char_index) {
+    var one: MythicRuleGlyph* = &glyphs->data[next];
+    var advance: int32 = mythic_ttf_advance(word->shaper->face, one->glyph);
+    var is_mark: bool = one->kind == MYTHIC_RULE_MARK;
+    item.glyph = one->glyph;
+    item.advance = if (is_mark) 0.0 else (float32)advance * word->shaper->scale;
+    item.glued = char_index > 0 || next > glyph_index;
+    word->item_of_glyph[next] = (int32)g_word_items.len;
+    mythic_vec_push<MythicTextItem>(&g_word_items, item);
+    next = next + 1;
+  }
+
+  return next;
+}
+
+// how many characters one of them shows
+fn count_owned(word: Word*, owner: int32) -> int32 {
+  var owned: int32 = 0;
+
+  for i: int32 in owner..word->char_count {
+    if (word->glyphs->owner[i] == owner) {
+      owned = owned + 1;
+    }
+  }
+
+  return owned;
+}
+
+// characters that went into one glyph share its width, so that a caret can stand between them
+fn share_width(word: Word*, owner: int32) {
+  var items: MythicTextItem* = g_word_items.data;
+  var shares: int32 = count_owned(word, owner);
+  var width: float32 = 0.0;
+
+  if (shares < 2) {
+    return;
+  }
+
+  for i: int32 in word->starts[owner]..word->starts[owner + 1] {
+    items[i].advance = items[i].advance / (float32)shares;
+    width = width + items[i].advance;
+  }
+
+  for i: int32 in owner + 1..word->char_count {
+    if (word->glyphs->owner[i] == owner) {
+      items[word->starts[i]].advance = width;
+    }
+  }
+}
+
+// places of the items from left to right, for this word alone
+fn line_up(word: Word*, turned: bool) {
+  var items: MythicTextItem* = g_word_items.data;
+  var first: int32 = word->starts[0];
+  var end: int32 = word->starts[word->char_count];
+  var pen: float32 = 0.0;
+
+  for i: int32 in 0..end - first {
+    var item: MythicTextItem* = &items[if (turned) end - 1 - i else first + i];
+    item->across = pen;
+    pen = pen + item->advance;
+  }
+}
+
+// a ligature that reads from the right starts at the left of the last character in it
+fn set_ligature(word: Word*, owner: int32, item: MythicTextItem*) {
+  for i: int32 in owner + 1..word->char_count {
+    if (word->glyphs->owner[i] == owner) {
+      item->inset = g_word_items.data[word->starts[i]].across - item->across;
+    }
+  }
+}
+
+// sets each glyph in the room of its item, and marks where the font wants them
+fn set_glyphs(word: Word*, turned: bool) {
+  var scale: float32 = word->shaper->scale;
+
+  for i: int64 in 0..word->glyphs->glyphs.len {
+    var one: MythicRuleGlyph* = &word->glyphs->glyphs.data[i];
+    var item: MythicTextItem* = &g_word_items.data[word->item_of_glyph[i]];
+
+    if (one->on >= 0) {
+      var under: MythicTextItem* = &g_word_items.data[word->item_of_glyph[one->on]];
+      item->inset = under->across + under->inset + (float32)one->dx * scale - item->across;
+      item->lift = under->lift + (float32)one->dy * scale;
+    } else if (turned) {
+      set_ligature(word, one->item, item);
+    }
+  }
+}
+
+// joined letters have no tracking between them, and no word has any before a mark
+fn step_over(word: Word*) {
+  var joined: bool = false;
+
+  for i: int32 in 0..word->char_count {
+    joined = joined || word->chars[i].form != (uint8)0;
+  }
+
+  var end: int32 = word->starts[word->char_count];
+
+  for i: int32 in word->starts[0]..end {
+    var item: MythicTextItem* = &g_word_items.data[i];
+    var next: MythicTextItem* = &g_word_items.data[mythic_mini(i + 1, end - 1)];
+    var before_mark: bool = next->advance == 0.0 && next != item;
+    item->tight = before_mark || (joined && i + 1 < end);
+    mythic_text_step(word->shaper, item);
+  }
+}
+
+fn add_word(shaper: MythicTextShaper*, chars: MythicShapeChar*, char_count: int32) {
+  mythic_vec_reserve<int32>(&g_owners, (int64)char_count * 2 + 1);
+  g_word.owner = g_owners.data;
+  var rules: MythicFontRules* = mythic_fonts_rules(shaper->fonts, shaper->font);
+  mythic_shape_word(shaper->face, rules, chars, char_count, &g_word);
+  mythic_vec_reserve<int32>(&g_glyph_items, g_word.glyphs.len);
+  var word: Word = { shaper: shaper, chars: chars, char_count: char_count, glyphs: &g_word };
+  word.item_of_glyph = g_glyph_items.data;
+  word.starts = g_owners.data + (int64)char_count;
+  var next: int64 = 0;
+
+  for i: int32 in 0..char_count {
+    word.starts[i] = (int32)g_word_items.len;
+    next = add_char(&word, i, next);
+  }
+
+  word.starts[char_count] = (int32)g_word_items.len;
+
+  for i: int32 in 0..char_count {
+    if (g_word.owner[i] == i) {
+      share_width(&word, i);
+    }
+  }
+
+  var turned: bool = (chars[0].level & (uint8)1) != (uint8)0;
+  line_up(&word, turned);
+  set_glyphs(&word, turned);
+  step_over(&word);
+  shaper->previous = -1;
+}
+
+// characters up to the next space that share a font and a level
+fn word_end(chars: MythicShapeChar*, char_count: int32, from: int32) -> int32 {
+  var end: int32 = from + 1;
+
+  if (is_control(chars[from].code) || mythic_break_is_space(chars[from].code)) {
+    return end;
+  }
+
+  while (end < char_count) {
+    var one: MythicShapeChar* = &chars[end];
+    var ends: bool = is_control(one->code) || mythic_break_is_space(one->code)
+        || (end - from >= WORD_MOST && !mythic_bidi_is_mark(one->code));
+
+    if (ends || one->font != chars[from].font || one->level != chars[from].level) {
+      break;
+    }
+
+    end = end + 1;
+  }
+
+  return end;
+}
+
+fn wants_shape(chars: MythicShapeChar*, char_count: int32) -> bool {
+  for i: int32 in 0..char_count {
+    if (!chars[i].unseen && mythic_shape_wants(chars[i].code)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+fn add_plain(shaper: MythicTextShaper*, one: MythicShapeChar*) {
+  var item: MythicTextItem = item_of(one);
+  mythic_text_shape(shaper, &item, one->unseen);
+  mythic_vec_push<MythicTextItem>(&g_word_items, item);
+}
+
+fn read_words(shaper: MythicTextShaper*, text: uint8*, byte_count: int64) -> MythicTextItems {
+  var char_count: int32 = read_chars(shaper, text, byte_count);
+  var chars: MythicShapeChar* = g_chars.data;
+  var from: int32 = 0;
+  var items: MythicTextItems = { turned: true, shaped: true };
+  mythic_shape_order_marks(chars, char_count);
+  mythic_shape_set_forms(chars, char_count);
+  set_levels(chars, char_count, (shaper->spec.flags & MYTHIC_TEXT_LTR) != 0);
+  mythic_vec_clear<MythicTextItem>(&g_word_items);
+
+  while (from < char_count) {
+    var end: int32 = word_end(chars, char_count, from);
+
+    if (chars[from].font != shaper->font) {
+      mythic_text_use_font(shaper, chars[from].font);
+    }
+
+    items.mixed = items.mixed || shaper->font != shaper->spec.font;
+
+    if (wants_shape(chars + (int64)from, end - from)) {
+      add_word(shaper, chars + (int64)from, end - from);
+    } else {
+      for i: int32 in from..end {
+        add_plain(shaper, &chars[i]);
+      }
+    }
+
+    from = end;
+  }
+
+  mythic_text_end_word(shaper);
+  items.list = g_word_items.data;
+  items.count = (int32)g_word_items.len;
+  items.min_width = shaper->widest;
+
+  return items;
+}
+
+/// the list is valid until the next call
+export fn mythic_text_read(
+  fonts: MythicFonts*,
+  spec: MythicTextSpec,
+  text: uint8*,
+  byte_count: int64,
+  runs: MythicTextRun*,
+  run_count: int32
+) -> MythicTextItems {
+  if (!needs_words(text, byte_count)) {
+    return mythic_text_items(fonts, spec, text, byte_count, runs, run_count);
+  }
+
+  var shaper: MythicTextShaper = mythic_text_shaper(fonts, spec, runs, run_count);
+
+  return read_words(&shaper, text, byte_count);
+}
