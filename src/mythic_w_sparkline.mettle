@@ -1,0 +1,82 @@
+// a bare line of samples for a table cell
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_graph_data";
+import "mythic_graph_frame";
+import "mythic_graph_trace";
+import "mythic_graph_readout";
+
+const WIDTH: float32 = 1.5;     // of the line
+const INSET: float32 = 2.0;     // so that the line keeps its width at the top and bottom
+const HEIGHT: float32 = 20.0;
+
+export struct MythicSparklineOpts {
+  width: MythicSize;   // grows by default
+  height: MythicSize;  // 20 px by default
+  seconds: float64;    // the newest part to show, 0 for all samples
+  y_min: float64;      // fixed range when y_max > y_min, else from the lowest to the highest
+  y_max: float64;
+}
+
+struct Spark {
+  line: MythicGraphLine;
+  o: MythicSparklineOpts;
+  color: uint32;
+}
+
+fn view_of(k: Spark*, w: int32) -> MythicGraphView {
+  var to: float64 = mythic_graph_x(&k->line, k->line.count - 1);
+  var from: float64 = mythic_graph_x(&k->line, 0);
+  if (k->o.seconds <= 0.0) { return mythic_graph_view_between(from, to, w); }
+  var v: MythicGraphView = { size: k->o.seconds / (float64)w, w: w };
+  v.first = mythic_ifloor64(to / v.size) - (int64)w + 1;
+  return v;
+}
+
+fn paint_spark(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
+  var k: Spark* = (Spark*)data;
+  var area: MythicRect = mythic_paint_dev_rect(p, r);
+  var inset: float32 = mythic_roundf(INSET * p->scale);
+  area.y = area.y + inset;
+  area.h = area.h - 2.0 * inset;
+  if (k->line.count <= 0 || area.w < 1.0 || area.h < 1.0) { return; }
+  var v: MythicGraphView = view_of(k, (int32)area.w);
+  var room: int64 = (int64)(v.w + 3) * sizeof(MythicGraphColumn);
+  var cols: MythicGraphColumn* = (MythicGraphColumn*)mythic_arena_alloc(ui->arena, room);
+  var n: int32 = mythic_graph_columns(&k->line, v, cols);
+  if (n == 0) { return; }
+  var s: MythicGraphScale = { area: area, lo: k->o.y_min, hi: k->o.y_max };
+  if (s.hi <= s.lo) {
+    s.lo = cols[0].lo;
+    s.hi = cols[0].hi;
+    for i: int32 in 1..n {
+      s.lo = mythic_min64(s.lo, cols[i].lo);
+      s.hi = mythic_max64(s.hi, cols[i].hi);
+    }
+  }
+  if (s.hi <= s.lo) {
+    var half: float64 = mythic_max64(mythic_abs64(s.lo), 1.0);
+    s.lo = s.lo - half;
+    s.hi = s.hi + half;
+  }
+  mythic_graph_draw_line(p, &s, cols, n, WIDTH * p->scale, inset, k->color);
+}
+
+/// line without axes or a read-out. Its samples are read until the frame is drawn
+export fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, o: MythicSparklineOpts) {
+  var box: MythicBox = {
+    width: mythic_graph_size_or(o.width, mythic_grow()),
+    height: mythic_graph_size_or(o.height, mythic_fixed(HEIGHT))
+  };
+  mythic_box_begin(ui, box);
+  mythic_end(ui);
+  var k: Spark* = (Spark*)mythic_arena_alloc_zero(ui->arena, sizeof(Spark));
+  k->line = line;
+  k->o = o;
+  k->color = if (line.color != 0) line.color else mythic_graph_palette(mythic_theme(ui), 0);
+  mythic_node_paint(ui, &paint_spark, (rawptr)k);
+}

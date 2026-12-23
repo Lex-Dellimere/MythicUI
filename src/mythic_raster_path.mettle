@@ -36,8 +36,12 @@ fn floori(x: float32) -> int32 {
 /// so clamping each piece's x is exact.
 export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) { return; }
+  if (x0 == x1) {
+    acc_upright(a, x0, y0, y1);
+    return;
+  }
   var maxx: float32 = (float32)a->w;
-  if ((x0 >= 0.0 && x1 >= 0.0 && x0 <= maxx && x1 <= maxx) || x0 == x1) {
+  if (x0 >= 0.0 && x1 >= 0.0 && x0 <= maxx && x1 <= maxx) {
     acc_piece(a, x0, y0, x1, y1);
     return;
   }
@@ -71,6 +75,34 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
     py = ry;
   }
   acc_piece(a, px, py, x1, y1);
+}
+
+// acc_piece for a line straight up or down, with the same sums
+fn acc_upright(a: MythicAccum*, at: float32, y0: float32, y1: float32) {
+  var down: bool = y0 < y1;
+  var dir: float32 = if (down) 1.0 else -1.0;
+  var top: float32 = if (down) y0 else y1;
+  var low: float32 = if (down) y1 else y0;
+  var x: float32 = at;
+  if (x < 0.0) { x = 0.0; }
+  if (x > (float32)a->w) { x = (float32)a->w; }
+  var from: int32 = if (top > 0.0) (int32)top else 0;
+  var end: int32 = floori(low);
+  if ((float32)end < low) { end = end + 1; }
+  if (end > a->h) { end = a->h; }
+  var cell: int32 = (int32)x;
+  var part: float32 = x - (float32)cell;
+  var stride: int64 = (int64)a->stride;
+  var acc: float32* = a->acc + (int64)from * stride + (int64)cell;
+  for y: int32 in from..end {
+    var fy: float32 = (float32)y;
+    var ty: float32 = if (top > fy) top else fy;
+    var by: float32 = if (low < fy + 1.0) low else fy + 1.0;
+    var d: float32 = (by - ty) * dir;
+    acc[0] += d - d * part;
+    acc[1] += d * part;
+    acc = acc + stride;
+  }
 }
 
 fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {

@@ -1,0 +1,272 @@
+// draws the columns of a graph's line as filled outlines
+import "mythic_base";
+import "mythic_types";
+import "mythic_dl";
+import "mythic_raster";
+import "mythic_paint";
+import "mythic_graph_data";
+
+const MARGIN: int32 = 9;       // cells beyond each side, where lines lead to the next sample
+const FLAT: float32 = 0.5;     // device px an extreme may be off the straight way through a column
+const STEEP: float32 = 1.5;    // device px per column, from where a line needs neighbors as steep
+const FAR: float32 = 8000.0;
+const EMPTY: float32 = 96.0;   // px of a shape's box that may be empty
+
+/// maps values to device px
+export struct MythicGraphScale {
+  area: MythicRect;  // device px
+  lo: float64;
+  hi: float64;
+}
+
+// the line within one column: y at its left and right edge and the way between, device px
+struct Cell {
+  left: float32;
+  right: float32;
+  top: float32;
+  low: float32;
+  used: bool;
+  block: bool;       // drawn as an upright bar
+}
+
+// outline of the drawn part of a column, y at the left and right edge
+struct Slab {
+  top_l: float32;
+  top_r: float32;
+  low_l: float32;
+  low_r: float32;
+  used: bool;
+}
+
+struct Outline {
+  dl: MythicDrawList*;
+  color: uint32;
+  area: MythicRect;    // of all columns
+  slabs: Slab*;
+  pts: MythicVec2*;
+  n: int32;
+}
+
+export fn mythic_graph_y_px(s: MythicGraphScale*, v: float64) -> float32 {
+  var part: float64 = (s->hi - v) / (s->hi - s->lo);
+  return mythic_clampf(s->area.y + (float32)part * s->area.h, s->area.y - FAR, s->area.y + FAR);
+}
+
+fn cell_open(c: Cell*, y: float32) {
+  c->used = true;
+  c->left = y;
+  c->right = y;
+  c->top = y;
+  c->low = y;
+}
+
+fn cell_reach(c: Cell*, y: float32) {
+  c->right = y;
+  c->top = mythic_minf(c->top, y);
+  c->low = mythic_maxf(c->low, y);
+}
+
+// follows the line from sample to sample through every column
+fn walk(s: MythicGraphScale*, cols: MythicGraphColumn*, n: int32, cells: Cell*) {
+  var last_x: float32 = 0.0;
+  var last_y: float32 = 0.0;
+  var at: int32 = 0;
+  for i: int32 in 0..n {
+    var c: MythicGraphColumn* = &cols[i];
+    var first: float32 = mythic_graph_y_px(s, c->first);
+    if (c->cut) {
+      if (!cells[c->at].used) { cell_open(&cells[c->at], first); }
+    } else {
+      var slope: float32 = 0.0;
+      if (c->first_x > last_x) { slope = (first - last_y) / (c->first_x - last_x); }
+      for k: int32 in at + 1..c->at + 1 {
+        var y: float32 = last_y + slope * ((float32)k - last_x);
+        cell_reach(&cells[k - 1], y);
+        cell_open(&cells[k], y);
+      }
+    }
+    at = c->at;
+    last_x = c->last_x;
+    last_y = mythic_graph_y_px(s, c->last);
+    cell_reach(&cells[at], mythic_graph_y_px(s, c->hi));
+    cell_reach(&cells[at], mythic_graph_y_px(s, c->lo));
+    cell_reach(&cells[at], last_y);
+  }
+}
+
+fn alike(c: Cell*, slope: float32) -> bool {
+  var own: float32 = c->right - c->left;
+  return c->used && own * slope > 0.0 && mythic_absf(own) * 3.0 >= mythic_absf(slope);
+}
+
+// a column where the line turns or jumps is a bar, so a spike is solid up to its tip
+fn is_block(c: Cell*) -> bool {
+  var slope: float32 = c->right - c->left;
+  if (c->top < mythic_minf(c->left, c->right) - FLAT) { return true; }
+  if (c->low > mythic_maxf(c->left, c->right) + FLAT) { return true; }
+  if (mythic_absf(slope) <= STEEP) { return false; }
+  return !alike(c - 1, slope) && !alike(c + 1, slope);
+}
+
+// half the height of the line where it has this slope
+fn half(c: Cell*, width: float32) -> float32 {
+  var slope: float32 = c->right - c->left;
+  return width * 0.5 * mythic_sqrtf(1.0 + slope * slope);
+}
+
+// how far bars reach to each side of their column, so that they get the width of the line
+fn reach_of(width: float32) -> int32 { return mythic_iround((width - 1.0) * 0.5 - 0.25); }
+
+fn slant(c: Cell*, width: float32, o: Slab*) {
+  var own: float32 = half(c, width);
+  var left: float32 = own;
+  var right: float32 = own;
+  var top: float32 = c->top;
+  var low: float32 = c->low;
+  if ((c - 1)->used && !(c - 1)->block) { left = (own + half(c - 1, width)) * 0.5; }
+  if ((c + 1)->used && !(c + 1)->block) { right = (own + half(c + 1, width)) * 0.5; }
+  // a steep line ends where it turns
+  for i: int32 in -1 - reach_of(width)..2 + reach_of(width) {
+    if (!(c + (int64)i)->used) { continue; }
+    top = mythic_minf(top, (c + (int64)i)->top);
+    low = mythic_maxf(low, (c + (int64)i)->low);
+  }
+  top = top - width * 0.5;
+  low = low + width * 0.5;
+  o->used = true;
+  o->top_l = mythic_maxf(c->left - left, top);
+  o->top_r = mythic_maxf(c->right - right, top);
+  o->low_l = mythic_minf(c->left + left, low);
+  o->low_r = mythic_minf(c->right + right, low);
+}
+
+fn widen(o: Slab*, top: float32, low: float32) {
+  if (!o->used) {
+    o->used = true;
+    o->top_l = top;
+    o->top_r = top;
+    o->low_l = low;
+    o->low_r = low;
+    return;
+  }
+  o->top_l = mythic_minf(o->top_l, top);
+  o->top_r = mythic_minf(o->top_r, top);
+  o->low_l = mythic_maxf(o->low_l, low);
+  o->low_r = mythic_maxf(o->low_r, low);
+}
+
+fn slabs_of(cells: Cell*, w: int32, width: float32, slabs: Slab*) {
+  var reach: int32 = reach_of(width);
+  for k: int32 in -1..w + 1 { if (cells[k].used) { cells[k].block = is_block(&cells[k]); } }
+  for k: int32 in 0..w {
+    if (cells[k].used && !cells[k].block) { slant(&cells[k], width, &slabs[k]); }
+  }
+  for k: int32 in 0..w {
+    var c: Cell* = &cells[k];
+    if (!c->used) { continue; }
+    var alone: bool = !(c - 1)->used && !(c + 1)->used;
+    if (!c->block && !alone) { continue; }
+    var side: int32 = if (alone) mythic_iround(width) else reach;
+    for j: int32 in mythic_maxi(0, k - side)..mythic_mini(w, k + side + 1) {
+      widen(&slabs[j], c->top - width * 0.5, c->low + width * 0.5);
+    }
+  }
+}
+
+fn corner(o: Outline*, x: float32, y: float32) {
+  var n: int32 = o->n;
+  if (n > 0 && o->pts[n - 1].x == x && o->pts[n - 1].y == y) { return; }
+  if (n > 1 && o->pts[n - 1].y == y && o->pts[n - 2].y == y) { n = n - 1; }
+  o->pts[n].x = x;
+  o->pts[n].y = y;
+  o->n = n + 1;
+}
+
+// one shape around columns [from, end). the clip keeps it out of the tiles beside it, which its
+// box touches
+fn fill(o: Outline*, from: int32, end: int32) {
+  o->n = 0;
+  var left: float32 = o->area.x;
+  for k: int32 in from..end {
+    corner(o, left + (float32)k, o->slabs[k].top_l);
+    corner(o, left + (float32)(k + 1), o->slabs[k].top_r);
+  }
+  for i: int32 in 0..end - from {
+    var k: int32 = end - 1 - i;
+    corner(o, left + (float32)(k + 1), o->slabs[k].low_r);
+    corner(o, left + (float32)k, o->slabs[k].low_l);
+  }
+  var part: MythicRect = o->area;
+  part.x = left + (float32)from;
+  part.w = (float32)(end - from);
+  mythic_dl_push_clip(o->dl, part, 0.0);
+  mythic_dl_path_fill(o->dl, o->pts, o->n, o->color);
+  mythic_dl_pop_clip(o->dl);
+}
+
+// how far a shape reaches, and how much of that is line
+struct Extent {
+  top: float32;
+  low: float32;
+  ink: float32;
+}
+
+fn extent_of(o: Slab*) -> Extent {
+  var e: Extent = {
+    top: mythic_minf(o->top_l, o->top_r),
+    low: mythic_maxf(o->low_l, o->low_r),
+    ink: (o->low_l - o->top_l + o->low_r - o->top_r) * 0.5
+  };
+  return e;
+}
+
+// filling costs time for each px of the box around a shape. so a shape ends where a tile does,
+// and on a slope as soon as most of its box is empty
+fn fill_all(o: Outline*, w: int32) {
+  var from: int32 = -1;
+  var box: Extent;
+  for k: int32 in 0..w {
+    if (!o->slabs[k].used) {
+      if (from >= 0) { fill(o, from, k); }
+      from = -1;
+      continue;
+    }
+    var next: Extent = extent_of(&o->slabs[k]);
+    if (from >= 0) {
+      box.top = mythic_minf(box.top, next.top);
+      box.low = mythic_maxf(box.low, next.low);
+      box.ink = box.ink + next.ink;
+      var area: float32 = (box.low - box.top) * (float32)(k + 1 - from);
+      var seam: bool = ((int32)o->area.x + k) % MYTHIC_TILE == 0;
+      if (!seam && area <= EMPTY + box.ink * 2.0) { continue; }
+      fill(o, from, k);
+    }
+    from = k;
+    box = next;
+  }
+  if (from >= 0) { fill(o, from, w); }
+}
+
+/// width in device px. The line may leave the area by spill at the top and bottom
+export fn mythic_graph_draw_line(
+  p: MythicPainter*,
+  s: MythicGraphScale*,
+  cols: MythicGraphColumn*,
+  n: int32,
+  width: float32,
+  spill: float32,
+  color: uint32
+) {
+  if (n == 0) { return; }
+  var w: int32 = (int32)s->area.w;
+  var room: int64 = (int64)(w + 2 * MARGIN) * sizeof(Cell);
+  var cells: Cell* = (Cell*)mythic_arena_alloc_zero(p->arena, room) + (int64)MARGIN;
+  walk(s, cols, n, cells);
+  var slabs: Slab* = (Slab*)mythic_arena_alloc_zero(p->arena, (int64)w * sizeof(Slab));
+  slabs_of(cells, w, width, slabs);
+  var o: Outline = { dl: p->dl, color: mythic_paint_color(p, color), area: s->area, slabs: slabs };
+  o.area.y = o.area.y - spill;
+  o.area.h = o.area.h + 2.0 * spill;
+  o.pts = (MythicVec2*)mythic_arena_alloc(p->arena, (int64)(MYTHIC_TILE * 4 + 4) * 8);
+  fill_all(&o, w);
+}

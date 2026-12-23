@@ -55,6 +55,7 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   mythic_map_free<MythicNumberState>(&ui->numbers);
   mythic_map_free<MythicTween>(&ui->tweens);
   mythic_map_free<MythicScrollState>(&ui->scrolls);
+  mythic_map_free<MythicGraphState>(&ui->graphs);
   mythic_vec_free<uint64>(&ui->scroll_ids);
   mythic_vec_free<MythicNode*>(&ui->floats);
   mythic_vec_free<uint64>(&ui->wheel_claims_a);
@@ -111,6 +112,7 @@ export fn mythic_ctx_frame_begin(ui: MythicUi*, now_us: int64) {
     mythic_map_sweep<MythicNumberState>(&ui->numbers, &gc_keep);
     mythic_map_sweep<MythicTween>(&ui->tweens, &gc_keep);
     mythic_map_sweep<MythicScrollState>(&ui->scrolls, &gc_keep);
+    mythic_map_sweep<MythicGraphState>(&ui->graphs, &gc_keep);
     mythic_map_sweep<MythicPopupState>(&ui->pop.states, &gc_keep);
   }
 }

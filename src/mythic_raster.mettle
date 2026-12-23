@@ -933,24 +933,48 @@ fn draw_path_fill(
   var n: int32 = c->count;
   var ox: float32 = (float32)b.x;
   var oy: float32 = (float32)b.y;
-  for i: int32 in 0..n {
-    var p: MythicVec2 = pts[i];
-    var q: MythicVec2 = pts[(i + 1) % n];
-    mythic_r_acc_line(a, p.x - ox, p.y - oy, q.x - ox, q.y - oy);
+  var end: float32 = (float32)h;
+  var px: float32 = pts[0].x - ox;
+  var py: float32 = pts[0].y - oy;
+  for i: int32 in 1..n + 1 {
+    var k: int32 = if (i < n) i else 0;
+    var qx: float32 = pts[k].x - ox;
+    var qy: float32 = pts[k].y - oy;
+    // an edge that is level, above or below adds nothing
+    if (py != qy && (py > 0.0 || qy > 0.0) && (py < end || qy < end)) {
+      mythic_r_acc_line(a, px, py, qx, qy);
+    }
+    px = qx;
+    py = qy;
   }
   var ca: float32 = (float32)(c->color >> (uint32)24);
+  var pair: uint64 = (uint64)(c->color | (uint32)0xFF000000) * (uint64)0x100000001;
   for y: int32 in 0..h {
     var s: float32 = 0.0;
+    var al: uint32 = 0;
     var arow: float32* = a->acc + (int64)y * (int64)a->stride;
+    var bits: uint32* = (uint32*)arow;    // all 0 where the coverage stays as it was
     var row: uint32* = fb.px + (int64)(y + b.y) * (int64)fb.stride + (int64)b.x;
-    for x: int32 in 0..w {
-      s = s + arow[x];
-      var v: float32 = s;
-      if (v < 0.0) { v = -v; }
-      if (v > 1.0) { v = 1.0; }
-      var al: uint32 = (uint32)(int32)(ca * v + 0.5);
+    var x: int32 = 0;
+    while (x < w) {
+      if (bits[x] != (uint32)0) {
+        s = s + arow[x];
+        var v: float32 = s;
+        if (v < 0.0) { v = -v; }
+        if (v > 1.0) { v = 1.0; }
+        al = (uint32)(int32)(ca * v + 0.5);
+      } else if (al == (uint32)0 || al >= (uint32)255) {
+        // the inside and the outside go two px at a time
+        while (x + 1 < w && *(uint64*)(bits + (int64)x) == (uint64)0) {
+          if (al != (uint32)0) { *(uint64*)(row + (int64)x) = pair; }
+          x = x + 2;
+        }
+        if (x >= w) { break; }
+        if (bits[x] != (uint32)0) { continue; }
+      }
       if (al >= (uint32)255) { row[x] = c->color | (uint32)0xFF000000; }
       else if (al > (uint32)0) { row[x] = blend1(row[x], c->color, al); }
+      x = x + 1;
     }
   }
 }

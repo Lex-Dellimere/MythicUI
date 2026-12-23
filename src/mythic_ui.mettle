@@ -211,6 +211,25 @@ export struct MythicScrollState {
   sel_next: int64;
 }
 
+// what a graph keeps between frames
+export struct MythicGraphState {
+  last_frame: int64;     // must be first: the GC stamp gc_keep reads
+  drawn: bool;
+  plot: MythicRect;      // of the latest paint, logical px
+  gutter: float32;       // width of the numbers beside it
+  lo: float64;           // vertical range on screen
+  hi: float64;
+  spare_us: int64;       // since when a smaller range would do, 0 for not now
+  paint_us: int64;
+  // the right edge of a live graph moves from edge_from to edge_to, starting at edge_us
+  edge_from: float64;
+  edge_to: float64;
+  edge_us: int64;
+  edge_len: int64;
+  by_key: bool;          // the keys moved the read-out last, to key_x
+  key_x: float64;
+}
+
 // where a popup opens
 export const MYTHIC_POPUP_BELOW: int32 = 0;   // under an item
 export const MYTHIC_POPUP_BESIDE: int32 = 1;  // right of a menu row, as its submenu
@@ -326,6 +345,7 @@ export struct MythicUi {
   states: MythicMap<MythicWState>;
   numbers: MythicMap<MythicNumberState>;
   scrolls: MythicMap<MythicScrollState>;
+  graphs: MythicMap<MythicGraphState>;
   scroll_ids: MythicVec<uint64>;          // scroll views of the latest layout, outermost first
   wheel_id: uint64;                       // scroll view that takes this frame's wheel
   scroll_hover_id: uint64;                // topmost scroll view under the pointer

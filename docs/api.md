@@ -342,6 +342,64 @@ dock1 (c 0 (r 700 (t 240 *"files" +"outline") (m 0 *f"main.c")) (t 230 *"output"
 
 `r` is a row, `c` a column, `t` a stack of tabs and `m` the stack for files. The number is the size along the split in logical px. `*` marks the tab in front, `+` an open one, `-` a closed one, and `f` a file.
 
+## Graphs
+
+```mettle
+fn mythic_graph(
+  ui: MythicUi*,
+  id_label: string,
+  lines: MythicGraphLine*,
+  n: int32,
+  o: MythicGraphOpts
+) -> MythicGraphEvent
+fn mythic_graph_ring(
+  values: float64*,
+  room: int64,
+  written: int64,
+  step: float64
+) -> MythicGraphLine
+fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, o: MythicSparklineOpts)
+```
+
+`mythic_graph` draws `n` lines over one horizontal axis. The samples stay in your memory and are read until the frame is drawn, so another thread must not write to them meanwhile.
+
+A `MythicGraphLine` has a `name` and `count` values at `y`. Their x is `start`, `start + step` and so on, or comes from `x`, where it never falls. `stride` is the number of bytes from one sample to the next when `x` and `y` point into an array of structs. For a ring of `room` places `first` is the place of the oldest sample. A value that is not a number is a missing sample and leaves a gap. So does a way longer than `gap` between two samples. `mythic_graph_ring` fills a line for a ring in which you have `written` values in turn.
+
+The options:
+
+- `seconds` makes the graph live: the newest sample is at the right edge, and the graph shows this much. With 0 it shows all samples. `from` and `to` show a part of your choice.
+- `kind` tells what the values are: `MYTHIC_GRAPH_NUMBER` with a `unit` such as `"%"`, `MYTHIC_GRAPH_BYTES` in KB, MB and GB of 1024, or `MYTHIC_GRAPH_SECONDS`. The horizontal axis is in seconds, or in plain numbers with `x_numbers`.
+- `y_min` and `y_max` fix the vertical range. Otherwise it grows at once and shrinks after 1.2 s in which a smaller one would do. `zero` keeps 0 in it.
+- `marks` are `mark_count` vertical lines with a `label`, sorted by x. `lit` highlights the place from `lit_from` to `lit_to`.
+- `width` grows and `height` is 120 px unless you set them.
+
+A place under the pointer shows the time and the value of each line. With the focus the arrows move from sample to sample, Page Up and Page Down by a tenth, and Home and End to the ends. The result has `shown` while there is such a place. `line` is the line whose sample is nearest, `index` the place of the sample in your array, and `x` and `y` its values. `mark` is the marker there, or -1. `clicked` is true on a click, Enter or Space.
+
+The colors of the first four lines differ for color-blind readers too. The theme has six, then they start again. `color` sets your own.
+
+```mettle
+struct Sensor {
+  values: float64[600];
+  written: int64;
+}
+
+fn sensor_view(ui: MythicUi*, s: Sensor*) {
+  s->values[s->written % 600] = read_temperature();
+  s->written = s->written + 1;
+  var line: MythicGraphLine = mythic_graph_ring(&s->values[0], 600, s->written, 0.1);
+  line.name = "Temperature";
+  var ev: MythicGraphEvent = mythic_graph(ui, "sensor", &line, 1, { seconds: 30.0, unit: "°C" });
+  if (ev.clicked) { show_code_at(ev.x); }
+  mythic_request_frame_in(ui, 100);
+}
+```
+
+This view reads its sensor in every frame. An app that also draws for other reasons reads it by the clock, or when `mythic_wake` or `mythic_watch` tells that data came.
+
+A graph whose samples stay the same asks for no frame. While a live one moves, it asks for a frame per pixel. Where a pixel holds many samples, it shows the lowest and the highest.
+
+`mythic_sparkline` is a bare line for a table cell, 20 px high unless you set `height`. `seconds`, `y_min` and `y_max` work as above.
+
 ## Styled text
 
 ```mettle

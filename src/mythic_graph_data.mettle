@@ -1,0 +1,326 @@
+// what an app gives a graph, and how its samples are read
+import "mythic_base";
+import "mythic_types";
+
+// what the numbers of an axis are
+export const MYTHIC_GRAPH_NUMBER: int32 = 0;
+export const MYTHIC_GRAPH_BYTES: int32 = 1;    // KB, MB and GB of 1024
+export const MYTHIC_GRAPH_SECONDS: int32 = 2;
+
+const BIGGEST: float64 = 1.7976931348623157e308;
+const NEAR_STEPS: int32 = 8;
+const EDGE: float32 = 8.0;
+
+/// a line of samples in the app's memory, read until the frame is drawn. x never falls
+export struct MythicGraphLine {
+  name: string;
+  y: float64*;     // not a number for a missing sample
+  x: float64*;     // 0 for samples that are `step` apart
+  stride: int64;   // bytes from one sample to the next, 0 for 8
+  count: int64;
+  first: int64;    // place of the oldest sample
+  room: int64;     // places in the ring, 0 for a plain array
+  start: float64;  // x of the oldest sample, for lines without x
+  step: float64;   // 0 for 1
+  gap: float64;    // a longer way from sample to sample breaks the line, 0 for never
+  color: uint32;   // 0 for the theme's color of its place
+}
+
+/// a labelled vertical line
+export struct MythicGraphMark {
+  x: float64;
+  label: string;
+  color: uint32;   // 0 for gray
+}
+
+export struct MythicGraphOpts {
+  width: MythicSize;     // grows by default
+  height: MythicSize;    // 120 px by default
+  seconds: float64;      // follows the newest sample and shows this much, 0 for all samples
+  from: float64;         // shows this part when to > from, whatever seconds says
+  to: float64;
+  x_numbers: bool;       // x counts plain numbers, not seconds
+  kind: int32;           // MYTHIC_GRAPH_*, of the values
+  unit: string;          // of plain numbers
+  y_min: float64;        // fixed range when y_max > y_min
+  y_max: float64;
+  zero: bool;            // the range always reaches 0
+  marks: MythicGraphMark*;
+  mark_count: int32;
+  lit: bool;             // highlights the place from lit_from to lit_to
+  lit_from: float64;
+  lit_to: float64;
+}
+
+/// the part of x on screen in columns of one device px. Column k starts at k * size, so a sample
+/// stays with its neighbors while the graph scrolls
+export struct MythicGraphView {
+  first: int64;
+  size: float64;
+  w: int32;
+}
+
+/// x where the last column starts, which no sample on screen lies far beyond
+export fn mythic_graph_view_last(v: MythicGraphView) -> float64 {
+  return (float64)(v.first + (int64)v.w - 1) * v.size;
+}
+
+/// the samples of one column. x is in columns from the left edge
+export struct MythicGraphColumn {
+  at: int32;
+  cut: bool;       // not joined to the column before
+  first_x: float32;
+  last_x: float32;
+  first: float64;
+  last: float64;
+  lo: float64;
+  hi: float64;
+}
+
+export fn mythic_graph_valid(v: float64) -> bool { return v >= -BIGGEST && v <= BIGGEST; }
+
+/// a line over the last values of a ring. the app has written `written` values so far, each to
+/// place written % room, the first at x 0 and the others `step` apart
+export fn mythic_graph_ring(
+  values: float64*,
+  room: int64,
+  written: int64,
+  step: float64
+) -> MythicGraphLine {
+  var l: MythicGraphLine = { y: values, room: room, count: written, step: step };
+  if (written > room) {
+    l.count = room;
+    l.first = written % room;
+    l.start = (float64)(written - room) * step;
+  }
+  return l;
+}
+
+/// place of sample i in the app's array, 0 for the oldest
+export fn mythic_graph_slot(l: MythicGraphLine*, i: int64) -> int64 {
+  var at: int64 = l->first + i;
+  return if (l->room > 0 && at >= l->room) at - l->room else at;
+}
+
+fn value(base: float64*, stride: int64, slot: int64) -> float64 {
+  return *(float64*)((uint8*)base + slot * (if (stride > 0) stride else 8));
+}
+
+export fn mythic_graph_x(l: MythicGraphLine*, i: int64) -> float64 {
+  if (l->x == 0) { return l->start + (float64)i * (if (l->step > 0.0) l->step else 1.0); }
+  return value(l->x, l->stride, mythic_graph_slot(l, i));
+}
+
+export fn mythic_graph_y(l: MythicGraphLine*, i: int64) -> float64 {
+  return value(l->y, l->stride, mythic_graph_slot(l, i));
+}
+
+/// first sample in [from, end) at x or later, else end. guess is where to look first
+export fn mythic_graph_find(
+  l: MythicGraphLine*,
+  x: float64,
+  from: int64,
+  end: int64,
+  guess: int64
+) -> int64 {
+  var lo: int64 = from;
+  var hi: int64 = end;
+  var at: int64 = guess;
+  for i: int32 in 0..NEAR_STEPS {
+    if (at < lo) { at = lo; }
+    if (at >= hi) { at = hi; }
+    var before: bool = at == lo || mythic_graph_x(l, at - 1) < x;
+    var here: bool = at == hi || mythic_graph_x(l, at) >= x;
+    if (before && here) { return at; }
+    if (before) {
+      lo = at + 1;
+      at = at + 1;
+    } else {
+      hi = at - 1;
+      at = at - 1;
+    }
+  }
+  while (lo < hi) {
+    var mid: int64 = lo + (hi - lo) / 2;
+    if (mythic_graph_x(l, mid) < x) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/// first sample at x or later, else count
+export fn mythic_graph_at(l: MythicGraphLine*, x: float64) -> int64 {
+  var guess: int64 = l->count / 2;
+  if (l->x == 0) {
+    var step: float64 = if (l->step > 0.0) l->step else 1.0;
+    var f: float64 = (x - l->start) / step;
+    if (f <= 0.0) { return 0; }
+    if (f >= (float64)l->count) { return l->count; }
+    guess = mythic_ifloor64(f);
+  }
+  return mythic_graph_find(l, x, 0, l->count, guess);
+}
+
+/// the sample with a value nearest to x, -1 when there is none
+export fn mythic_graph_near(l: MythicGraphLine*, x: float64) -> int64 {
+  var right: int64 = mythic_graph_at(l, x);
+  var left: int64 = right - 1;
+  while (left >= 0 && !mythic_graph_valid(mythic_graph_y(l, left))) { left = left - 1; }
+  while (right < l->count && !mythic_graph_valid(mythic_graph_y(l, right))) { right = right + 1; }
+  if (left < 0) { return if (right < l->count) right else (int64)-1; }
+  if (right >= l->count) { return left; }
+  var nearer: bool = x - mythic_graph_x(l, left) < mythic_graph_x(l, right) - x;
+  return if (nearer) left else right;
+}
+
+// two loops, because each then takes four samples at a time. comparing skips what is not a number
+fn ends_run(p: float64*, n: int64, c: MythicGraphColumn*) {
+  var lo: float64 = c->lo;
+  var hi: float64 = c->hi;
+  for i: int64 in 0..n { if (p[i] < lo) { lo = p[i]; } }
+  for i: int64 in 0..n { if (p[i] > hi) { hi = p[i]; } }
+  c->lo = lo;
+  c->hi = hi;
+}
+
+fn ends_apart(p: uint8*, stride: int64, n: int64, c: MythicGraphColumn*) {
+  var q: uint8* = p;
+  for i: int64 in 0..n {
+    var v: float64 = *(float64*)q;
+    if (v < c->lo && v >= -BIGGEST) { c->lo = v; }
+    if (v > c->hi && v <= BIGGEST) { c->hi = v; }
+    q = q + stride;
+  }
+}
+
+fn ends_part(l: MythicGraphLine*, slot: int64, n: int64, c: MythicGraphColumn*) {
+  if (l->stride > 0 && l->stride != 8) {
+    ends_apart((uint8*)l->y + slot * l->stride, l->stride, n, c);
+    return;
+  }
+  var was: MythicGraphColumn = *c;
+  ends_run(l->y + slot, n, c);
+  if (mythic_graph_valid(c->lo) && mythic_graph_valid(c->hi)) { return; }
+  *c = was;
+  ends_apart((uint8*)(l->y + slot), 8, n, c);
+}
+
+fn ends_of(l: MythicGraphLine*, i: int64, j: int64, c: MythicGraphColumn*) {
+  var slot: int64 = mythic_graph_slot(l, i);
+  var n: int64 = j - i;
+  var run: int64 = if (l->room > 0 && l->room - slot < n) l->room - slot else n;
+  ends_part(l, slot, run, c);
+  if (run < n) { ends_part(l, 0, n - run, c); }
+}
+
+fn place(l: MythicGraphLine*, v: MythicGraphView, i: int64) -> float32 {
+  return (float32)(mythic_graph_x(l, i) / v.size - (float64)v.first);
+}
+
+// samples [i, j) as one column. false when all are missing
+fn reduce(
+  l: MythicGraphLine*,
+  v: MythicGraphView,
+  i: int64,
+  j: int64,
+  c: MythicGraphColumn*
+) -> bool {
+  var a: int64 = i;
+  var b: int64 = j - 1;
+  while (a < j && !mythic_graph_valid(mythic_graph_y(l, a))) { a = a + 1; }
+  if (a == j) { return false; }
+  while (!mythic_graph_valid(mythic_graph_y(l, b))) { b = b - 1; }
+  c->first_x = place(l, v, a);
+  c->last_x = if (b > a) place(l, v, b) else c->first_x;
+  c->first = mythic_graph_y(l, a);
+  c->last = mythic_graph_y(l, b);
+  c->lo = mythic_min64(c->first, c->last);
+  c->hi = mythic_max64(c->first, c->last);
+  if (b - a > 1) { ends_of(l, a + 1, b, c); }
+  return true;
+}
+
+fn lead(c: MythicGraphColumn*, x: float32, ax: float32, ay: float64, bx: float32, by: float64) {
+  var y: float64 = ay + (by - ay) * ((float64)(x - ax) / (float64)(bx - ax));
+  c->at = (int32)mythic_floorf(x);
+  c->first_x = x;
+  c->last_x = x;
+  c->first = y;
+  c->last = y;
+  c->lo = y;
+  c->hi = y;
+}
+
+// the sample before the left edge and the one after the right only lead the line to the edge
+fn trim(v: MythicGraphView, cols: MythicGraphColumn*, count: int32) -> int32 {
+  var n: int32 = count;
+  if (n > 0 && cols[n - 1].at >= v.w) {
+    var z: MythicGraphColumn* = &cols[n - 1];
+    var far: float32 = (float32)v.w + EDGE;
+    if (z->cut || n == 1) {
+      n = n - 1;
+    } else if (z->first_x > far) {
+      var y: MythicGraphColumn* = &cols[n - 2];
+      lead(z, far, y->last_x, y->last, z->first_x, z->first);
+    }
+  }
+  if (n > 0 && cols[0].at < 0) {
+    var a: MythicGraphColumn* = &cols[0];
+    if (n == 1 || cols[1].cut) {
+      for i: int32 in 1..n { cols[i - 1] = cols[i]; }
+      n = n - 1;
+    } else if (a->last_x < -EDGE) {
+      lead(a, -EDGE, a->last_x, a->last, cols[1].first_x, cols[1].first);
+    }
+  }
+  return n;
+}
+
+// dividing can round across the edge of a column
+fn column_at(x: float64, size: float64) -> int64 {
+  var k: int64 = mythic_ifloor64(x / size);
+  if ((float64)(k + 1) * size <= x) { return k + 1; }
+  return if ((float64)k * size > x) k - 1 else k;
+}
+
+fn far_column(k: int64) -> int32 {
+  if (k < -1000000) { return -1000000; }
+  return if (k > 1000000) 1000000 else (int32)k;
+}
+
+/// writes the columns that hold samples to cols, which has room for v.w + 3, and returns how many
+export fn mythic_graph_columns(
+  l: MythicGraphLine*,
+  v: MythicGraphView,
+  cols: MythicGraphColumn*
+) -> int32 {
+  if (l->count <= 0 || l->y == 0) { return 0; }
+  var i: int64 = mythic_graph_at(l, (float64)v.first * v.size) - 1;
+  if (i < 0) { i = 0; }
+  var last: int64 = mythic_graph_at(l, (float64)(v.first + (int64)v.w) * v.size);
+  var end: int64 = if (last < l->count) last + 1 else last;
+  var n: int32 = 0;
+  var cut: bool = true;
+  var before: float64 = 0.0;
+  var many: int64 = 1;
+  while (i < end) {
+    var k: int64 = column_at(mythic_graph_x(l, i), v.size);
+    var j: int64 = mythic_graph_find(l, (float64)(k + 1) * v.size, i + 1, end, i + many);
+    many = j - i;
+    if (!mythic_graph_valid(mythic_graph_y(l, i))) { cut = true; }
+    if (l->gap > 0.0 && mythic_graph_x(l, i) - before > l->gap) { cut = true; }
+    if (n < v.w + 3 && reduce(l, v, i, j, &cols[n])) {
+      cols[n].at = far_column(k - v.first);
+      cols[n].cut = cut;
+      cut = false;
+      n = n + 1;
+    }
+    if (!mythic_graph_valid(mythic_graph_y(l, j - 1))) { cut = true; }
+    before = mythic_graph_x(l, j - 1);
+    i = j;
+  }
+  return trim(v, cols, n);
+}

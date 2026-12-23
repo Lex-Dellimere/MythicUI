@@ -1,0 +1,247 @@
+// the values at one place of a graph, in a small box beside it
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_graph_data";
+import "mythic_graph_axis";
+import "mythic_graph_trace";
+import "mythic_graph_frame";
+
+const PAD_X: float32 = 8.0;
+const PAD_Y: float32 = 4.0;
+const ROW: float32 = 16.0;
+const BETWEEN: float32 = 12.0;   // a name and its value, and two columns of them
+const AWAY: float32 = 10.0;      // from the vertical line
+const POINT: float32 = 3.0;
+
+struct Row {
+  name: string;
+  value: string;
+  color: uint32;
+  missing: bool;
+  at: MythicVec2;  // logical px
+}
+
+struct Box {
+  rows: Row*;
+  n: int32;
+  head: string;      // the time
+  mark: string;      // marker's label after it
+  high: int32;       // rows per column
+  across: int32;     // columns
+  name_w: float32;
+  value_w: float32;
+  head_w: float32;
+  size: MythicVec2;
+}
+
+/// the color a theme has for line i
+export fn mythic_graph_palette(t: MythicTheme*, i: int32) -> uint32 {
+  if (t->dark) { return DARK[i % 6]; }
+  return LIGHT[i % 6];
+}
+
+export fn mythic_graph_color(g: MythicGraph*, i: int32) -> uint32 {
+  if (g->lines[i].color != 0) { return g->lines[i].color; }
+  return mythic_graph_palette(g->theme, i);
+}
+
+// any two of the first four differ for color-blind readers, and each is readable as text
+const LIGHT: uint32[6] = [0xFF3A5CE9, 0xFFB8470B, 0xFF007A55, 0xFFA8238F, 0xFF7A6400, 0xFF7E4FC4];
+const DARK: uint32[6] = [0xFF6D8CFF, 0xFFEA762C, 0xFF1AB58B, 0xFFDF62C4, 0xFFB39A2E, 0xFFA57BE8];
+
+/// x in logical px
+export fn mythic_graph_x_px(g: MythicGraph*, x: float64) -> float32 {
+  var part: float64 = (x / g->view.size - (float64)g->view.first) / (float64)g->view.w;
+  return g->plot.x + (float32)part * g->plot.w;
+}
+
+fn y_px(p: MythicPainter*, g: MythicGraph*, y: float64) -> float32 {
+  return mythic_graph_y_px(&g->scale, y) / p->scale;
+}
+
+// a line has a value at x up to one sample beyond its ends
+fn covers(l: MythicGraphLine*, x: float64) -> bool {
+  if (l->count == 0) { return false; }
+  var end: int64 = l->count - 1;
+  if (end == 0) { return mythic_graph_x(l, 0) == x; }
+  var before: float64 = mythic_graph_x(l, 1) - mythic_graph_x(l, 0);
+  var after: float64 = mythic_graph_x(l, end) - mythic_graph_x(l, end - 1);
+  return x >= mythic_graph_x(l, 0) - before && x <= mythic_graph_x(l, end) + after;
+}
+
+// the sample of line i nearest to the read-out, -1 when that one is missing
+fn sample_of(g: MythicGraph*, i: int32) -> int64 {
+  if (i == g->spot.line) { return g->spot.index; }
+  var l: MythicGraphLine* = &g->lines[i];
+  if (!covers(l, g->spot.x)) { return -1; }
+  var right: int64 = mythic_graph_at(l, g->spot.x);
+  var left: int64 = right - 1;
+  if (right >= l->count) { right = left; }
+  if (left < 0) { left = right; }
+  var nearer: bool =
+      g->spot.x - mythic_graph_x(l, left) < mythic_graph_x(l, right) - g->spot.x;
+  var at: int64 = if (nearer) left else right;
+  return if (mythic_graph_valid(mythic_graph_y(l, at))) at else (int64)-1;
+}
+
+// x of the read-out, in as many digits as tell its sample from the next
+fn time_text(ui: MythicUi*, g: MythicGraph*) -> string {
+  var l: MythicGraphLine* = &g->lines[g->spot.line];
+  var i: int64 = g->spot.index;
+  var apart: float64 = 0.0;
+  if (i > 0) { apart = g->spot.x - mythic_graph_x(l, i - 1); }
+  if (i + 1 < l->count) {
+    var after: float64 = mythic_graph_x(l, i + 1) - g->spot.x;
+    apart = if (apart > 0.0) mythic_min64(apart, after) else after;
+  }
+  if (apart <= 0.0) { apart = g->view.size; }
+  var kind: int32 = if (g->o.x_numbers) MYTHIC_GRAPH_NUMBER else MYTHIC_GRAPH_SECONDS;
+  var end: float64 = mythic_graph_view_last(g->view);
+  var u: MythicGraphUnit = mythic_graph_unit_for(kind, mythic_abs64(end));
+  if (g->o.x_numbers) { u = mythic_graph_unit_for(kind, 0.0); }
+  var digits: int32 = mythic_graph_decimals_for(apart / u.div);
+  return mythic_graph_full_text(ui->arena, g->spot.x, &u, digits, u.name);
+}
+
+export fn mythic_graph_say(ui: MythicUi*, g: MythicGraph*, v: float64) -> string {
+  var width: float64 = g->scale.hi - g->scale.lo;
+  return mythic_graph_value_text(ui->arena, g->o.kind, v, width, g->whole, g->o.unit);
+}
+
+fn fill(ui: MythicUi*, p: MythicPainter*, g: MythicGraph*, b: Box*) {
+  var plain: MythicTextStyle = g->theme->type.caption;
+  var digits: MythicTextStyle = mythic_graph_digits(g);
+  b->rows = (Row*)mythic_arena_alloc_zero(ui->arena, (int64)g->n * sizeof(Row));
+  b->n = g->n;
+  for i: int32 in 0..g->n {
+    var w: Row* = &b->rows[i];
+    var at: int64 = sample_of(g, i);
+    w->missing = at < 0;
+    w->color = mythic_graph_color(g, i);
+    w->value = "none";
+    if (g->n > 1) { w->name = g->lines[i].name; }
+    if (!w->missing) {
+      var y: float64 = mythic_graph_y(&g->lines[i], at);
+      w->value = mythic_graph_say(ui, g, y);
+      w->at.x = mythic_graph_x_px(g, mythic_graph_x(&g->lines[i], at));
+      w->at.y = y_px(p, g, y);
+    }
+    b->name_w = mythic_maxf(b->name_w, mythic_text_size(ui, w->name, plain).x);
+    b->value_w = mythic_maxf(b->value_w, mythic_text_size(ui, w->value, digits).x);
+  }
+  b->head = time_text(ui, g);
+  b->head_w = mythic_text_size(ui, b->head, digits).x;
+  if (g->mark >= 0) { b->mark = g->o.marks[g->mark].label; }
+}
+
+fn column_w(b: Box*) -> float32 {
+  return b->name_w + b->value_w + (if (b->name_w > 0.0) BETWEEN else 0.0);
+}
+
+// one line has its value beside the time, more have a row each below it
+fn measure(ui: MythicUi*, g: MythicGraph*, b: Box*, widest: float32) {
+  var mark_w: float32 = 0.0;
+  if (b->mark.length > 0) {
+    mark_w = BETWEEN + mythic_text_size(ui, b->mark, g->theme->type.caption).x;
+  }
+  if (b->n == 1) {
+    b->size.x = 2.0 * PAD_X + b->head_w + BETWEEN + b->value_w + mark_w;
+    b->size.y = 2.0 * PAD_Y + ROW;
+    b->size.x = mythic_minf(mythic_ceilf(b->size.x), widest);
+    return;
+  }
+  b->high = mythic_maxi(1, (int32)((g->box.h - 2.0 * PAD_Y) / ROW) - 1);
+  b->high = mythic_mini(b->high, b->n);
+  b->across = (b->n + b->high - 1) / b->high;
+  var gaps: float32 = (float32)(b->across - 1) * BETWEEN;
+  var free: float32 = (widest - 2.0 * PAD_X - gaps) / (float32)b->across;
+  if (column_w(b) > free) {
+    b->name_w = mythic_maxf(0.0, b->name_w - (column_w(b) - free));
+  }
+  var inner: float32 = mythic_maxf(
+    (float32)b->across * column_w(b) + gaps,
+    b->head_w + mark_w
+  );
+  b->size.x = mythic_minf(mythic_ceilf(2.0 * PAD_X + inner), widest);
+  b->size.y = 2.0 * PAD_Y + (float32)(b->high + 1) * ROW;
+}
+
+// numbers sit right in their cell, x is its right edge
+fn number(
+  ui: MythicUi*,
+  p: MythicPainter*,
+  g: MythicGraph*,
+  s: string,
+  right: float32,
+  top: float32,
+  color: uint32
+) {
+  var style: MythicTextStyle = mythic_graph_digits(g);
+  var x: float32 = right - mythic_text_size(ui, s, style).x;
+  var base: float32 = mythic_paint_control_baseline(p, style, top, ROW);
+  mythic_paint_text_baseline(p, s, style, x, base, color);
+}
+
+fn write_rows(ui: MythicUi*, p: MythicPainter*, g: MythicGraph*, b: Box*, at: MythicRect) {
+  var c: MythicColors* = &g->theme->colors;
+  var caption: MythicTextStyle = g->theme->type.caption;
+  var x: float32 = at.x + PAD_X;
+  var y: float32 = at.y + PAD_Y;
+  number(ui, p, g, b->head, x + b->head_w, y, c->text_secondary);
+  var after: float32 = x + b->head_w + BETWEEN;
+  if (b->n == 1) {
+    number(ui, p, g, b->rows[0].value, after + b->value_w, y, c->text_primary);
+    after = after + b->value_w + BETWEEN;
+  }
+  var note: MythicRect = { x: after, y: y, w: at.x + at.w - PAD_X - after, h: ROW };
+  if (b->mark.length > 0) { mythic_paint_text_row(p, b->mark, caption, note, c->text_secondary); }
+  if (b->n == 1) { return; }
+  for i: int32 in 0..b->n {
+    var w: Row* = &b->rows[i];
+    var left: float32 = x + (float32)(i / b->high) * (column_w(b) + BETWEEN);
+    var top: float32 = y + (float32)(i % b->high + 1) * ROW;
+    var name: MythicRect = { x: left, y: top, w: b->name_w + 1.0, h: ROW };
+    mythic_paint_text_row(p, w->name, caption, name, w->color);
+    var tone: uint32 = if (w->missing) c->text_tertiary else c->text_primary;
+    var right: float32 = if (b->across == 1) at.x + at.w - PAD_X else left + column_w(b);
+    number(ui, p, g, w->value, right, top, tone);
+  }
+}
+
+/// the vertical line, a point on each line and the box beside them
+export fn mythic_graph_readout(ui: MythicUi*, p: MythicPainter*, g: MythicGraph*) {
+  var c: MythicColors* = &g->theme->colors;
+  var b: Box;
+  fill(ui, p, g, &b);
+  var x: float32 = mythic_graph_x_px(g, g->spot.x);
+  var hair: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
+  var line: MythicRect = { x: x - hair * 0.5, y: g->plot.y, w: hair, h: g->plot.h };
+  var square: MythicCorners;
+  mythic_paint_fill(p, line, square, c->border_control);
+  var left: float32 = x;
+  var right: float32 = x;
+  for i: int32 in 0..b.n {
+    var w: Row* = &b.rows[i];
+    if (w->missing || w->at.x < g->plot.x - 1.0 || w->at.x > g->plot.x + g->plot.w + 1.0) {
+      continue;
+    }
+    mythic_paint_circle(p, w->at, POINT + 1.0, c->bg_surface);
+    mythic_paint_circle(p, w->at, POINT, w->color);
+    left = mythic_minf(left, w->at.x);
+    right = mythic_maxf(right, w->at.x);
+  }
+  var room_l: float32 = left - AWAY - g->box.x;
+  var room_r: float32 = g->box.x + g->box.w - right - AWAY;
+  measure(ui, g, &b, mythic_maxf(room_l, room_r));
+  var at: MythicRect = { x: right + AWAY, y: g->plot.y, w: b.size.x, h: b.size.y };
+  if (b.size.x > room_r) { at.x = left - AWAY - b.size.x; }
+  at.y = mythic_minf(at.y, g->box.y + g->box.h - at.h);
+  at.y = mythic_maxf(at.y, g->box.y);
+  var radius: MythicCorners = mythic_radius(g->theme->radius.sm);
+  mythic_paint_fill(p, at, radius, c->bg_surface_raised);
+  mythic_paint_stroke(p, at, radius, 1.0, c->border_strong);
+  write_rows(ui, p, g, &b, at);
+}

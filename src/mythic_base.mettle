@@ -356,6 +356,14 @@ export fn mythic_truncf(x: float32) -> float32 {
   return mythic_floorf(x);
 }
 export fn mythic_iround(x: float32) -> int32 { return (int32)mythic_roundf(x); }
+export fn mythic_abs64(x: float64) -> float64 { return if (x < 0.0) -x else x; }
+export fn mythic_min64(a: float64, b: float64) -> float64 { return if (a < b) a else b; }
+export fn mythic_max64(a: float64, b: float64) -> float64 { return if (a > b) a else b; }
+/// whole number at or below x, for |x| under 9e18
+export fn mythic_ifloor64(x: float64) -> int64 {
+  var i: int64 = (int64)x;
+  return if ((float64)i > x) i - 1 else i;
+}
 
 /// bit trick reciprocal sqrt and 2 Newton steps. 0 for x <= 0.
 export fn mythic_sqrtf(x: float32) -> float32 {

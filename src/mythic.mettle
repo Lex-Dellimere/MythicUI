@@ -50,4 +50,7 @@ import "mythic_w_menubar";
 import "mythic_w_select";
 import "mythic_w_dialog";
 import "mythic_w_files";
+import "mythic_graph_data";
+import "mythic_w_graph";
+import "mythic_w_sparkline";
 import "mythic_app";

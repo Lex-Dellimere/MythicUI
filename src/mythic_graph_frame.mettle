@@ -1,0 +1,289 @@
+// where a graph's plot is, which part of x it shows and how its ranges move
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_graph_data";
+import "mythic_graph_axis";
+import "mythic_graph_trace";
+
+export const MYTHIC_GRAPH_GAP: float32 = 8.0;          // between the numbers and the plot
+const HEADER: float32 = 22.0;
+const FOOT: float32 = 20.0;
+const EDGE: float32 = 4.0;                // room for a point at the right edge
+const BARE: float32 = 8.0;                // half a number, where there is no header or foot
+const GLIDE_MOST: int64 = 250000;         // us
+const GLIDE_LEAST: int64 = 34000;         // samples of every frame need no gliding
+const SPARE: int64 = 1200000;             // us a smaller range waits
+const SHRINK_TAU: float32 = 90000.0;      // us
+const FRAME_MS: int32 = 16;
+
+/// a sample of the graph
+export struct MythicGraphSpot {
+  line: int32;
+  index: int64;  // 0 for the oldest
+  x: float64;
+  y: float64;
+}
+
+export struct MythicGraph {
+  id: uint64;
+  lines: MythicGraphLine*;
+  n: int32;
+  o: MythicGraphOpts;
+  theme: MythicTheme*;
+  live: bool;                     // follows the newest sample
+  shown: bool;                    // the read-out is at spot
+  spot: MythicGraphSpot;
+  mark: int32;                    // marker at the read-out, -1 for none
+  focus: float32;
+  box: MythicRect;                // logical px
+  plot: MythicRect;               // logical px, on whole device px
+  scale: MythicGraphScale;
+  view: MythicGraphView;
+  cols: MythicGraphColumn**;      // per line
+  counts: int32*;
+  ticks: MythicGraphTicks;
+  whole: bool;                    // every value on screen is a whole number
+}
+
+/// other for a size the app left out
+export fn mythic_graph_size_or(s: MythicSize, other: MythicSize) -> MythicSize {
+  return if (s.mode == MYTHIC_FIT && s.value == 0.0) other else s;
+}
+
+export fn mythic_graph_state(ui: MythicUi*, id: uint64) -> MythicGraphState* {
+  var st: MythicGraphState* = mythic_map_get<MythicGraphState>(&ui->graphs, id, true);
+  st->last_frame = ui->frame;
+  return st;
+}
+
+/// the oldest and the newest x, 0 without samples
+export fn mythic_graph_ends(g: MythicGraph*) -> MythicGraphRange {
+  var r: MythicGraphRange;
+  var none: bool = true;
+  for i: int32 in 0..g->n {
+    var l: MythicGraphLine* = &g->lines[i];
+    if (l->count <= 0) { continue; }
+    var from: float64 = mythic_graph_x(l, 0);
+    var to: float64 = mythic_graph_x(l, l->count - 1);
+    r.lo = if (none) from else mythic_min64(r.lo, from);
+    r.hi = if (none) to else mythic_max64(r.hi, to);
+    none = false;
+  }
+  return r;
+}
+
+fn edge_now(st: MythicGraphState*, now: int64) -> float64 {
+  var gone: int64 = now - st->edge_us;
+  if (gone >= st->edge_len) { return st->edge_to; }
+  return st->edge_from
+      + (st->edge_to - st->edge_from) * ((float64)gone / (float64)st->edge_len);
+}
+
+/// starts moving the right edge to the newest sample, over the time since the one before came
+export fn mythic_graph_follow(ui: MythicUi*, g: MythicGraph*, st: MythicGraphState*) {
+  if (!g->live) { return; }
+  var newest: float64 = mythic_graph_ends(g).hi;
+  if (st->drawn && newest == st->edge_to) { return; }
+  var now: int64 = ui->time_us;
+  var from: float64 = edge_now(st, now);
+  var wait: int64 = now - st->edge_us;
+  if (wait > GLIDE_MOST) { wait = GLIDE_MOST; }
+  var jumps: bool = newest < from || newest - from > g->o.seconds * 0.5;
+  if (!st->drawn || jumps || wait < GLIDE_LEAST || mythic_reduced_motion(ui)) { wait = 0; }
+  st->edge_from = from;
+  st->edge_to = newest;
+  st->edge_us = now;
+  st->edge_len = wait;
+}
+
+/// both ends lie in a column of the view, wherever the columns fall
+export fn mythic_graph_view_between(from: float64, to: float64, w: int32) -> MythicGraphView {
+  var steps: float64 = (float64)mythic_maxi(1, w - 1);
+  var v: MythicGraphView = { size: (if (to > from) to - from else 1.0) / steps, w: w };
+  v.first = mythic_ifloor64(from / v.size);
+  return v;
+}
+
+/// w is the width of the plot in device px
+export fn mythic_graph_view(
+  ui: MythicUi*,
+  g: MythicGraph*,
+  st: MythicGraphState*,
+  w: int32
+) -> MythicGraphView {
+  if (g->o.to > g->o.from) { return mythic_graph_view_between(g->o.from, g->o.to, w); }
+  if (!g->live) {
+    var all: MythicGraphRange = mythic_graph_ends(g);
+    return mythic_graph_view_between(all.lo, all.hi, w);
+  }
+  var v: MythicGraphView = { size: g->o.seconds / (float64)w, w: w };
+  v.first = mythic_ifloor64(edge_now(st, ui->time_us) / v.size) - (int64)w + 1;
+  return v;
+}
+
+/// asks for the frame in which the right edge reaches the next column
+export fn mythic_graph_glide(ui: MythicUi*, g: MythicGraph*, st: MythicGraphState*) {
+  var now: int64 = ui->time_us;
+  if (!g->live || g->o.to > g->o.from || now - st->edge_us >= st->edge_len) { return; }
+  var size: float64 = g->view.size;
+  var next: float64 = (float64)(mythic_ifloor64(edge_now(st, now) / size) + 1) * size;
+  if (next > st->edge_to) { return; }
+  var part: float64 = (next - st->edge_from) / (st->edge_to - st->edge_from);
+  var due: int64 = st->edge_us + (int64)(part * (float64)st->edge_len) - now;
+  mythic_request_frame_in(ui, mythic_maxi(FRAME_MS, (int32)(due / 1000) + 1));
+}
+
+fn has_header(g: MythicGraph*) -> bool {
+  if (g->box.h < 72.0) { return false; }
+  if (g->o.unit.length > 0 || g->o.kind != MYTHIC_GRAPH_NUMBER) { return true; }
+  for i: int32 in 0..g->n { if (g->lines[i].name.length > 0) { return true; } }
+  return false;
+}
+
+export fn mythic_graph_has_foot(g: MythicGraph*) -> bool { return g->box.h >= 56.0; }
+
+fn place(p: MythicPainter*, g: MythicGraph*, gutter: float32) {
+  var k: float32 = p->scale;
+  var b: MythicRect = g->box;
+  var top: float32 = if (has_header(g)) HEADER else BARE;
+  var foot: float32 = if (mythic_graph_has_foot(g)) FOOT else BARE;
+  var x0: float32 = mythic_roundf((b.x + gutter) * k);
+  var y0: float32 = mythic_roundf((b.y + top) * k);
+  var x1: float32 = mythic_roundf((b.x + b.w - EDGE) * k);
+  var y1: float32 = mythic_roundf((b.y + b.h - foot) * k);
+  var area: MythicRect = {
+    x: x0,
+    y: y0,
+    w: mythic_maxf(1.0, x1 - x0),
+    h: mythic_maxf(1.0, y1 - y0)
+  };
+  g->scale.area = area;
+  g->plot.x = area.x / k;
+  g->plot.y = area.y / k;
+  g->plot.w = area.w / k;
+  g->plot.h = area.h / k;
+}
+
+fn is_whole(v: float64) -> bool {
+  return mythic_abs64(v) < 9e15 && (float64)(int64)v == v;
+}
+
+// reads the samples on screen and returns the lowest and highest, or 0 to 1 without any
+fn read(ui: MythicUi*, g: MythicGraph*) -> MythicGraphRange {
+  var r: MythicGraphRange = { lo: 0.0, hi: 1.0 };
+  var none: bool = true;
+  var seen: bool = false;
+  var room: int64 = (int64)(g->view.w + 3) * sizeof(MythicGraphColumn);
+  g->whole = g->o.kind == MYTHIC_GRAPH_NUMBER;
+  for i: int32 in 0..g->n {
+    var cols: MythicGraphColumn* = (MythicGraphColumn*)mythic_arena_alloc(ui->arena, room);
+    g->cols[i] = cols;
+    g->counts[i] = mythic_graph_columns(&g->lines[i], g->view, cols);
+    for k: int32 in 0..g->counts[i] {
+      var c: MythicGraphColumn* = &cols[k];
+      r.lo = if (none) c->lo else mythic_min64(r.lo, c->lo);
+      r.hi = if (none) c->hi else mythic_max64(r.hi, c->hi);
+      none = false;
+      if (!g->whole || c->at < 0 || c->at >= g->view.w) { continue; }
+      seen = true;
+      g->whole = is_whole(c->lo) && is_whole(c->hi) && is_whole(c->first) && is_whole(c->last);
+    }
+  }
+  g->whole = g->whole && seen;
+  if (g->o.zero) {
+    r.lo = mythic_min64(r.lo, 0.0);
+    r.hi = mythic_max64(r.hi, 0.0);
+  }
+  return r;
+}
+
+// grows at once, and shrinks after a while
+fn move_range(ui: MythicUi*, g: MythicGraph*, st: MythicGraphState*, want: MythicGraphRange) {
+  var now: int64 = ui->time_us;
+  if (!st->drawn || want.lo < st->lo) { st->lo = want.lo; }
+  if (!st->drawn || want.hi > st->hi) { st->hi = want.hi; }
+  if (st->lo == want.lo && st->hi == want.hi) {
+    st->spare_us = 0;
+    return;
+  }
+  if (st->spare_us == 0) { st->spare_us = now; }
+  var due: int64 = st->spare_us + SPARE;
+  if (now < due) {
+    mythic_request_frame_in(ui, (int32)((due - now) / 1000) + 1);
+    return;
+  }
+  var gone: int64 = now - (if (st->paint_us > due) st->paint_us else due);
+  var k: float64 = 1.0 - mythic_expf(-mythic_minf((float32)gone, 50000.0) / SHRINK_TAU);
+  if (mythic_reduced_motion(ui)) { k = 1.0; }
+  st->lo = st->lo + (want.lo - st->lo) * k;
+  st->hi = st->hi + (want.hi - st->hi) * k;
+  var near: float64 = (want.hi - want.lo) * 0.5 / (float64)g->scale.area.h;
+  if (want.lo - st->lo < near && st->hi - want.hi < near) {
+    st->lo = want.lo;
+    st->hi = want.hi;
+    st->spare_us = 0;
+    return;
+  }
+  mythic_request_frame_in(ui, FRAME_MS);
+}
+
+export fn mythic_graph_digits(g: MythicGraph*) -> MythicTextStyle {
+  var s: MythicTextStyle = g->theme->type.caption;
+  s.flags = MYTHIC_TEXT_TABULAR;
+  return s;
+}
+
+export fn mythic_graph_tick_text(ui: MythicUi*, g: MythicGraph*, i: int32) -> string {
+  var v: float64 = mythic_graph_tick_at(&g->ticks, i);
+  return mythic_graph_number_text(ui->arena, v, &g->ticks.unit, g->ticks.decimals);
+}
+
+fn numbers_width(ui: MythicUi*, g: MythicGraph*) -> float32 {
+  var w: float32 = 0.0;
+  for i: int32 in 0..g->ticks.n {
+    var text: string = mythic_graph_tick_text(ui, g, i);
+    w = mythic_maxf(w, mythic_text_size(ui, text, mythic_graph_digits(g)).x);
+  }
+  return mythic_minf(mythic_ceilf(w) + MYTHIC_GRAPH_GAP, g->box.w * 0.5);
+}
+
+/// fills g for this frame. A wider or narrower column of numbers moves the plot, which then reads
+/// its samples again
+export fn mythic_graph_lay_out(
+  ui: MythicUi*,
+  p: MythicPainter*,
+  g: MythicGraph*,
+  st: MythicGraphState*
+) {
+  var fixed: bool = g->o.y_max > g->o.y_min;
+  for turn: int32 in 0..3 {
+    place(p, g, st->gutter);
+    g->view = mythic_graph_view(ui, g, st, (int32)g->scale.area.w);
+    var data: MythicGraphRange = read(ui, g);
+    var most: int32 = mythic_graph_steps_in(g->plot.h);
+    if (fixed) {
+      st->lo = g->o.y_min;
+      st->hi = g->o.y_max;
+      st->spare_us = 0;
+    } else {
+      var kind: int32 = g->o.kind;
+      move_range(
+        ui,
+        g,
+        st,
+        mythic_graph_round_out(kind, data.lo, data.hi, most, g->whole)
+      );
+    }
+    st->paint_us = ui->time_us;
+    g->ticks = mythic_graph_ticks(g->o.kind, st->lo, st->hi, most, g->whole);
+    var gutter: float32 = numbers_width(ui, g);
+    if (gutter == st->gutter || (gutter < st->gutter && st->spare_us != 0)) { break; }
+    st->gutter = gutter;
+  }
+  g->scale.lo = st->lo;
+  g->scale.hi = st->hi;
+}
