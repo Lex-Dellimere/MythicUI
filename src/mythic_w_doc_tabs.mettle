@@ -83,26 +83,33 @@ fn tab_id(strip: Strip*, tab_index: int32) -> uint64 {
   return mythic_hash_u64(strip->id, if (own != 0) own else (uint64)tab_index + 1);
 }
 
-fn label_style(ui: MythicUi*) -> MythicTextStyle {
-  var style: MythicTextStyle = mythic_theme(ui)->type.label;
-  style.flags = MYTHIC_TEXT_ELLIPSIS;
+fn label_style(ui: MythicUi*, in_front: bool) -> MythicTextStyle {
+  var type: MythicTypeScale* = &mythic_theme(ui)->type;
+  var strong: bool = in_front && type->label_strong.size > 0.0;
 
-  return style;
+  return if (strong) type->label_strong else type->label;
+}
+
+// in the wider of both styles, so that a tab keeps its width when it comes to the front
+fn text_width(ui: MythicUi*, label: string) -> float32 {
+  var width: float32 = mythic_text_size(ui, label, label_style(ui, false)).x;
+
+  if (mythic_theme(ui)->type.label_strong.size <= 0.0) {
+    return width;
+  }
+
+  return mythic_maxf(width, mythic_text_size(ui, label, label_style(ui, true)).x);
 }
 
 /// width of a tab with this label
 export fn mythic_doc_tab_width(ui: MythicUi*, label: string) -> float32 {
-  var text: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
-  text = mythic_clampf(text, LABEL_MIN, LABEL_MAX);
+  var text: float32 = mythic_clampf(text_width(ui, label), LABEL_MIN, LABEL_MAX);
 
   return mythic_ceilf(AROUND + text);
 }
 
 fn is_cut(ui: MythicUi*, strip: Strip*, tab_index: int32) -> bool {
-  var label: string = strip->tabs[tab_index].label;
-  var whole: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
-
-  return whole > strip->room[tab_index].name;
+  return text_width(ui, strip->tabs[tab_index].label) > strip->room[tab_index].name;
 }
 
 fn sum_widths(strip: Strip*) {
@@ -390,7 +397,9 @@ fn tab_node(
   out.r = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
   mythic_focusable_group(ui, id, MYTHIC_FOCUS_WANTS_ARROWS, strip->id, (int64)tab_index, selected);
   mythic_box_begin(ui, { width: mythic_grow() });
-  mythic_text(ui, label, label_style(ui), label_color(colors, &state));
+  var style: MythicTextStyle = label_style(ui, selected);
+  style.flags = MYTHIC_TEXT_ELLIPSIS;
+  mythic_text(ui, label, style, label_color(colors, &state));
   mythic_end(ui);
   var hot: bool = !state.away && (out.r.hovered || state.lifted);
   var close: MythicResp;

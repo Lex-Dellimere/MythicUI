@@ -84,6 +84,7 @@ export struct MythicTypeScale {
   heading: MythicTextStyle;
   display: MythicTextStyle;
   mono: MythicTextStyle;
+  label_strong: MythicTextStyle;    // of the document tab in front, as label while its size is 0
 }
 
 // full = height/2
