@@ -150,6 +150,79 @@ export fn mythic_ctx_window_focus(ui: MythicUi*, window_slot: int32) {
   }
 }
 
+// where a window keeps its widget with the keyboard and the caret in it
+struct FocusPlace {
+  id: uint64*;
+  edit: MythicEditState*;
+}
+
+// 0 for the main window, and no id for a slot nobody has
+fn focus_place(ui: MythicUi*, window_slot: int32) -> FocusPlace {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  var place: FocusPlace;
+
+  if (window_slot == ui->key_window) {
+    place.id = &ui->focus_id;
+    place.edit = &ui->edit;
+  } else if (window_slot == 0) {
+    place.id = &ui->main_focus;
+    place.edit = &ui->main_edit;
+  } else if (window != 0) {
+    place.id = &window->focus_id;
+    place.edit = &window->edit;
+  }
+
+  return place;
+}
+
+// the window a widget was drawn in, or otherwise when it was not
+fn slot_drawn_in(ui: MythicUi*, id: uint64, otherwise: int32) -> int32 {
+  for i: int64 in 0..ui->focus_cur->len {
+    if (ui->focus_cur->data[i].id == id) {
+      return ui->focus_cur->data[i].window;
+    }
+  }
+
+  return otherwise;
+}
+
+// a window forgets the widget that left it. the one it is in gives it the keyboard, unless the user
+// types in another widget there
+fn follow_from(ui: MythicUi*, window_slot: int32) {
+  var from: FocusPlace = focus_place(ui, window_slot);
+  var now_in: int32 = slot_drawn_in(ui, *from.id, window_slot);
+  var to: FocusPlace = focus_place(ui, now_in);
+  var none: MythicEditState;
+
+  if (*from.id == (uint64)0 || now_in == window_slot || to.id == 0) {
+    return;
+  }
+
+  if (now_in == ui->key_window && *to.id != (uint64)0) {
+    mythic_ctx_edit_free(from.edit);
+  } else {
+    mythic_ctx_edit_free(to.edit);
+    *to.edit = *from.edit;
+    *to.id = *from.id;
+  }
+
+  *from.edit = none;
+  *from.id = 0;
+}
+
+/// takes the keyboard along with widgets that moved to another window, as with a dock panel
+export fn mythic_ctx_window_follow_focus(ui: MythicUi*) {
+  if (ui->windows.len == 0) {
+    return;
+  }
+
+  follow_from(ui, 0);
+
+  for i: int64 in 0..ui->windows.len {
+    follow_from(ui, ui->windows.data[i]->slot);
+  }
+}
+
 /// frees the undo steps
 export fn mythic_ctx_edit_free(edit: MythicEditState*) {
   var none: MythicEditState;

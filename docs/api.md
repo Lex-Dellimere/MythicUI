@@ -422,7 +422,7 @@ if (app->shows_log) {
 }
 ```
 
-`MythicWindowOpts` also has `min_width`, `min_height`, `box` for the layout of the content, and `placed` with `x` and `y` to open it at a place on the screen. The window stays above the main one and goes with it. All windows share the state, the scale and the frame function, and each keeps its own widget with the keyboard. The CPU renderer draws the extra ones.
+`MythicWindowOpts` also has `min_width`, `min_height`, `box` for the layout of the content, and `placed` with `x` and `y` to open it at a place on the screen. The window stays above the main one and goes with it. All windows share the state, the scale and the frame function, and each keeps its own widget with the keyboard. The CPU renderer draws the extra ones. Each window remembers which widget had the keyboard. A widget that moves to another window, as in a dock panel, takes the keyboard and its caret along.
 
 `mythic_window_size` is the size of the window you are declaring in.
 

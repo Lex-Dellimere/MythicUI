@@ -265,6 +265,7 @@ export fn mythic_ctx_frame_end(ui: MythicUi*) {
     ui->focus_id = 0;
   }
 
+  mythic_ctx_window_follow_focus(ui);
   mythic_ctx_window_hold(ui);
 
   // the app may have stopped asking for the pointer after this frame had asked
