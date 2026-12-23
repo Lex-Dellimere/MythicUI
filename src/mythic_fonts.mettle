@@ -10,22 +10,12 @@ import "mythic_emoji";
 import "mythic_system_fonts";
 import "mythic_rule_tables";
 
-// IBM Plex Mono, renamed "Mythic Mono Alt" since "Plex" is a Reserved Font Name
 export const MYTHIC_FONT_MONO_ALT: int32 = 4;
-// box drawing, blocks and Powerline arrows, drawn by assets/fonts/build_box_font.py
 export const MYTHIC_FONT_BOX: int32 = 5;
 
+const BUILT_IN: int32 = 6;
 const FALLBACKS: int32 = 12;
 const FONTS_MAX: int32 = 255;     // the glyph cache has 8 bits for a font
-
-// Geist Serif ships one weight, so the medium and semibold roles (labels, buttons, titles) use
-// Geist Sans, which has the same vertical metrics.
-var g_mythic_font_serif: string = import_str "../assets/fonts/GeistSerif-Regular.ttf";
-var g_mythic_font_medium: string = import_str "../assets/fonts/Geist-Medium.ttf";
-var g_mythic_font_semibold: string = import_str "../assets/fonts/Geist-SemiBold.ttf";
-var g_mythic_font_mono: string = import_str "../assets/fonts/JetBrainsMono-Regular.ttf";
-var g_mythic_font_mono_alt: string = import_str "../assets/fonts/MythicMonoAlt-Regular.ttf";
-var g_mythic_font_box: string = import_str "../assets/fonts/MythicBox-Regular.ttf";
 
 export const MYTHIC_FACE_BOLD: int32 = 1;
 export const MYTHIC_FACE_ITALIC: int32 = 2;
@@ -111,22 +101,38 @@ fn chain(fonts: MythicFonts*, font: int32, order: int32[]) {
   }
 }
 
-export fn mythic_fonts_create() -> MythicFonts* {  // registers the embedded faces as ids 0..5
+// a font the program does without has the glyphs of the first one it brings
+fn stand_in() -> string {
+  for font: int32 in 0..BUILT_IN {
+    var bytes: string = mythic_font_bytes(font);
+
+    if (bytes.length > 0) {
+      return bytes;
+    }
+  }
+
+  return "";
+}
+
+/// the fonts that mythic_font_bytes gives, under their ids 0 to 5. 0 when it gives none
+export fn mythic_fonts_create() -> MythicFonts* {
+  var other: string = stand_in();
+
+  if (other.length == 0) {
+    print_err("MythicUI: mythic_font_bytes gives no font\n");
+
+    return 0;
+  }
+
   var fonts: MythicFonts* = new MythicFonts;
   // all at once, because a layout holds a font while the search adds others
   mythic_vec_reserve<MythicTtf>(&fonts->ttfs, (int64)FONTS_MAX);
-  var se: string = g_mythic_font_serif;
-  var md: string = g_mythic_font_medium;
-  var sb: string = g_mythic_font_semibold;
-  var mo: string = g_mythic_font_mono;
-  var ma: string = g_mythic_font_mono_alt;
-  var bx: string = g_mythic_font_box;
-  add_str(fonts, se);
-  add_str(fonts, md);
-  add_str(fonts, sb);
-  add_str(fonts, mo);
-  add_str(fonts, ma);
-  add_str(fonts, bx);
+
+  for font: int32 in 0..BUILT_IN {
+    var bytes: string = mythic_font_bytes(font);
+    add_str(fonts, if (bytes.length > 0) bytes else other);
+  }
+
   chain(fonts, MYTHIC_FONT_REGULAR, [1, 3, 4, 5]);
   chain(fonts, MYTHIC_FONT_MEDIUM, [3, 4, 5]);
   chain(fonts, MYTHIC_FONT_SEMIBOLD, [3, 4, 5]);

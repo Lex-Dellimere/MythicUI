@@ -1,0 +1,42 @@
+// all fonts of the library. a program with fewer has a file like this one that names those it wants
+import "mythic_types";
+import "mythic_fonts";
+import "mythic_face_serif";
+import "mythic_face_medium";
+import "mythic_face_semibold";
+import "mythic_face_mono";
+import "mythic_face_mono_alt";
+import "mythic_face_box";
+
+/// the file for one of MYTHIC_FONT_*, empty for one the program does without
+export fn mythic_font_bytes(font: int32) -> string {
+  switch (font) {
+    case MYTHIC_FONT_REGULAR: {
+      return mythic_face_serif();
+    }
+
+    case MYTHIC_FONT_MEDIUM: {
+      return mythic_face_medium();
+    }
+
+    case MYTHIC_FONT_SEMIBOLD: {
+      return mythic_face_semibold();
+    }
+
+    case MYTHIC_FONT_MONO: {
+      return mythic_face_mono();
+    }
+
+    case MYTHIC_FONT_MONO_ALT: {
+      return mythic_face_mono_alt();
+    }
+
+    case MYTHIC_FONT_BOX: {
+      return mythic_face_box();
+    }
+
+    default: {
+      return "";
+    }
+  }
+}

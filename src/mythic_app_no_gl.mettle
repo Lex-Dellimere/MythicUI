@@ -1,0 +1,60 @@
+// a program without OpenGL, whose windows the CPU renderer draws. imported in place of
+// mythic_app_gl
+import "mythic_types";
+import "mythic_ui";
+import "mythic_app_renderer";
+import "mythic_app";
+
+export struct MythicAppGl {
+  asked: bool;
+}
+
+export struct MythicGlChoice {
+  asked: bool;
+}
+
+export fn mythic_app_gl_choose(
+  desc_mode: int32,
+  plat: MythicPlatform*,
+  headless: bool
+) -> MythicGlChoice {
+  var choice: MythicGlChoice = {
+    asked: mythic_app_wanted_renderer(desc_mode) == MYTHIC_RENDERER_GL
+  };
+
+  return choice;
+}
+
+export fn mythic_app_gl_start(app: MythicApp*, choice: MythicGlChoice*) {
+  app->gl.asked = choice->asked;
+  mythic_app_say_cpu(app->ui, "this program has no OpenGL", choice->asked);
+}
+
+export fn mythic_app_gl_on(app: MythicApp*) -> bool {
+  return false;
+}
+
+export fn mythic_app_gl_pending(app: MythicApp*) -> bool {
+  return false;
+}
+
+export fn mythic_app_gl_poll(app: MythicApp*) -> bool {
+  return false;
+}
+
+export fn mythic_app_gl_draw(app: MythicApp*, fb: MythicFramebuffer) -> int32 {
+  return -1;
+}
+
+export fn mythic_app_gl_show(app: MythicApp*) -> bool {
+  return true;
+}
+
+export fn mythic_app_gl_snapshot(app: MythicApp*, shot: MythicFramebuffer) {
+}
+
+export fn mythic_app_gl_close(app: MythicApp*) {
+}
+
+export fn mythic_app_gl_test(app: MythicApp*, polls: int32, lost_after: int32, fail: bool) {
+}

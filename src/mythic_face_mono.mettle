@@ -1,0 +1,6 @@
+// JetBrains Mono
+var g_font: string = import_str "../assets/fonts/JetBrainsMono-Regular.ttf";
+
+export fn mythic_face_mono() -> string {
+  return g_font;
+}

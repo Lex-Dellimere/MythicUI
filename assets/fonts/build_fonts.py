@@ -18,9 +18,10 @@ What this does to each font (permitted by OFL-1.1 section 3):
   * subsets to the Unicode ranges in UNICODES (Latin, Greek, Cyrillic, punctuation,
     currency, arrows, common symbols) - MythicUI does no complex shaping (AC: out of scope)
   * removes TrueType hinting bytecode (fpgm/prep/cvt) - MythicUI's rasterizer is unhinted
-  * removes GSUB/GPOS/GDEF and, for the Geist faces, replaces GPOS pair kerning with a flat
-    legacy 'kern' table (version 0, one format-0 subtable, horizontal) so the engine
-    only needs the trivial format-0 binary search for kerning (both monos have no kerning)
+  * removes GSUB/GPOS/GDEF and, for the Geist faces, replaces GPOS pair kerning with a legacy
+    'kern' table (version 0, one format-2 subtable, horizontal), where glyphs that kern alike
+    share a row or a column, about a fifth of the size of a list of pairs (both monos have no
+    kerning)
   * glyph outlines stay 'glyf' quadratic TrueType; metrics tables unchanged
   * IBM Plex Mono declares the Reserved Font Name "Plex", so the modified font is renamed
     "Mythic Mono Alt" (OFL section 3). Geist, Geist Serif and JetBrains Mono declare
@@ -28,9 +29,10 @@ What this does to each font (permitted by OFL-1.1 section 3):
 
 Usage: python3 build_fonts.py <GeistSerif-Regular.ttf> <geist_ttf_dir> <IBMPlexMono-Regular.ttf> <JetBrainsMono-Regular.ttf> <out_dir>
 """
+import struct
 import sys, os
-from fontTools.ttLib import TTFont, newTable
-from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools import subset
 
 UNICODES = (
@@ -148,12 +150,51 @@ def strip_layout(font):
             del font[t]
 
 
+def class_table(classes, step, start):
+    """glyphs from the first to the last one in classes, each with the offset of its class"""
+    first, last = min(classes), max(classes)
+    values = [start + classes.get(g, 0) * step for g in range(first, last + 1)]
+    return struct.pack(f'>HH{len(values)}H', first, len(values), *values)
+
+
+def pack_kern(pairs):
+    """a 'kern' table of format 2 for {(left glyph id, right glyph id): value}"""
+    lefts, rights = sorted({a for a, _ in pairs}), sorted({b for _, b in pairs})
+    rows, columns, left_class, right_class = {}, {}, {}, {}
+    for a in lefts:
+        row = tuple(pairs.get((a, b), 0) for b in rights)
+        left_class[a] = rows.setdefault(row, len(rows) + 1)
+    for i, b in enumerate(rights):
+        column = tuple(row[i] for row in rows)
+        right_class[b] = columns.setdefault(column, len(columns) + 1)
+    # row 0 and column 0 are for glyphs without kerning
+    width = len(columns) + 1
+    values = [0] * width
+    for i in range(len(rows)):
+        values += [0] + [column[i] for column in columns]
+    right_table = class_table(right_class, 2, 0)
+    array_at = 14 + 4 + 2 * (max(lefts) - min(lefts) + 1) + len(right_table)
+    left_table = class_table(left_class, 2 * width, array_at)
+    header = struct.pack('>HHHHHHH', 0, array_at + 2 * len(values), 0x0201, 2 * width, 14,
+                         14 + len(left_table), array_at)
+    table = header + left_table + right_table + struct.pack(f'>{len(values)}h', *values)
+    assert array_at == 14 + len(left_table) + len(right_table) and len(table) < 65536
+    return struct.pack('>HH', 0, 1) + table
+
+
+def set_kern(font, pairs):
+    """pairs are by glyph name"""
+    ids = font.getReverseGlyphMap()
+    font['kern'] = DefaultTable('kern')
+    font['kern'].data = pack_kern({(ids[a], ids[b]): v for (a, b), v in pairs.items()})
+
+
 def add_kern(font, pairs):
     # drop imperceptible pairs (< 1/128 em = 0.1 px at 13 px)
     lim = font['head'].unitsPerEm / 128
     pairs = {k: v for k, v in pairs.items() if abs(v) >= lim}
     if len(pairs) > 10920:
-        # one format-0 subtable must stay < 64 KiB: keep ASCII-ASCII pairs first, then
+        # as many as the shipped fonts were made with: keep ASCII-ASCII pairs first, then
         # pairs touching Latin-1/Latin Ext-A, then the rest; strongest first within a tier
         rev = {}
         for u, g in font.getBestCmap().items():
@@ -169,16 +210,7 @@ def add_kern(font, pairs):
                 t = 2
             return (t, -abs(v))
         pairs = dict(sorted(pairs.items(), key=tier)[:10920])
-    k = newTable('kern')
-    k.version = 0
-    st = KernTable_format_0()
-    st.version = 0
-    st.coverage = 1  # horizontal, kerning values, no cross-stream, no override
-    st.format = 0
-    st.kernTable = pairs
-    st.apple = False
-    k.kernTables = [st]
-    font['kern'] = k
+    set_kern(font, pairs)
     return len(pairs)
 
 

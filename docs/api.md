@@ -781,6 +781,29 @@ Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and Malay
 
 Sinhala, Khmer, Burmese, Tibetan and other scripts of Southeast Asia are drawn letter by letter.
 
+## A smaller program
+
+`mythic/mythic` brings OpenGL and six fonts. A program that leaves some of it out imports the parts by itself:
+
+```mettle
+import "mythic/mythic_parts";
+import "mythic/mythic_app_no_gl";
+import "mythic/mythic_face_serif";
+import "mythic/mythic_face_mono_alt";
+
+export fn mythic_font_bytes(font: int32) -> string {
+  if (font == MYTHIC_FONT_MONO_ALT) {
+    return mythic_face_mono_alt();
+  }
+
+  return if (font == MYTHIC_FONT_REGULAR) mythic_face_serif() else "";
+}
+```
+
+`mythic_app_gl` in place of `mythic_app_no_gl` keeps OpenGL, and `mythic_fonts_all` in place of the faces and the function keeps all fonts. `mythic_font_bytes` returns the bytes of a font file for each of `MYTHIC_FONT_REGULAR`, `MEDIUM`, `SEMIBOLD`, `MONO`, `MONO_ALT` and `BOX`, and `""` for one the program does without. Text in such a font is drawn with the first one there is. The faces are `serif`, `medium`, `semibold`, `mono`, `mono_alt` and `box`. The bytes can also come from a font of your own.
+
+A window with a label is 1.57 MB in a release build on Linux, 1.27 MB without OpenGL and 1.05 MB with one font as well.
+
 ## Memory
 
 ```mettle

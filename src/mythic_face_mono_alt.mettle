@@ -1,0 +1,6 @@
+// IBM Plex Mono under another name, as "Plex" is a Reserved Font Name
+var g_font: string = import_str "../assets/fonts/MythicMonoAlt-Regular.ttf";
+
+export fn mythic_face_mono_alt() -> string {
+  return g_font;
+}

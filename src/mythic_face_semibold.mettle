@@ -1,0 +1,6 @@
+// Geist Sans SemiBold, for titles
+var g_font: string = import_str "../assets/fonts/Geist-SemiBold.ttf";
+
+export fn mythic_face_semibold() -> string {
+  return g_font;
+}

@@ -1,0 +1,75 @@
+// which renderer is asked for, and telling that the CPU renderer draws
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_plat";
+
+// AUTO uses GL on native windows and the CPU when headless. Failed GL falls back to the CPU.
+export const MYTHIC_RENDERER_AUTO: int32 = 0;
+export const MYTHIC_RENDERER_CPU: int32 = 1;
+export const MYTHIC_RENDERER_GL: int32 = 2;
+
+fn env_eq(name: string, want: string) -> bool {
+  var bytes: MythicBytes;
+
+  if (!mythic_plat_env((uint8*)name.chars, (int64)name.length, &bytes)) {
+    return false;
+  }
+
+  var same: bool = bytes.len == (int64)want.length;
+
+  if (same) {
+    for i: int64 in 0..bytes.len {
+      if (bytes.data[i] != (uint8)want[i]) {
+        same = false;
+      }
+    }
+  }
+
+  free((rawptr)bytes.data);
+
+  return same;
+}
+
+/// MYTHIC_RENDERER wins over what the app asks for
+export fn mythic_app_wanted_renderer(desc_mode: int32) -> int32 {
+  if (env_eq("MYTHIC_RENDERER", "cpu")) {
+    return MYTHIC_RENDERER_CPU;
+  }
+
+  return if (env_eq("MYTHIC_RENDERER", "gl")) MYTHIC_RENDERER_GL else desc_mode;
+}
+
+/// text of a driver, which may be missing or very long
+export fn mythic_app_trace_text(text: cstring) {
+  mythic_app_write_text(text, get_stdout());
+}
+
+export fn mythic_app_write_text(text: cstring, file: cstring) {
+  var count: int64 = 0;
+
+  while (text != 0 && text[count] != (uint8)0 && count < 300) {
+    count = count + 1;
+  }
+
+  if (count > 0) {
+    fwrite(text, 1, count, file);
+  }
+}
+
+/// says why the CPU renderer draws: on stderr when OpenGL was asked for, and in the trace
+export fn mythic_app_say_cpu(ui: MythicUi*, why: cstring, asked: bool) {
+  if (asked) {
+    print_err("MythicUI: OpenGL unavailable, using the CPU renderer: ");
+    mythic_app_write_text(why, get_stderr());
+    print_err("\n");
+  }
+
+  if (ui->trace) {
+    print("trace: renderer cpu (");
+    mythic_app_trace_text(why);
+    println(")");
+    fflush(get_stdout());   // no frame may follow
+  }
+}

@@ -35,6 +35,8 @@ export struct MythicTtf {
   // format-0 pair array
   kern_pairs: int64;
   kern_count: int32;
+  // or a format-2 subtable, where glyphs that kern alike share a row or a column
+  kern_classes: int64;
   // of a face made from this font, 0 for the font as it is
   heavier: float32;     // added to the width of upright strokes
   lean: float32;        // to the right per unit of height
@@ -231,12 +233,13 @@ fn find_maps(face: MythicTtf*) -> bool {
   return face->cmap4 != 0 || face->cmap12 != 0;
 }
 
-// the first horizontal subtable of format 0 in a kern table of version 0
+// the first horizontal subtable of format 0 or 2 in a kern table of version 0
 fn find_kerning(face: MythicTtf*) {
   var ln: int64 = 0;
   var kern: int64 = find_table(face, tag4(107, 101, 114, 110), &ln);
   face->kern_pairs = 0;
   face->kern_count = 0;
+  face->kern_classes = 0;
 
   if (kern == 0 || rd16(face, kern) != (uint32)0) {
     return;
@@ -246,12 +249,21 @@ fn find_kerning(face: MythicTtf*) {
 
   for i: int64 in 0..(int64)rd16(face, kern + 2) {
     var coverage: uint32 = rd16(face, table + 4);
-    var plain: bool = (coverage >> (uint32)8) == (uint32)0 && (coverage & (uint32)1) == (uint32)1;
+    var format: uint32 = coverage >> (uint32)8;
+    var plain: bool = (coverage & (uint32)1) == (uint32)1;
     var count: int32 = (int32)rd16(face, table + 6);
 
-    if (plain && face->kern_pairs == 0 && table + 14 + (int64)count * 6 <= face->len) {
+    if (plain && format == (uint32)2) {
+      face->kern_classes = table;
+
+      return;
+    }
+
+    if (plain && format == (uint32)0 && table + 14 + (int64)count * 6 <= face->len) {
       face->kern_pairs = table + 14;
       face->kern_count = count;
+
+      return;
     }
 
     table = table + (int64)rd16(face, table + 2);
@@ -433,8 +445,31 @@ export fn mythic_ttf_lsb(face: MythicTtf*, glyph_index: int32) -> int32 {
   );
 }
 
+// what a class table has for a glyph, 0 for one it leaves out
+fn kern_class(face: MythicTtf*, table: int64, glyph: int32) -> int64 {
+  var place: int32 = glyph - (int32)rd16(face, table);
+
+  if (place < 0 || place >= (int32)rd16(face, table + 2)) {
+    return 0;
+  }
+
+  return (int64)rd16(face, table + 4 + (int64)place * 2);
+}
+
+fn class_kern(face: MythicTtf*, left: int32, right: int32) -> int32 {
+  var table: int64 = face->kern_classes;
+  var row: int64 = kern_class(face, table + (int64)rd16(face, table + 8), left);
+  var column: int64 = kern_class(face, table + (int64)rd16(face, table + 10), right);
+
+  return if (row == 0) 0 else rds16(face, table + row + column);
+}
+
 /// legacy kern value in font units, 0 when none
 export fn mythic_ttf_kern(face: MythicTtf*, left: int32, right: int32) -> int32 {
+  if (face->kern_classes != 0) {
+    return class_kern(face, left, right);
+  }
+
   if (face->kern_count == 0) {
     return 0;
   }

@@ -1,0 +1,6 @@
+// box drawing, blocks and Powerline arrows, drawn by assets/fonts/build_box_font.py
+var g_font: string = import_str "../assets/fonts/MythicBox-Regular.ttf";
+
+export fn mythic_face_box() -> string {
+  return g_font;
+}

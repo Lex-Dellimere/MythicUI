@@ -1,0 +1,6 @@
+// Geist Sans Medium, for labels and buttons
+var g_font: string = import_str "../assets/fonts/Geist-Medium.ttf";
+
+export fn mythic_face_medium() -> string {
+  return g_font;
+}

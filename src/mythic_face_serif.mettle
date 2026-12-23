@@ -1,0 +1,6 @@
+// Geist Serif, for running text
+var g_font: string = import_str "../assets/fonts/GeistSerif-Regular.ttf";
+
+export fn mythic_face_serif() -> string {
+  return g_font;
+}
