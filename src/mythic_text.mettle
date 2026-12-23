@@ -452,27 +452,42 @@ export fn mythic_text_emit_span(
   darken: bool
 ) {
   if (from >= to || (color >> (uint32)24) == (uint32)0) { return; }
-  var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
-  var sc: float32 = spec.size_px / (float32)t->upem;
   var oy: float32 = mythic_roundf(origin.y);
   var first: int32 = (int32)dl->glyphs.len;
-  var x0: float32 = 1.0e9;
-  var x1: float32 = -1.0e9;
-  var b0: float32 = 1.0e9;
-  var b1: float32 = -1.0e9;
   for i: int32 in from..to {
     var gp: MythicGlyphPos = l->glyphs[i];
     if (gp.glyph < 0) { continue; }
     gp.x = gp.x + origin.x;
     gp.y = gp.y + oy;
     mythic_vec_push<MythicGlyphPos>(&dl->glyphs, gp);
+  }
+  mythic_text_emit_pushed(dl, f, first, spec, color, darken);
+}
+
+/// draws the glyphs pushed to dl from first on, all in spec.font. y is their baseline
+export fn mythic_text_emit_pushed(
+  dl: MythicDrawList*,
+  f: MythicFonts*,
+  first: int32,
+  spec: MythicTextSpec,
+  color: uint32,
+  darken: bool
+) {
+  var count: int32 = (int32)dl->glyphs.len - first;
+  if (count == 0) { return; }
+  var t: MythicTtf* = mythic_fonts_ttf(f, spec.font);
+  var sc: float32 = spec.size_px / (float32)t->upem;
+  var x0: float32 = 1.0e9;
+  var x1: float32 = -1.0e9;
+  var b0: float32 = 1.0e9;
+  var b1: float32 = -1.0e9;
+  for i: int32 in first..first + count {
+    var gp: MythicGlyphPos = dl->glyphs.data[i];
     x0 = mythic_minf(x0, gp.x);
     x1 = mythic_maxf(x1, gp.x);
     b0 = mythic_minf(b0, gp.y);
     b1 = mythic_maxf(b1, gp.y);
   }
-  var count: int32 = (int32)dl->glyphs.len - first;
-  if (count == 0) { return; }
   var p: MythicCmd* = mythic_dl_cmd(dl, MYTHIC_CMD_GLYPHS);
   var bx0: float32 = mythic_floorf(x0 + (float32)t->x_min * sc) - 1.0;
   var bx1: float32 = mythic_ceilf(x1 + (float32)t->x_max * sc) + 2.0;

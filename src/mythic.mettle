@@ -27,6 +27,7 @@ import "mythic_drop";
 import "mythic_anim";
 import "mythic_paint";
 import "mythic_paint_runs";
+import "mythic_paint_cells";
 import "mythic_layout";
 import "mythic_icons";
 import "mythic_picture";
