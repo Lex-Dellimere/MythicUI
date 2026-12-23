@@ -1,0 +1,270 @@
+// finds a font of the system for a character that the built-in ones lack
+import "std/mem";
+import "mythic_base";
+import "mythic_memory";
+import "mythic_ttf";
+import "mythic_files.linux" as os if linux;
+import "mythic_files.windows" as os if windows;
+import "mythic_font_places.linux" as places if linux;
+import "mythic_font_places.windows" as places if windows;
+
+const PER_FRAME: int32 = 64;     // files opened, about 1 ms
+const DEEP: int32 = 5;
+const NONE: int32 = -1;
+
+export struct MythicFontFile {
+  path: int64;                   // in names
+  len: int64;
+  name: int64;                   // where the file name starts, in names
+  rank: int32;
+  read: bool;
+  blocks: MythicFontBlocks;
+}
+
+struct Wanted {
+  cp: uint32;
+  next: int64;                   // file to try
+}
+
+export struct MythicSystemFonts {
+  on: bool;
+  listed: bool;
+  region: int32;                 // face of Noto Sans CJK for the user's language
+  names: MythicVec<uint8>;
+  files: MythicVec<MythicFontFile>;
+  order: MythicVec<int32>;       // files, best first
+  wanted: MythicVec<Wanted>;
+  budget: int32;                 // files it may still open in this frame
+}
+
+export struct MythicFoundFont {
+  cp: uint32;
+  data: uint8*;                  // 0 when no font has cp
+  len: int64;
+  index: int32;
+  font: int32;                   // the id it was given
+}
+
+struct Listing {
+  s: MythicSystemFonts*;
+  folder: string;
+  deep: int32;
+}
+
+fn lower(c: uint8) -> uint8 { return if (c >= 65 && c <= 90) c + 32 else c; }
+
+fn matches(p: uint8*, at: int64, len: int64, word: string) -> bool {
+  if (at < 0 || at + word.length > len) { return false; }
+  for i: int64 in 0..word.length { if (lower(p[at + i]) != word.chars[i]) { return false; } }
+  return true;
+}
+
+fn has(p: uint8*, len: int64, word: string) -> bool {
+  var first: uint8 = word.chars[0];
+  for at: int64 in 0..len {
+    if (lower(p[at]) == first && matches(p, at, len, word)) { return true; }
+  }
+  return false;
+}
+
+fn count_of(p: uint8*, len: int64, words: string[]) -> int32 {
+  var n: int32 = 0;
+  for word in words { if (has(p, len, word)) { n = n + 1; } }
+  return n;
+}
+
+fn is_font(p: uint8*, len: int64) -> bool {
+  return len > 4 && count_of(&p[len - 4], 4, [".ttf", ".otf", ".ttc", ".otc"]) > 0;
+}
+
+// plain faces that go with interface text come first
+fn rank_of(p: uint8*, len: int64) -> int32 {
+  var good: int32 = count_of(p, len, ["noto", "notosans", "notosanscjk", "dejavusans", "regular"]);
+  // Windows, Yu Gothic to Segoe UI Symbol
+  var windows: int32 = count_of(
+    p,
+    len,
+    ["yugothr", "meiryo.", "msyh.", "malgun.", "segoeui.", "nirmala.", "seguisym"]
+  );
+  var odd: int32 = count_of(p, len, ["mono", "serif", "display", "looped", "math"]);
+  var styled: int32 = count_of(
+    p,
+    len,
+    ["bold", "black", "light", "thin", "medium", "italic", "oblique", "condensed"]
+  );
+  var last: int32 = count_of(p, len, ["emoji", "unifont", "lastresort"]);
+  return good * 20 + windows * 40 - odd * 15 - styled * 50 - last * 300;
+}
+
+fn add_entry(data: rawptr, name: uint8*, len: int64, folder: bool) {
+  var l: Listing* = (Listing*)data;
+  if (name[0] == 46 || (!folder && !is_font(name, len))) { return; }
+  var s: MythicSystemFonts* = l->s;
+  var at: int64 = s->names.len;
+  for i: int64 in 0..l->folder.length { mythic_vec_push<uint8>(&s->names, l->folder.chars[i]); }
+  mythic_vec_push<uint8>(&s->names, os.SEPARATOR);
+  for i: int64 in 0..len { mythic_vec_push<uint8>(&s->names, name[i]); }
+  if (!folder) {
+    var file: MythicFontFile = {
+      path: at,
+      len: s->names.len - at,
+      name: s->names.len - len,
+      rank: rank_of(name, len)
+    };
+    mythic_vec_push<int32>(&s->order, (int32)s->files.len);
+    mythic_vec_push<MythicFontFile>(&s->files, file);
+    return;
+  }
+  // the names may move while the folder is read
+  var inner: int64 = s->names.len - at;
+  var path: uint8* = (uint8*)mythic_malloc(inner);
+  memcpy((rawptr)path, (rawptr)&s->names.data[at], inner);
+  s->names.len = at;
+  list_folder(s, mythic_str_view(path, inner), l->deep + 1);
+  free(path);
+}
+
+fn list_folder(s: MythicSystemFonts*, folder: string, deep: int32) {
+  if (deep > DEEP) { return; }
+  var l: Listing = { s: s, folder: folder, deep: deep };
+  os.each_entry(folder, &add_entry, (rawptr)&l);
+}
+
+fn place(folder: string, data: rawptr) { list_folder((MythicSystemFonts*)data, folder, 0); }
+
+/// searches this folder in place of those of the system
+export fn mythic_system_fonts_use(s: MythicSystemFonts*, folder: string) {
+  s->on = true;
+  s->listed = true;
+  list_folder(s, folder, 0);
+  sort(s);
+}
+
+// by rank, then by name, so that every start picks the same font
+fn goes_before(s: MythicSystemFonts*, a: int32, b: int32) -> bool {
+  var x: MythicFontFile* = &s->files.data[a];
+  var y: MythicFontFile* = &s->files.data[b];
+  if (x->rank != y->rank) { return x->rank > y->rank; }
+  var x_end: int64 = x->path + x->len;
+  var y_end: int64 = y->path + y->len;
+  var i: int64 = x->name;
+  var j: int64 = y->name;
+  while (i < x_end && j < y_end && s->names.data[i] == s->names.data[j]) {
+    i = i + 1;
+    j = j + 1;
+  }
+  if (i == x_end || j == y_end) { return x_end - x->name < y_end - y->name; }
+  return s->names.data[i] < s->names.data[j];
+}
+
+fn sort(s: MythicSystemFonts*) {
+  var o: int32* = s->order.data;
+  var gap: int64 = s->order.len / 2;
+  while (gap > 0) {
+    for i: int64 in gap..s->order.len {
+      var moved: int32 = o[i];
+      var j: int64 = i;
+      while (j >= gap && goes_before(s, moved, o[j - gap])) {
+        o[j] = o[j - gap];
+        j = j - gap;
+      }
+      o[j] = moved;
+    }
+    gap = gap / 2;
+  }
+}
+
+// opens a file and looks for cp in it. the first time it also notes which blocks the file covers
+fn try_file(
+  s: MythicSystemFonts*,
+  file: MythicFontFile*,
+  cp: uint32,
+  out: MythicFoundFont*
+) -> bool {
+  var path: string = mythic_str_view(&s->names.data[file->path], file->len);
+  var len: int64 = 0;
+  var data: uint8* = os.map_file(path, &len);
+  s->budget = s->budget - 1;
+  var first: bool = !file->read;
+  file->read = true;
+  if (data == 0) { return false; }
+  var many: bool = mythic_ttf_count(data, len) > 1;
+  var cjk: bool = many && has((uint8*)path.chars, path.length, "notosanscjk");
+  var index: int32 = if (cjk) s->region else 0;
+  var t: MythicTtf;
+  if (mythic_ttf_init_at(&t, data, len, index)) {
+    if (first) { mythic_ttf_blocks(&t, &file->blocks); }
+    if (mythic_ttf_glyph_index(&t, cp) != 0) {
+      out->data = data;
+      out->len = len;
+      out->index = index;
+      return true;
+    }
+  }
+  os.unmap_file(data, len);
+  return false;
+}
+
+/// asks for a font with cp. mythic_system_fonts_next gives the answer
+export fn mythic_system_fonts_want(s: MythicSystemFonts*, cp: uint32) {
+  if (!s->listed) {
+    s->listed = true;
+    s->region = places.region();
+    places.each_folder(&place, (rawptr)s);
+    sort(s);
+  }
+  var w: Wanted = { cp: cp };
+  mythic_vec_push<Wanted>(&s->wanted, w);
+}
+
+/// the first character in line. ask only while busy
+export fn mythic_system_fonts_first(s: MythicSystemFonts*) -> uint32 {
+  return s->wanted.data[0].cp;
+}
+
+export fn mythic_system_fonts_drop(s: MythicSystemFonts*) {
+  for i: int64 in 1..s->wanted.len { s->wanted.data[i - 1] = s->wanted.data[i]; }
+  s->wanted.len = s->wanted.len - 1;
+}
+
+// so that a character no font has does not hold up the others
+fn to_the_end(s: MythicSystemFonts*) {
+  var first: Wanted = s->wanted.data[0];
+  mythic_system_fonts_drop(s);
+  mythic_vec_push<Wanted>(&s->wanted, first);
+}
+
+export fn mythic_system_fonts_busy(s: MythicSystemFonts*) -> bool { return s->wanted.len > 0; }
+
+export fn mythic_system_fonts_frame_begin(s: MythicSystemFonts*) { s->budget = PER_FRAME; }
+
+/// the answer for the first character in line. false when there is none yet in this frame
+export fn mythic_system_fonts_next(s: MythicSystemFonts*, out: MythicFoundFont*) -> bool {
+  if (s->wanted.len == 0) { return false; }
+  var w: Wanted* = &s->wanted.data[0];
+  out->cp = w->cp;
+  out->data = 0;
+  var found: bool = false;
+  while (!found && w->next < s->order.len) {
+    var file: MythicFontFile* = &s->files.data[s->order.data[w->next]];
+    if (!file->read || mythic_font_blocks_have(&file->blocks, w->cp)) {
+      if (s->budget <= 0) {
+        to_the_end(s);
+        return false;
+      }
+      found = try_file(s, file, w->cp, out);
+    }
+    w->next = w->next + 1;
+  }
+  mythic_system_fonts_drop(s);
+  return true;
+}
+
+export fn mythic_found_font_free(f: MythicFoundFont*) { os.unmap_file(f->data, f->len); }
+
+export fn mythic_system_fonts_free(s: MythicSystemFonts*) {
+  mythic_vec_free<uint8>(&s->names);
+  mythic_vec_free<MythicFontFile>(&s->files);
+  mythic_vec_free<int32>(&s->order);
+  mythic_vec_free<Wanted>(&s->wanted);
+}

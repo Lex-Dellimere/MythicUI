@@ -1,0 +1,26 @@
+// where Windows keeps its fonts
+import "std/mem";
+import "mythic_base";
+
+extern fn getenv(name: cstring) -> cstring = "getenv";
+
+fn under(
+  mythic_folder_cb: fn(string, rawptr) -> void,
+  data: rawptr,
+  name: cstring,
+  folder: string
+) {
+  var c: cstring = getenv(name);
+  var n: int64 = 0;
+  if (c != 0) { while (c[n] != 0) { n = n + 1; } }
+  var root: string = mythic_str_view((uint8*)c, n);
+  if (n > 0) { mythic_folder_cb("{root}{folder}", data); }
+}
+
+export fn each_folder(mythic_folder_cb: fn(string, rawptr) -> void, data: rawptr) {
+  under(mythic_folder_cb, data, "WINDIR", "\\Fonts");
+  under(mythic_folder_cb, data, "LOCALAPPDATA", "\\Microsoft\\Windows\\Fonts");
+}
+
+/// the face of Noto Sans CJK. Windows has fonts of its own for each language
+export fn region() -> int32 { return 0; }

@@ -1,9 +1,12 @@
-// TrueType parser for glyf fonts. Values are in font units and the font bytes are borrowed.
+// reads .ttf, .otf and .ttc fonts. Values are in font units and the font bytes are borrowed.
 import "mythic_types";
+import "mythic_outline";
+import "mythic_cff";
 
 export struct MythicTtf {
   data: uint8*;
   len: int64;
+  dir: int64;           // its table list, past 0 in a collection
   upem: int32;
   num_glyphs: int32;
   loc_format: int32;
@@ -23,6 +26,7 @@ export struct MythicTtf {
   loca: int64;
   glyf: int64;
   glyf_len: int64;
+  cff: MythicCff;       // outlines of an .otf, len 0 for a font with glyf
   // subtable offsets (0 = absent)
   cmap4: int64;
   cmap12: int64;
@@ -31,16 +35,7 @@ export struct MythicTtf {
   kern_count: int32;
 }
 
-export struct MythicTtfPt {
-  x: float32;
-  y: float32;
-  on: int32;
-}
-// ends = last point index per contour
-export struct MythicTtfOutline {
-  pts: MythicVec<MythicTtfPt>;
-  ends: MythicVec<int32>;
-}
+const TTCF: uint32 = 0x74746366;        // tag of a collection
 
 fn rd16(t: MythicTtf*, o: int64) -> uint32 {
   if (o < 0 || o + 2 > t->len) { return 0; }
@@ -58,9 +53,9 @@ fn rd32(t: MythicTtf*, o: int64) -> uint32 {
 }
 
 fn find_table(t: MythicTtf*, tag: uint32, out_len: int64*) -> int64 {
-  var n: int64 = (int64)rd16(t, 4);
+  var n: int64 = (int64)rd16(t, t->dir + 4);
   for i: int64 in 0..n {
-    var rec: int64 = 12 + i * 16;
+    var rec: int64 = t->dir + 12 + i * 16;
     if (rd32(t, rec) == tag) {
       var off: int64 = (int64)rd32(t, rec + 8);
       var ln: int64 = (int64)rd32(t, rec + 12);
@@ -73,32 +68,52 @@ fn find_table(t: MythicTtf*, tag: uint32, out_len: int64*) -> int64 {
 }
 
 fn tag4(a: int32, b: int32, c: int32, d: int32) -> uint32 {
-  return ((uint32)a << (uint32)24) | ((uint32)b << (uint32)16) | ((uint32)c << (uint32)8) | (
-    uint32
-  )d;
+  return ((uint32)a << (uint32)24) | ((uint32)b << (uint32)16)
+       | ((uint32)c << (uint32)8) | (uint32)d;
 }
 
-/// false when the data is not a usable TrueType (glyf) font
+/// fonts in the file, 1 for one that is no collection
+export fn mythic_ttf_count(data: uint8*, len: int64) -> int32 {
+  var t: MythicTtf = { data: data, len: len };
+  return if (rd32(&t, 0) == TTCF) (int32)rd32(&t, 8) else 1;
+}
+
+// finds the outlines, either glyf with its index or CFF
+fn find_outlines(t: MythicTtf*) -> bool {
+  var ln: int64 = 0;
+  t->cff.len = 0;
+  t->loca = find_table(t, tag4(108, 111, 99, 97), &ln);            // loca
+  t->glyf = find_table(t, tag4(103, 108, 121, 102), &t->glyf_len); // glyf
+  if (t->loca != 0 && t->glyf != 0) { return true; }
+  var at: int64 = find_table(t, tag4(67, 70, 70, 32), &ln);        // CFF
+  if (at != 0 && mythic_cff_init(&t->cff, t->data + at, ln)) { return true; }
+  t->cff.len = 0;
+  return false;
+}
+
+/// false when the data is not a usable font
 export fn mythic_ttf_init(t: MythicTtf*, data: uint8*, len: int64) -> bool {
+  return mythic_ttf_init_at(t, data, len, 0);
+}
+
+/// the font at index of a collection. a file with one font has index 0
+export fn mythic_ttf_init_at(t: MythicTtf*, data: uint8*, len: int64, index: int32) -> bool {
   t->data = data;
   t->len = len;
-  if (len < 12) { return false; }
-  var ver: uint32 = rd32(t, 0);
-  if (ver != (uint32)0x00010000 && ver != tag4(116, 114, 117, 101)) { return false; }   // 'true'
+  t->dir = 0;
+  if (len < 12 || index < 0 || index >= mythic_ttf_count(data, len)) { return false; }
+  if (rd32(t, 0) == TTCF) { t->dir = (int64)rd32(t, 12 + (int64)index * 4); }
+  var ver: uint32 = rd32(t, t->dir);
+  var known: bool = ver == (uint32)0x00010000 || ver == tag4(116, 114, 117, 101);   // true
+  if (!known && ver != tag4(79, 84, 84, 79)) { return false; }                       // OTTO
   var ln: int64 = 0;
   var head: int64 = find_table(t, tag4(104, 101, 97, 100), &ln);   // head
   var hhea: int64 = find_table(t, tag4(104, 104, 101, 97), &ln);   // hhea
   var maxp: int64 = find_table(t, tag4(109, 97, 120, 112), &ln);   // maxp
   t->hmtx = find_table(t, tag4(104, 109, 116, 120), &ln);          // hmtx
-  t->loca = find_table(t, tag4(108, 111, 99, 97), &ln);            // loca
-  var glen: int64 = 0;
-  t->glyf = find_table(t, tag4(103, 108, 121, 102), &glen);        // glyf
-  t->glyf_len = glen;
   var cmap: int64 = find_table(t, tag4(99, 109, 97, 112), &ln);    // cmap
-  if (head == 0 || hhea == 0 || maxp == 0 || t->hmtx == 0 || t->loca == 0 || t->glyf == 0
-      || cmap == 0) {
-    return false;
-  }
+  if (head == 0 || hhea == 0 || maxp == 0 || t->hmtx == 0 || cmap == 0) { return false; }
+  if (!find_outlines(t)) { return false; }
   t->upem = (int32)rd16(t, head + 18);
   if (t->upem <= 0) { return false; }
   t->x_min = rds16(t, head + 36);
@@ -208,6 +223,38 @@ export fn mythic_ttf_glyph_index(t: MythicTtf*, cp: uint32) -> int32 {
   return (int32)((g + delta) & (uint32)0xFFFF);
 }
 
+/// which blocks of 256 characters a font covers in part, below U+40000
+export struct MythicFontBlocks { bits: uint32[32]; }
+
+fn cover(b: MythicFontBlocks*, from: uint32, to: uint32) {
+  if (from > to || from >= (uint32)0x40000) { return; }
+  var last: uint32 = if (to < (uint32)0x40000) to >> 8 else (uint32)1023;
+  for i: uint32 in (from >> 8)..(last + 1) {
+    b->bits[i >> 5] = b->bits[i >> 5] | ((uint32)1 << (i & 31));
+  }
+}
+
+export fn mythic_font_blocks_have(b: MythicFontBlocks*, cp: uint32) -> bool {
+  if (cp >= (uint32)0x40000) { return false; }
+  return ((b->bits[cp >> 13] >> ((cp >> 8) & 31)) & 1) != 0;
+}
+
+export fn mythic_ttf_blocks(t: MythicTtf*, b: MythicFontBlocks*) {
+  if (t->cmap12 != 0) {
+    var at: int64 = t->cmap12 + 16;
+    for i: int64 in 0..(int64)rd32(t, t->cmap12 + 12) {
+      cover(b, rd32(t, at + i * 12), rd32(t, at + i * 12 + 4));
+    }
+    return;
+  }
+  var ends: int64 = t->cmap4 + 14;
+  var size: int64 = (int64)rd16(t, t->cmap4 + 6);
+  for i: int64 in 0..size / 2 {
+    var to: uint32 = rd16(t, ends + i * 2);
+    if (to != (uint32)0xFFFF) { cover(b, rd16(t, ends + size + 2 + i * 2), to); }
+  }
+}
+
 export fn mythic_ttf_advance(t: MythicTtf*, g: int32) -> int32 {
   if (g < 0 || g >= t->num_glyphs) { return 0; }
   var i: int32 = g;
@@ -240,7 +287,7 @@ export fn mythic_ttf_kern(t: MythicTtf*, left: int32, right: int32) -> int32 {
 
 fn glyph_range(t: MythicTtf*, g: int32, out_len: int64*) -> int64 {
   *out_len = 0;
-  if (g < 0 || g >= t->num_glyphs) { return 0; }
+  if (g < 0 || g >= t->num_glyphs || t->cff.len != 0) { return 0; }
   var a: int64 = 0;
   var b: int64 = 0;
   if (t->loc_format == 0) {
@@ -285,7 +332,7 @@ export fn mythic_ttf_is_composite(t: MythicTtf*, g: int32) -> bool {
   return rds16(t, o) < 0;
 }
 
-fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicTtfOutline*) -> bool {
+fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicOutline*) -> bool {
   var nc: int64 = (int64)rds16(t, o);
   var endp: int64 = o + 10;
   var npts: int64 = (int64)rd16(t, endp + (nc - 1) * 2) + 1;
@@ -318,9 +365,9 @@ fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicTtfOutline*) -> b
       }
     }
   }
-  var zero: MythicTtfPt;
+  var zero: MythicOutlinePt;
   for k: int64 in 0..npts {
-    var p: MythicTtfPt* = mythic_vec_push<MythicTtfPt>(&out->pts, zero);
+    var p: MythicOutlinePt* = mythic_vec_push<MythicOutlinePt>(&out->pts, zero);
     p->on = (int32)(fl[k] & (uint8)1);
   }
   var v: int32 = 0;
@@ -370,7 +417,7 @@ fn simple_glyph(t: MythicTtf*, o: int64, ln: int64, out: MythicTtfOutline*) -> b
 
 fn f2dot14(t: MythicTtf*, o: int64) -> float32 { return (float32)rds16(t, o) / 16384.0; }
 
-fn glyph_outline(t: MythicTtf*, g: int32, out: MythicTtfOutline*, depth: int32) -> bool {
+fn glyph_outline(t: MythicTtf*, g: int32, out: MythicOutline*, depth: int32) -> bool {
   if (depth > 4) { return false; }
   var ln: int64 = 0;
   var o: int64 = glyph_range(t, g, &ln);
@@ -429,7 +476,7 @@ fn glyph_outline(t: MythicTtf*, g: int32, out: MythicTtfOutline*, depth: int32) 
     if (!glyph_outline(t, cg, out, depth + 1)) { return false; }
     var k: int64 = first;
     while (k < out->pts.len) {
-      var q: MythicTtfPt* = &out->pts.data[k];
+      var q: MythicOutlinePt* = &out->pts.data[k];
       var x: float32 = q->x;
       var y: float32 = q->y;
       q->x = a * x + c * y + dx;
@@ -442,6 +489,7 @@ fn glyph_outline(t: MythicTtf*, g: int32, out: MythicTtfOutline*, depth: int32) 
 }
 
 /// composites are expanded and out is not cleared. False on malformed data.
-export fn mythic_ttf_outline(t: MythicTtf*, g: int32, out: MythicTtfOutline*) -> bool {
+export fn mythic_ttf_outline(t: MythicTtf*, g: int32, out: MythicOutline*) -> bool {
+  if (t->cff.len != 0) { return mythic_cff_outline(&t->cff, g, out); }
   return glyph_outline(t, g, out, 0);
 }
