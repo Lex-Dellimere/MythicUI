@@ -537,9 +537,13 @@ fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32
 fn mythic_font_fallback(ui: MythicUi*, font: int32, other: int32)
 fn mythic_font_fallback_last(ui: MythicUi*, font: int32, other: int32) -> bool
 fn mythic_font_system(ui: MythicUi*, on: bool)
+fn mythic_font_face(ui: MythicUi*, font: int32, flags: int32) -> int32
+fn mythic_font_face_set(ui: MythicUi*, font: int32, flags: int32, face: int32)
 ```
 
 `mythic_font_load` reads a `.ttf` or `.otf` file, or the first font of a `.ttc`, and returns the font to put in `MythicTextStyle.font`, or -1 when the file is no font. `mythic_font_add` does the same for bytes your app keeps.
+
+`mythic_font_face` gives the bold or italic face of a font, for `MYTHIC_FACE_BOLD`, `MYTHIC_FACE_ITALIC` or both added up. It goes where a font ID goes, for example into a run of styled text. The face is made from the font's own outlines and keeps the width of every letter, so columns of a code font stay in line. `mythic_font_face_set` puts a font you loaded in its place.
 
 A character a font lacks comes from another font. The built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, `mythic_font_fallback` puts a font of yours in front of them and `mythic_font_fallback_last` behind them. A font takes 12. For any other character, such as Japanese, a window looks through the fonts of the system. That takes a few frames, and a box shows until then. `mythic_font_system(ui, false)` turns the search off. Arabic letters are not joined, Hebrew and Arabic are drawn from left to right, and color emoji are not drawn.
 

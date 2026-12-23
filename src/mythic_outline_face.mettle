@@ -1,0 +1,98 @@
+// makes the strokes of an outline heavier, and slants it
+import "mythic_base";
+import "mythic_types";
+import "mythic_outline";
+
+struct Side { x: float32; y: float32; long: float32; }
+
+fn side_between(a: MythicOutlinePt*, b: MythicOutlinePt*) -> Side {
+  var s: Side = { x: b->x - a->x, y: b->y - a->y };
+  s.long = mythic_sqrtf(s.x * s.x + s.y * s.y);
+  if (s.long > 0.0) {
+    s.x = s.x / s.long;
+    s.y = s.y / s.long;
+  }
+  return s;
+}
+
+// twice the area inside, above 0 when the filled side is on the left of each line
+fn turn_of(o: MythicOutline*, first_end: int64, from: int64) -> float32 {
+  var sum: float32 = 0.0;
+  var a: int64 = from;
+  for k: int64 in first_end..o->ends.len {
+    var e: int64 = (int64)o->ends.data[k];
+    var last: MythicOutlinePt = o->pts.data[e];
+    for i: int64 in a..e + 1 {
+      var p: MythicOutlinePt = o->pts.data[i];
+      sum = sum + last.x * p.y - p.x * last.y;
+      last = p;
+    }
+    a = e + 1;
+  }
+  return sum;
+}
+
+// how far a corner moves so that both its sides end up 1 further out. shorter where it is sharp or
+// a side is shorter than the way
+fn corner_shift(in: Side, out: Side, way: float32) -> MythicVec2 {
+  var v: MythicVec2;
+  var d: float32 = in.x * out.x + in.y * out.y;
+  if (d <= -0.9) { return v; }
+  var turn: float32 = mythic_absf(out.x * in.y - out.y * in.x);
+  var least: float32 = mythic_minf(in.long, out.long);
+  var k: float32 = 1.0 / (d + 1.0);
+  if (mythic_absf(way) * turn > least * (d + 1.0)) { k = least / (turn * mythic_absf(way)); }
+  v.x = (in.y + out.y) * k;
+  v.y = -(in.x + out.x) * k;
+  return v;
+}
+
+fn grow_contour(pts: MythicOutlinePt*, n: int64, dx: float32, dy: float32) {
+  var before: MythicOutlinePt = pts[n - 1];
+  var first: MythicOutlinePt = pts[0];
+  var i: int64 = 0;
+  while (i < n) {
+    // points in one place move together
+    var end: int64 = i + 1;
+    while (end < n && pts[end].x == pts[i].x && pts[end].y == pts[i].y) { end = end + 1; }
+    var here: MythicOutlinePt = pts[i];
+    var next: MythicOutlinePt = if (end < n) pts[end] else first;
+    var in: Side = side_between(&before, &here);
+    var out: Side = side_between(&here, &next);
+    if (in.long == 0.0) { in = out; }
+    if (out.long == 0.0) { out = in; }
+    var v: MythicVec2 = corner_shift(in, out, mythic_maxf(mythic_absf(dx), mythic_absf(dy)));
+    for k: int64 in i..end {
+      pts[k].x = pts[k].x + v.x * dx;
+      pts[k].y = pts[k].y + v.y * dy;
+    }
+    before = here;
+    i = end;
+  }
+}
+
+/// moves the points from from on outward, so that upright strokes get 2 * dx wider and level ones
+/// 2 * dy higher. first_end is their first entry in ends
+export fn mythic_outline_grow(
+  o: MythicOutline*,
+  first_end: int64,
+  from: int64,
+  dx: float32,
+  dy: float32
+) {
+  if (o->pts.len == from) { return; }
+  var way: float32 = if (turn_of(o, first_end, from) > 0.0) 1.0 else -1.0;
+  var a: int64 = from;
+  for k: int64 in first_end..o->ends.len {
+    var e: int64 = (int64)o->ends.data[k];
+    if (e - a >= 2) { grow_contour(&o->pts.data[a], e + 1 - a, dx * way, dy * way); }
+    a = e + 1;
+  }
+}
+
+/// leans the points from from on to the right by lean per unit of height. what is at middle stays
+export fn mythic_outline_lean(o: MythicOutline*, from: int64, lean: float32, middle: float32) {
+  for i: int64 in from..o->pts.len {
+    o->pts.data[i].x = o->pts.data[i].x + (o->pts.data[i].y - middle) * lean;
+  }
+}

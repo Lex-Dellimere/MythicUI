@@ -1,6 +1,7 @@
 // reads .ttf, .otf and .ttc fonts. Values are in font units and the font bytes are borrowed.
 import "mythic_types";
 import "mythic_outline";
+import "mythic_outline_face";
 import "mythic_cff";
 
 export struct MythicTtf {
@@ -33,7 +34,14 @@ export struct MythicTtf {
   // format-0 pair array
   kern_pairs: int64;
   kern_count: int32;
+  // of a face made from this font, 0 for the font as it is
+  heavier: float32;     // added to the width of upright strokes
+  lean: float32;        // to the right per unit of height
 }
+
+const HEAVIER: float32 = 0.045;         // of the em, for bold
+const LEVEL_SHARE: float32 = 0.4;       // of that for level strokes, so letters keep their height
+const LEAN: float32 = 0.2;              // 11 degrees
 
 const TTCF: uint32 = 0x74746366;        // tag of a collection
 
@@ -490,6 +498,31 @@ fn glyph_outline(t: MythicTtf*, g: int32, out: MythicOutline*, depth: int32) -> 
 
 /// composites are expanded and out is not cleared. False on malformed data.
 export fn mythic_ttf_outline(t: MythicTtf*, g: int32, out: MythicOutline*) -> bool {
-  if (t->cff.len != 0) { return mythic_cff_outline(&t->cff, g, out); }
-  return glyph_outline(t, g, out, 0);
+  var from: int64 = out->pts.len;
+  var ends: int64 = out->ends.len;
+  var ok: bool = false;
+  if (t->cff.len != 0) { ok = mythic_cff_outline(&t->cff, g, out); }
+  else { ok = glyph_outline(t, g, out, 0); }
+  if (!ok) { return false; }
+  if (t->heavier > 0.0) {
+    mythic_outline_grow(out, ends, from, t->heavier / 2.0, t->heavier * LEVEL_SHARE / 2.0);
+  }
+  if (t->lean != 0.0) { mythic_outline_lean(out, from, t->lean, (float32)t->x_height / 2.0); }
+  return true;
+}
+
+/// t with heavier strokes, a lean to the right or both. letters keep their widths
+export fn mythic_ttf_made_face(t: MythicTtf*, bold: bool, italic: bool) -> MythicTtf {
+  var face: MythicTtf = *t;
+  var em: float32 = (float32)t->upem;
+  if (bold) { face.heavier = em * HEAVIER; }
+  if (italic) { face.lean = LEAN; }
+  var more: int32 = (int32)(face.heavier / 2.0) + 1;
+  var most: float32 = mythic_maxf(mythic_absf((float32)t->y_min), (float32)t->y_max);
+  var aside: int32 = more + (int32)(most * face.lean) + 1;
+  face.x_min = t->x_min - aside;
+  face.x_max = t->x_max + aside;
+  face.y_min = t->y_min - more;
+  face.y_max = t->y_max + more;
+  return face;
 }

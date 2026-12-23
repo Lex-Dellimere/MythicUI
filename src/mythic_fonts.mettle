@@ -24,6 +24,16 @@ var g_mythic_font_mono: string = import_str "../assets/fonts/JetBrainsMono-Regul
 var g_mythic_font_mono_alt: string = import_str "../assets/fonts/MythicMonoAlt-Regular.ttf";
 var g_mythic_font_box: string = import_str "../assets/fonts/MythicBox-Regular.ttf";
 
+export const MYTHIC_FACE_BOLD: int32 = 1;
+export const MYTHIC_FACE_ITALIC: int32 = 2;
+
+// the bold and italic faces of a font
+export struct MythicFaces {
+  of: int32;           // font this one is a face of, plus 1, 0 for a font by itself
+  flags: int32;        // MYTHIC_FACE_*, when it is a face
+  form: int32[4];      // font per flags, plus 1, 0 for none yet
+}
+
 // fonts tried in order for a glyph the first one lacks
 export struct MythicFallbacks {
   font: int32[12];
@@ -41,6 +51,7 @@ export struct MythicFonts {
   cur_arena: int32;
   tnum: MythicVec<int32>;                   // per font: max digit advance (font units)
   fallbacks: MythicVec<MythicFallbacks>;    // per font
+  faces: MythicVec<MythicFaces>;            // per font
   chain_version: int32;                     // changes with any fallback, part of the layout key
   files: MythicVec<uint8*>;                 // bytes of loaded files
   system: MythicSystemFonts;
@@ -118,6 +129,11 @@ fn add_face(f: MythicFonts*, data: uint8*, len: int64, index: int32) -> int32 {
   if (f == 0 || f->count >= FONTS_MAX) { return -1; }
   var t: MythicTtf;
   if (!mythic_ttf_init_at(&t, data, len, index)) { return -1; }
+  return add_ttf(f, t);
+}
+
+fn add_ttf(f: MythicFonts*, t: MythicTtf) -> int32 {
+  if (f->count >= FONTS_MAX) { return -1; }
   mythic_vec_push<MythicTtf>(&f->ttfs, t);
   var tn: int32 = 0;
   for d: uint32 in 48..58 {
@@ -127,6 +143,8 @@ fn add_face(f: MythicFonts*, data: uint8*, len: int64, index: int32) -> int32 {
   mythic_vec_push<int32>(&f->tnum, tn);
   var none: MythicFallbacks;
   mythic_vec_push<MythicFallbacks>(&f->fallbacks, none);
+  var alone: MythicFaces;
+  mythic_vec_push<MythicFaces>(&f->faces, alone);
   f->count = f->count + 1;
   var id: int32 = f->count - 1;
   if (id > MYTHIC_FONT_BOX) { chain(f, id, [3, 5, 1]); }
@@ -243,16 +261,72 @@ export fn mythic_fonts_busy(f: MythicFonts*) -> bool {
   return f->answered || mythic_system_fonts_busy(&f->system);
 }
 
-/// the font that draws cp for text set in font: itself, a fallback, or itself when none has it
+fn is_font(f: MythicFonts*, font: int32) -> bool { return font >= 0 && font < f->count; }
+
+// the font that face is a face of, or face itself
+fn plain_font(f: MythicFonts*, face: int32) -> int32 {
+  var of: int32 = f->faces.data[face].of;
+  return if (of == 0) face else of - 1;
+}
+
+/// the bold or italic face of a font, or both for MYTHIC_FACE_BOLD | MYTHIC_FACE_ITALIC. made from
+/// the font itself unless mythic_fonts_face_set gave one. the letters keep their widths
+export fn mythic_fonts_face(f: MythicFonts*, font: int32, flags: int32) -> int32 {
+  if (!is_font(f, font)) { return font; }
+  var from: int32 = plain_font(f, font);
+  var all: int32 = (f->faces.data[font].flags | flags) & (MYTHIC_FACE_BOLD | MYTHIC_FACE_ITALIC);
+  // lines and blocks have to meet their neighbours
+  if (all == 0 || from == MYTHIC_FONT_BOX) { return from; }
+  var known: int32 = f->faces.data[from].form[all];
+  if (known != 0) { return known - 1; }
+  var base: int32 = from;
+  var bold: bool = (all & MYTHIC_FACE_BOLD) != 0;
+  var italic: bool = (all & MYTHIC_FACE_ITALIC) != 0;
+  // both start from a true bold or italic face when there is one
+  var heavy: int32 = f->faces.data[from].form[MYTHIC_FACE_BOLD] - 1;
+  var leaning: int32 = f->faces.data[from].form[MYTHIC_FACE_ITALIC] - 1;
+  if (bold && italic && is_font(f, heavy) && mythic_fonts_ttf(f, heavy)->heavier == 0.0) {
+    base = heavy;
+    bold = false;
+  } else if (bold && italic && is_font(f, leaning) && mythic_fonts_ttf(f, leaning)->lean == 0.0) {
+    base = leaning;
+    italic = false;
+  }
+  var id: int32 = add_ttf(f, mythic_ttf_made_face(mythic_fonts_ttf(f, base), bold, italic));
+  if (id < 0) { return from; }
+  name_face(f, from, all, id);
+  return id;
+}
+
+fn name_face(f: MythicFonts*, font: int32, flags: int32, face: int32) {
+  f->faces.data[font].form[flags] = face + 1;
+  f->faces.data[face].of = font + 1;
+  f->faces.data[face].flags = flags;
+}
+
+/// puts a font of its own in place of a made face. do it before the face is first used
+export fn mythic_fonts_face_set(f: MythicFonts*, font: int32, flags: int32, face: int32) {
+  var all: int32 = flags & (MYTHIC_FACE_BOLD | MYTHIC_FACE_ITALIC);
+  if (!is_font(f, font) || !is_font(f, face) || font == face || all == 0) { return; }
+  name_face(f, plain_font(f, font), all, face);
+  f->chain_version = f->chain_version + 1;
+}
+
+/// the font that draws cp for text set in font: itself, a fallback in the same face, or itself when
+/// none has it
 export fn mythic_fonts_pick(f: MythicFonts*, font: int32, cp: uint32) -> int32 {
   if (mythic_ttf_glyph_index(mythic_fonts_ttf(f, font), cp) != 0) { return font; }
-  if (font < 0 || font >= f->count) { return font; }
-  var c: MythicFallbacks* = &f->fallbacks.data[font];
-  for i: int32 in 0..c->n {
-    if (mythic_ttf_glyph_index(mythic_fonts_ttf(f, c->font[i]), cp) != 0) { return c->font[i]; }
+  if (!is_font(f, font)) { return font; }
+  var flags: int32 = f->faces.data[font].flags;
+  var from: int32 = plain_font(f, font);
+  if (from != font && mythic_ttf_glyph_index(mythic_fonts_ttf(f, from), cp) != 0) { return from; }
+  var c: MythicFallbacks = f->fallbacks.data[from];
+  for i: int32 in 0..c.n {
+    if (mythic_ttf_glyph_index(mythic_fonts_ttf(f, c.font[i]), cp) == 0) { continue; }
+    return mythic_fonts_face(f, c.font[i], flags);
   }
   var other: int32 = if (f->system.on) from_system(f, cp) else -1;
-  return if (other < 0) font else other;
+  return if (other < 0) font else mythic_fonts_face(f, other, flags);
 }
 
 /// font 0 for unknown ids
@@ -320,6 +394,7 @@ export fn mythic_fonts_destroy(f: MythicFonts*) {
   mythic_vec_free<MythicTtf>(&f->ttfs);
   mythic_vec_free<int32>(&f->tnum);
   mythic_vec_free<MythicFallbacks>(&f->fallbacks);
+  mythic_vec_free<MythicFaces>(&f->faces);
   for i: int64 in 0..f->files.len { free((rawptr)f->files.data[i]); }
   mythic_vec_free<uint8*>(&f->files);
   for i: int64 in 0..f->found.len { mythic_found_font_free(&f->found.data[i]); }

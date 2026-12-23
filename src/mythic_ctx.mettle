@@ -424,6 +424,15 @@ export fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32 {
 export fn mythic_font_load(ui: MythicUi*, path: string) -> int32 {
   return mythic_fonts_load(ui->fonts, path);
 }
+/// the bold or italic face of a font for MythicTextStyle.font and runs, or both for
+/// MYTHIC_FACE_BOLD | MYTHIC_FACE_ITALIC. letters keep their widths. cheap to call every frame
+export fn mythic_font_face(ui: MythicUi*, font: int32, flags: int32) -> int32 {
+  return mythic_fonts_face(ui->fonts, font, flags);
+}
+/// uses a font you loaded as that face, in place of the one made from font
+export fn mythic_font_face_set(ui: MythicUi*, font: int32, flags: int32, face: int32) {
+  mythic_fonts_face_set(ui->fonts, font, flags, face);
+}
 /// characters no other font has come from the fonts of the system. on at first in a window
 export fn mythic_font_system(ui: MythicUi*, on: bool) { ui->fonts->system.on = on; }
 /// glyphs missing in font come from other, before the fallbacks it has
