@@ -1,0 +1,73 @@
+// makes tabs narrower until they fit: the room for close buttons goes first, then the longest names
+// get shorter
+import "mythic_base";
+
+export const MYTHIC_TAB_SPARE: float32 = 20.0;    // what a tab without its close button saves
+const NAME_LEAST: float32 = 40.0;
+
+export struct MythicTabRoom {
+  name: float32;    // px for the label
+  saved: float32;   // px of the room for the close button
+  slims: bool;      // the tab can do without that button
+}
+
+// what goes when no name is longer than longest
+fn cut_by(tabs: MythicTabRoom*, tab_count: int32, longest: float32) -> float32 {
+  var cut: float32 = 0.0;
+
+  for i: int32 in 0..tab_count {
+    cut = cut + mythic_maxf(0.0, tabs[i].name - longest);
+  }
+
+  return cut;
+}
+
+// takes room for close buttons from all alike, and returns what is still too much
+fn save_spare(tabs: MythicTabRoom*, tab_count: int32, too_much: float32) -> float32 {
+  var slim_count: int32 = 0;
+
+  for i: int32 in 0..tab_count {
+    slim_count = slim_count + (if (tabs[i].slims) 1 else 0);
+  }
+
+  if (slim_count == 0) {
+    return too_much;
+  }
+
+  var share: float32 = mythic_ceilf(too_much / (float32)slim_count);
+  share = mythic_minf(MYTHIC_TAB_SPARE, share);
+
+  for i: int32 in 0..tab_count {
+    tabs[i].saved = if (tabs[i].slims) share else 0.0;
+  }
+
+  return too_much - share * (float32)slim_count;
+}
+
+/// takes too_much px from a row of tabs, or as much as names of a readable length allow
+export fn mythic_doc_tabs_fit(tabs: MythicTabRoom*, tab_count: int32, too_much: float32) {
+  if (too_much <= 0.0) {
+    return;
+  }
+
+  var rest: float32 = save_spare(tabs, tab_count, too_much);
+  var longest: float32 = NAME_LEAST;
+
+  if (rest <= 0.0) {
+    return;
+  }
+
+  for i: int32 in 0..tab_count {
+    longest = mythic_maxf(longest, tabs[i].name);
+  }
+
+  while (longest > NAME_LEAST && cut_by(tabs, tab_count, longest) < rest) {
+    longest = longest - 1.0;
+  }
+
+  longest = mythic_maxf(longest, NAME_LEAST);
+
+  for i: int32 in 0..tab_count {
+    tabs[i].name = mythic_minf(tabs[i].name, longest);
+  }
+}

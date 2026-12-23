@@ -11,6 +11,7 @@ import "mythic_icons";
 import "mythic_w_tooltip";
 import "mythic_w_popup";
 import "mythic_w_menu";
+import "mythic_doc_tabs_fit";
 
 export const MYTHIC_DOC_TABS_HEIGHT: float32 = 36.0;
 const HEIGHT: float32 = 36.0;
@@ -19,6 +20,7 @@ const LABEL_MIN: float32 = 32.0;
 const LABEL_MAX: float32 = 180.0;
 const SLOT: float32 = 20.0;       // close button or unsaved mark
 const SLOT_GAP: float32 = 6.0;
+const AROUND: float32 = 44.0;     // of a tab beside its label: PAD, SLOT and two gaps
 const FADE: float32 = 24.0;       // at a cut edge, also where a dragged tab scrolls the strip
 const DRAG_SPEED: float32 = 600.0;  // px per second at the very edge
 const PULL: float32 = 14.0;       // how far above or below the strip a tab leaves it
@@ -45,6 +47,7 @@ export struct MythicDocTabsEvent {
 export struct MythicDocTabsOpts {
   quiet: bool;     // the keyboard is elsewhere, so the selected tab stands out less
   pull: bool;      // a tab can be dragged out of the strip, see pulled in the event
+  shrink: bool;    // tabs that do not fit get narrower before the strip scrolls
   guest: float32;  // width of a tab from elsewhere held over this strip, 0 for none
 }
 
@@ -52,6 +55,7 @@ struct Strip {
   id: uint64;
   tabs: MythicDocTab*;
   n: int32;
+  room: MythicTabRoom*;    // per tab
   width: float32*;   // per tab
   place: float32*;   // left edge per tab, before scrolling
   all: float32;      // all tabs together
@@ -91,17 +95,37 @@ export fn mythic_doc_tab_width(ui: MythicUi*, label: string) -> float32 {
   var text: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
   text = mythic_clampf(text, LABEL_MIN, LABEL_MAX);
 
-  return mythic_ceilf(PAD + text + SLOT_GAP + SLOT + SLOT_GAP);
+  return mythic_ceilf(AROUND + text);
 }
 
-fn is_cut(ui: MythicUi*, label: string) -> bool {
-  return mythic_text_size(ui, label, mythic_theme(ui)->type.label).x > LABEL_MAX;
+fn is_cut(ui: MythicUi*, strip: Strip*, tab_index: int32) -> bool {
+  var label: string = strip->tabs[tab_index].label;
+  var whole: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
+
+  return whole > strip->room[tab_index].name;
 }
 
-fn measure(ui: MythicUi*, strip: Strip*) {
+fn sum_widths(strip: Strip*) {
+  strip->all = 0.0;
+
   for i: int32 in 0..strip->n {
-    strip->width[i] = mythic_doc_tab_width(ui, strip->tabs[i].label);
+    strip->width[i] = AROUND + strip->room[i].name - strip->room[i].saved;
     strip->all = strip->all + strip->width[i];
+  }
+}
+
+// the tabs as wide as their labels, or narrower with shrink so that they fit in space px
+fn measure(ui: MythicUi*, strip: Strip*, selected: int32, shrink: bool, space: float32) {
+  for i: int32 in 0..strip->n {
+    strip->room[i].name = mythic_doc_tab_width(ui, strip->tabs[i].label) - AROUND;
+    strip->room[i].slims = i != selected && !strip->tabs[i].changed;
+  }
+
+  sum_widths(strip);
+
+  if (shrink && space > 0.0) {
+    mythic_doc_tabs_fit(strip->room, strip->n, strip->all + strip->guest - space);
+    sum_widths(strip);
   }
 }
 
@@ -351,6 +375,7 @@ fn tab_node(
   var label: string = strip->tabs[tab_index].label;
   var colors: MythicColors* = &mythic_theme(ui)->colors;
   var state: TabState = state_of(strip, tab_index, selected, quiet);
+  var saved: float32 = strip->room[tab_index].saved;
   var box: MythicBox = {
     id: id,
     dir: MYTHIC_DIR_ROW,
@@ -368,8 +393,15 @@ fn tab_node(
   mythic_text(ui, label, label_style(ui), label_color(colors, &state));
   mythic_end(ui);
   var hot: bool = !state.away && (out.r.hovered || state.lifted);
-  var closable: bool = hot || (selected && !state.changed && !state.away);
-  var close: MythicResp = close_button(ui, closable);
+  var close: MythicResp;
+
+  if (saved > 0.0) {
+    mythic_box_begin(ui, { width: mythic_fixed(SLOT - saved) });
+    mythic_end(ui);
+  } else {
+    close = close_button(ui, hot || (selected && !state.changed && !state.away));
+  }
+
   hot = hot || close.hovered;
   out.close = close.clicked || (out.r.hovered && ui->in.mouse_pressed[2]);
   out.menu = out.r.right_clicked || close.right_clicked;
@@ -379,7 +411,7 @@ fn tab_node(
   node->box.bg = tab_ground(colors, &state, lit);
   mythic_node_paint(ui, &paint_tab, (rawptr)new_look(ui, &state, anim.focus, hot));
 
-  if (is_cut(ui, label) && !state.lifted && !state.away) {
+  if (is_cut(ui, strip, tab_index) && !state.lifted && !state.away) {
     ui->last = out.r;
     mythic_tooltip(ui, label);
   }
@@ -593,6 +625,10 @@ fn new_strip(
   var room: int64 = (int64)(tab_count + 1) * 4;
   var strip: Strip = { id: id, tabs: tabs, n: tab_count, held: -1, guest: guest };
   strip.width = (float32*)mythic_arena_alloc_zero(ui->arena, room);
+  strip.room = (MythicTabRoom*)mythic_arena_alloc_zero(
+    ui->arena,
+    (int64)(tab_count + 1) * sizeof(MythicTabRoom)
+  );
   strip.place = (float32*)mythic_arena_alloc_zero(ui->arena, room);
 
   return strip;
@@ -760,7 +796,7 @@ export fn mythic_doc_tabs_ex(
   var hit: MythicResp = mythic_interact(ui, id, if (options.pull) MYTHIC_SENSE_DRAG else 0);
   var bar: MythicRect = hit.rect;
   ev.pulled_all = hit.dragging && is_pulled(ui, bar);
-  measure(ui, &strip);
+  measure(ui, &strip, *selected, options.shrink, bar.w);
   strip.more = bar.w > 0.0 && strip.all > bar.w;
   strip.view = if (strip.more) bar.w - MORE else bar.w;
   find_held(ui, &strip);

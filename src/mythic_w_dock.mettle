@@ -174,6 +174,7 @@ fn strip(ui: MythicUi*, run: MythicDockRun*, pane: int32, shown: Shown*) {
   row.h = MYTHIC_DOC_TABS_HEIGHT;
   var options: MythicDocTabsOpts = { quiet: !is_active(dock, pane), pull: dock->filled == 0 };
   options.guest = guest_width(ui, run, pane, row);
+  options.shrink = !mythic_dock_tree_has_files(shown_pane);
   var chosen: int32 = shown->front;
   var ev: MythicDocTabsEvent = mythic_doc_tabs_ex(
     ui,
