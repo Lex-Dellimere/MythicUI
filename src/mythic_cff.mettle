@@ -343,7 +343,7 @@ fn number(c: MythicCff*, at: int64, v: float32*) -> int64 {
   return took;
 }
 
-fn call(r: Run*, list: int64, depth: int32) -> bool {
+fn run_shared(r: Run*, list: int64, depth: int32) -> bool {
   if (r->n < 1 || depth >= DEPTH) { return false; }
   r->n = r->n - 1;
   var many: int64 = count_of(r->c, list);
@@ -369,7 +369,7 @@ fn run(r: Run*, from: int64, len: int64, depth: int32) -> bool {
     at = at + 1;
     if (op == 11) { return true; }
     if (op == 10 || op == 29) {
-      if (!call(r, if (op == 10) r->own else r->c->shared, depth)) { return false; }
+      if (!run_shared(r, if (op == 10) r->own else r->c->shared, depth)) { return false; }
       continue;
     }
     if (op == 14) {
