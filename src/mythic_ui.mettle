@@ -43,6 +43,17 @@ export struct MythicTextBuf {
   max_len: int64;
 }
 
+// a number field's text, which is a draft while it is edited
+export struct MythicNumberState {
+  last_frame: int64;  // must be first: the GC stamp gc_keep reads
+  text: uint8[32];
+  len: int64;
+  edited: bool;
+  focused: bool;      // in the pass before
+  wheel: float32;     // part of a notch, kept for the next event
+  repeat_us: int64;   // when a held step button steps again
+}
+
 // A malloc'd copy of a buffer for undo, 0 when empty.
 export struct MythicEditSnap {
   data: uint8*;
@@ -161,6 +172,8 @@ export struct MythicNode {
   hidden: bool;            // skips layout and drawing inside a floating root whose target is gone
   shift: MythicVec2;       // overlay child: offset from its place in the parent
   float_shift: float32;    // floating root's extra dy after flipping
+  hit_for: uint64;         // a label's: the pointer over it counts as over this control
+  stack_below: float32;    // a row narrower than this puts its children under each other
 }
 
 export struct MythicHit {
@@ -311,6 +324,7 @@ export struct MythicUi {
   in: MythicInput;
   id_stack: MythicVec<uint64>;
   states: MythicMap<MythicWState>;
+  numbers: MythicMap<MythicNumberState>;
   scrolls: MythicMap<MythicScrollState>;
   scroll_ids: MythicVec<uint64>;          // scroll views of the latest layout, outermost first
   wheel_id: uint64;                       // scroll view that takes this frame's wheel

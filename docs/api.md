@@ -76,6 +76,14 @@ fn mythic_text_input_ex(
 `mythic_text_input` edits one line of text in a buffer your app owns, and a zeroed buffer is empty. It returns true when the user changed the text, and `mythic_last(ui).submitted` is set on Enter. `mythic_text_input_ex` takes options such as `placeholder`, `icon`, `error` and `read_only`.
 
 ```mettle
+fn mythic_number(ui: MythicUi*, label: string, v: float32*, min: float32, max: float32) -> bool
+fn mythic_number_int(ui: MythicUi*, label: string, v: int32*, o: MythicNumberOpts) -> bool
+fn mythic_number_ex(ui: MythicUi*, label: string, v: float32*, o: MythicNumberOpts) -> bool
+```
+
+A number to type or to step: with the small buttons in the field, with Up and Down, and with the wheel while the field has the focus and the pointer is over it. Shift takes ten steps at once. A typed number counts on Enter, when the focus leaves and when the window closes, and that is when the call returns true. Escape brings the old value back, and so does text that is no number. `MythicNumberOpts` holds `min`, `max`, `step` (1 unless you set it), `decimals`, `unit`, `size` and `width`. The `unit` stands behind the number, and the user may type it too. With `min` and `max` both 0 there are no limits, and with `max` below `min` there is no upper one.
+
+```mettle
 fn mythic_scroll_begin(ui: MythicUi*, id_label: string, b: MythicBox)
 fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox)
 fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool
@@ -106,6 +114,31 @@ mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_grow() });
     if (mythic_list_item(ui, app->names[i], i == app->selected)) { app->selected = i; }
     mythic_pop_id(ui);
   }
+mythic_end(ui);
+```
+
+## Settings pages
+
+```mettle
+fn mythic_setting_section(ui: MythicUi*, title: string)
+fn mythic_setting_begin(ui: MythicUi*, label: string, note: string)
+fn mythic_setting_reset(ui: MythicUi*, label: string, changed: bool) -> bool
+```
+
+`mythic_setting_begin` opens a row with a label, a quieter `note` under it (or `""`) and a column of 240 px for the control at the right edge. Declare the control next and close the row with `mythic_end`. Selects, sliders, number fields and text inputs fill the column, and other controls stand at its right edge. A row narrower than 480 px puts the control under the words. A click on the label or the note reaches a switch or checkbox in the row.
+
+The label is the row's ID scope, so its control can have a short label of its own that starts with `##`. `mythic_setting_reset` goes after the control. While `changed` is true it shows a small button behind the label, and it returns true when the user clicks that, which is where you put the default back. `mythic_setting_section` puts a title over the rows that follow. The rows bring their own space, so give their column no `gap`.
+
+```mettle
+mythic_column_begin(ui, { width: { mode: MYTHIC_GROW, value: 1, max: 720 }, pad: mythic_pad(24) });
+  mythic_setting_section(ui, "Text");
+  mythic_setting_begin(ui, "Font size", "");
+    mythic_number_int(ui, "##size", &app->size, { min: 8, max: 72, unit: "px" });
+    if (mythic_setting_reset(ui, "Reset to 14 px", app->size != 14)) { app->size = 14; }
+  mythic_end(ui);
+  mythic_setting_begin(ui, "Ligatures", "Joins pairs such as -> into one sign.");
+    mythic_switch(ui, "##on", &app->ligatures);
+  mythic_end(ui);
 mythic_end(ui);
 ```
 

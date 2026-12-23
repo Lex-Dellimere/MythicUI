@@ -79,7 +79,7 @@ fn text_rect(r: MythicRect, pad: float32) -> MythicRect {
 
 fn paint_field(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: FieldPaint* = (FieldPaint*)data;
-  mythic_ctx_paint_face(ui, p, r, d->face);
+  mythic_ctx_paint_face(p, r, d->face);
   mythic_paint_text_row(p, d->text, d->style, text_rect(r, d->pad), d->color);
   paint_icon_right(p, MYTHIC_ICON_CHEVRON_DOWN, r, d->pad, d->chevron);
   mythic_paint_focus_ring(p, r, d->face.radius, d->theme->colors.focus_ring, d->ring);
@@ -163,9 +163,8 @@ fn field(ui: MythicUi*, s: Select*, width: MythicSize) -> MythicResp {
   var a: MythicStateAnim = mythic_anim_states(ui, s->id, r);
   var d: FieldPaint* = (FieldPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(FieldPaint));
   d->theme = t;
-  d->face = mythic_ctx_secondary_face(ui, if (open) 1.0 else a.hover, a.press);
+  d->face = mythic_ctx_field_face(ui, if (open) 1.0 else a.hover, 0.0);
   d->face.radius = size.radius;
-  d->face.shadow = ui->disabled_depth == 0;
   d->style = size.text;
   d->style.font = MYTHIC_FONT_REGULAR;
   if (*s->selected >= 0 && *s->selected < s->count) {
@@ -179,6 +178,11 @@ fn field(ui: MythicUi*, s: Select*, width: MythicSize) -> MythicResp {
   d->chevron = t->colors.text_secondary;
   d->pad = size.pad_x_input;
   d->ring = a.focus;
+  if (ui->disabled_depth > 0) {
+    d->color = t->colors.text_disabled;
+    d->chevron = t->colors.text_disabled;
+    ui->last_node->opacity = ui->opacity_base;
+  }
   mythic_node_paint(ui, &paint_field, (rawptr)d);
   return r;
 }

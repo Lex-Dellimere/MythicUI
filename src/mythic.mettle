@@ -33,6 +33,8 @@ import "mythic_picture";
 import "mythic_w_basic";
 import "mythic_w_toggle";
 import "mythic_w_text_input";
+import "mythic_w_number";
+import "mythic_w_setting";
 import "mythic_w_scroll";
 import "mythic_w_split";
 import "mythic_w_tabs";

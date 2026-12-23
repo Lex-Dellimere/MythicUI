@@ -23,12 +23,21 @@ export struct MythicInputOpts {
   read_only: bool;
 }
 
+// what a widget built on the text input puts inside it
+export struct MythicInputInside {
+  unit: string;         // quiet text right behind the typed text
+  room: float32;        // kept free at the right
+  lit: bool;            // looks hovered
+  flags: int32;         // MYTHIC_TEXT_*
+}
+
 // undo run kinds: consecutive edits of the same kind coalesce into one undo step
 const RUN_NONE: int32 = 0;
 const RUN_TYPE: int32 = 1;
 const RUN_BACK: int32 = 2;
 const RUN_DEL: int32 = 3;
 const RUN_GAP_US: int64 = 1000000;   // a pause this long starts a new step
+const UNIT_GAP: float32 = 4.0;
 
 fn buf_reserve(buf: MythicTextBuf*, n: int64) -> bool {
   if (n + 1 <= buf->cap) { return true; }
@@ -405,17 +414,17 @@ fn edit_key(
 
 struct InputPaint {
   text: string;
+  unit: string;
   placeholder: string;
   style: MythicTextStyle;
-  bg: uint32;
-  border: uint32;
-  halo: uint32;
+  face: MythicButtonFace;
+  ring: uint32;
+  ring_a: float32;
   fg: uint32;
   ph: uint32;
   icon_color: uint32;
   sel: uint32;
   caret: uint32;
-  radius: float32;
   pad_l: float32;
   pad_r: float32;
   icon: int32;
@@ -434,14 +443,8 @@ fn alpha_mul(c: uint32, a: float32) -> uint32 {
 
 fn input_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: InputPaint* = (InputPaint*)data;
-  var rad: MythicCorners = mythic_radius(d->radius);
-  if ((d->halo >> 24) != (uint32)0) {
-    // 3 px halo straight outside the border, no gap
-    var hr: MythicRect = { x: r.x - 3.0, y: r.y - 3.0, w: r.w + 6.0, h: r.h + 6.0 };
-    mythic_paint_stroke(p, hr, mythic_radius(d->radius + 3.0), 3.0, d->halo);
-  }
-  mythic_paint_fill(p, r, rad, d->bg);
-  mythic_paint_stroke(p, r, rad, 1.0, d->border);
+  mythic_ctx_paint_face(p, r, d->face);
+  mythic_paint_focus_ring(p, r, d->face.radius, d->ring, d->ring_a);
   if (d->icon != 0) {
     var pad: float32 = d->pad_l - d->icon_size - 8.0;
     var ix: float32 = mythic_roundf((r.x + pad) * p->scale) / p->scale;
@@ -462,6 +465,7 @@ fn input_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var z: MythicCorners;
   mythic_dl_push_clip(p->dl, clip, 0.0);
   var cx: float32 = ox;
+  var end: float32 = ox;
   if (d->text.length == 0) {
     mythic_paint_text_baseline(p, d->placeholder, d->style, ox / p->scale, base, d->ph);
   } else {
@@ -475,6 +479,10 @@ fn input_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
     }
     mythic_paint_text_baseline(p, d->text, d->style, ox / p->scale, base, d->fg);
     cx = ox + mythic_text_caret_pos(l, d->cursor).x;
+    end = ox + l->width;
+  }
+  if (d->unit.length > 0) {
+    mythic_paint_text_baseline(p, d->unit, d->style, end / p->scale + UNIT_GAP, base, d->ph);
   }
   if (d->caret_a > 0.0) {
     var cc: uint32 = mythic_paint_color(p, alpha_mul(d->caret, d->caret_a));
@@ -540,6 +548,17 @@ export fn mythic_text_input_ex(
   buf: MythicTextBuf*,
   o: MythicInputOpts
 ) -> bool {
+  var nothing: MythicInputInside;
+  return mythic_ctx_text_input(ui, label, buf, o, nothing);
+}
+
+export fn mythic_ctx_text_input(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  o: MythicInputOpts,
+  inside: MythicInputInside
+) -> bool {
   var t: MythicTheme* = mythic_theme(ui);
   var c: MythicColors* = &t->colors;
   var cs: MythicControlSize = t->ctrl.md;
@@ -553,6 +572,7 @@ export fn mythic_text_input_ex(
     st = t->type.label_sm;
     st.font = MYTHIC_FONT_REGULAR;
   }
+  st.flags = st.flags | inside.flags;
   var id: uint64 = mythic_id(ui, label);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var has_w: bool = o.width.mode != MYTHIC_FIT || o.width.value != 0.0;
@@ -570,11 +590,12 @@ export fn mythic_text_input_ex(
   }
   var pad_l: float32 = cs.pad_x_input;
   if (o.icon != 0) { pad_l = pad_l + cs.icon + 8.0; }
+  var pad_r: float32 = mythic_maxf(cs.pad_x_input, inside.room);
   var b: MythicBox;
   b.id = id;
   b.height = mythic_fixed(cs.height);
   b.width = mythic_grow();
-  b.width.min = 160.0;
+  if (!has_w) { b.width.min = 160.0; }
   if (has_w && !col) { b.width = o.width; }
   mythic_box_begin(ui, b);
   var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
@@ -604,7 +625,7 @@ export fn mythic_text_input_ex(
   }
   var ws: MythicWState* = mythic_state(ui, id);
   var cx0: float32 = r.rect.x + pad_l;
-  var cw: float32 = r.rect.w - pad_l - cs.pad_x_input;
+  var cw: float32 = r.rect.w - pad_l - pad_r;
   if (!dis && (r.hovered || (ui->active_id == id && ui->in.mouse_down[1]))) {
     mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM);
   }
@@ -694,42 +715,37 @@ export fn mythic_text_input_ex(
 
   var m: MythicMotion* = &t->motion;
   var ht: float32 = 0.0;
-  if (r.hovered) { ht = 1.0; }
+  if (r.hovered || inside.lit) { ht = 1.0; }
+  // the keyboard shows the ring every control has, and a click only colors the border
+  var ringed: bool = focused && mythic_focus_ring_on(ui, id);
   var ft: float32 = 0.0;
-  if (focused) { ft = 1.0; }
+  if (focused && !ringed) { ft = 1.0; }
   var h: float32 =
       mythic_anim_smooth(ui, id, 0 | MYTHIC_ANIM_COLOR, ht, m->hover_in_tau, m->hover_out_tau);
   var f: float32 =
       mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ft, m->focus_tau, m->focus_tau);
+  var rt: float32 = if (ringed) 1.0 else 0.0;
   var d: InputPaint* = (InputPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(InputPaint));
   d->text = mythic_arena_str(ui->arena, buf_view(buf));
+  d->unit = mythic_arena_str(ui->arena, inside.unit);
   d->placeholder = mythic_arena_str(ui->arena, o.placeholder);
   d->style = st;
-  d->radius = cs.radius;
+  d->ring = c->focus_ring;
+  d->ring_a =
+      mythic_anim_smooth(ui, id, 3 | MYTHIC_ANIM_COLOR, rt, m->focus_tau, m->focus_tau);
   d->pad_l = pad_l;
-  d->pad_r = cs.pad_x_input;
+  d->pad_r = pad_r;
   d->icon = o.icon;
   d->icon_size = cs.icon;
   d->scroll = ws->f[0];
-  d->bg = c->bg_input;
-  if (o.read_only) { d->bg = c->bg_surface_sunken; }
-  var fb: uint32 = c->input_border_focus;
-  var glow: uint32 = c->focus_glow;
-  d->border = mythic_color_lerp(c->border_default, c->border_strong, h);
-  if (o.error) {
-    d->border = c->danger;
-    fb = c->danger;
-    glow = c->danger_glow;
-  }
-  d->border = mythic_color_lerp(d->border, fb, f);
-  d->halo = alpha_mul(glow, f);
+  d->face = mythic_ctx_field_face(ui, h, f);
+  d->face.radius = cs.radius;
+  if (o.read_only) { d->face.bg = c->bg_surface_sunken; }
+  if (o.error && !dis) { d->face.border = c->danger; }
   d->fg = c->text_primary;
   d->ph = c->text_tertiary;
   d->icon_color = c->text_secondary;
   if (dis) {
-    d->bg = c->bg_surface_sunken;
-    d->border = c->border_subtle;
-    d->halo = 0;
     d->fg = c->text_disabled;
     d->ph = c->text_disabled;
     d->icon_color = c->text_disabled;

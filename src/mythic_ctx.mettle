@@ -52,6 +52,7 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   mythic_vec_free<MythicKeyEvent>(&ui->in.keys);
   mythic_vec_free<uint32>(&ui->in.text);
   mythic_map_free<MythicWState>(&ui->states);
+  mythic_map_free<MythicNumberState>(&ui->numbers);
   mythic_map_free<MythicTween>(&ui->tweens);
   mythic_map_free<MythicScrollState>(&ui->scrolls);
   mythic_vec_free<uint64>(&ui->scroll_ids);
@@ -107,6 +108,7 @@ export fn mythic_ctx_frame_begin(ui: MythicUi*, now_us: int64) {
   if (ui->frame % 60 == 0 && ui->frame > 600) {
     g_gc_cut = ui->frame - 600;
     mythic_map_sweep<MythicWState>(&ui->states, &gc_keep);
+    mythic_map_sweep<MythicNumberState>(&ui->numbers, &gc_keep);
     mythic_map_sweep<MythicTween>(&ui->tweens, &gc_keep);
     mythic_map_sweep<MythicScrollState>(&ui->scrolls, &gc_keep);
     mythic_map_sweep<MythicPopupState>(&ui->pop.states, &gc_keep);

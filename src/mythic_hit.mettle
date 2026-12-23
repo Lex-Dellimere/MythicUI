@@ -68,10 +68,11 @@ fn scroll_laid(ui: MythicUi*, n: MythicNode*, root: uint64) {
 
 /// root is the floating root n is in, 0 for the main tree
 export fn mythic_ctx_collect_hits(ui: MythicUi*, n: MythicNode*, hits: bool, root: uint64) {
-  if (hits && n->hit_id != 0) {
+  var id: uint64 = if (n->hit_id != 0) n->hit_id else n->hit_for;
+  if (hits && id != 0) {
     var c: MythicRect = mythic_clip_rect(n->rect, n->clip);
     if (c.w > 0.0 && c.h > 0.0) {
-      var h: MythicHit = { id: n->hit_id, rect: c, root: root };
+      var h: MythicHit = { id: id, rect: c, root: root };
       mythic_vec_push<MythicHit>(ui->hits_cur, h);
     }
   }
@@ -181,11 +182,13 @@ export fn mythic_ctx_scroll_route(ui: MythicUi*) {
   }
 }
 
-/// the visible part of id's rect, zero when id is not in hits
+/// the visible part of id's rect, zero when id is not in hits. a label comes before its control
 export fn mythic_ctx_hit_rect(hits: MythicVec<MythicHit>*, id: uint64) -> MythicRect {
   var none: MythicRect;
-  for i: int64 in 0..hits->len {
+  var i: int64 = hits->len - 1;
+  while (i >= 0) {
     if (hits->data[i].id == id) { return hits->data[i].rect; }
+    i = i - 1;
   }
   return none;
 }

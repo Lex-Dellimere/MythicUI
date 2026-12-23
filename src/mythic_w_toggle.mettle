@@ -8,6 +8,9 @@ import "mythic_layout";
 import "mythic_icons";
 import "mythic_w_basic";
 
+const ROW_H: float32 = 24.0;
+const THUMB_EDGE: float32 = 7.75;   // from the thumb's middle to its edge, at the track's height
+
 // min == max means 0..1. A step of 0 is continuous, with 1% keyboard steps.
 export struct MythicSliderOpts {
   min: float32;
@@ -30,7 +33,7 @@ fn row_begin(ui: MythicUi*, id: uint64, ind_w: float32, ind_h: float32) -> Mythi
   b.dir = MYTHIC_DIR_ROW;
   b.gap = 8.0;
   b.align_y = MYTHIC_ALIGN_CENTER;
-  b.height.min = 24.0;
+  b.height.min = ROW_H;
   mythic_box_begin(ui, b);
   var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
   n->box.width = mythic_fixed(ind_w);
@@ -50,7 +53,10 @@ fn row_end(
     var t: MythicTheme* = mythic_theme(ui);
     var st: MythicTextStyle = t->type.body;
     st.flags = MYTHIC_TEXT_ELLIPSIS;
+    var drop: float32 = mythic_ctx_text_drop(ui, st, ROW_H);
+    mythic_column_begin(ui, { height: mythic_fixed(ROW_H), pad: { t: drop } });
     mythic_text(ui, shown, st, t->colors.text_primary);
+    mythic_end(ui);
   }
   ind->paint = mythic_paint_cb;
   ind->paint_data = data;
@@ -469,15 +475,20 @@ fn slider_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
   var d: SliderPaint* = (SliderPaint*)data;
   var b: MythicRect = snap_rect(p, r);
   var cy: float32 = b.y + b.h / 2.0;
-  var x0: float32 = b.x + 8.0;
-  var tw: float32 = mythic_maxf(0.0, b.w - 16.0);
-  var track: MythicRect = { x: x0, y: cy - 2.0, w: tw, h: 4.0 };
-  var trad: MythicCorners = mythic_radius(2.0);
-  mythic_paint_fill(p, track, trad, d->track);
-  var cx: float32 = x0 + tw * d->pos;
-  if (cx > x0) {
-    var fr: MythicRect = { x: x0, y: cy - 2.0, w: cx - x0, h: 4.0 };
-    mythic_paint_fill_exact(p, fr, trad, d->fill);
+  var bar: MythicRect = snap_rect(p, { x: b.x, y: cy - 2.0, w: b.w, h: 4.0 });
+  var end: float32 = b.x + b.w;
+  var cx: float32 = b.x + 8.0 + mythic_maxf(0.0, b.w - 16.0) * d->pos;
+  // a disabled thumb is translucent, so nothing is drawn under it
+  var off: bool = !d->shadow;
+  var from: float32 = if (off) cx + THUMB_EDGE else b.x;
+  var to: float32 = if (off) cx - THUMB_EDGE else cx;
+  var left: MythicCorners = { tl: 2.0, bl: 2.0 };
+  var right: MythicCorners = { tr: 2.0, br: 2.0 };
+  var track: MythicRect = { x: from, y: bar.y, w: end - from, h: bar.h };
+  mythic_paint_fill_exact(p, track, if (off) right else mythic_radius(2.0), d->track);
+  if (d->pos > 0.0) {
+    var fr: MythicRect = { x: b.x, y: bar.y, w: to - b.x, h: bar.h };
+    mythic_paint_fill_exact(p, fr, left, d->fill);
   }
   var ctr: MythicVec2 = { x: cx, y: cy };
   if ((d->halo >> 24) != (uint32)0) { mythic_paint_circle(p, ctr, 14.0, d->halo); }

@@ -51,7 +51,7 @@ export struct MythicColors {
   shadow_color: uint32;
   // 0 means not drawn
   highlight_accent: uint32;                 // top highlight over accent/danger fills
-  highlight_secondary: uint32;              // top highlight over secondary buttons (dark only)
+  highlight_secondary: uint32;              // top highlight over secondary buttons
   elevated_border: uint32;                  // 1px border on e2+ surfaces (dark only)
   btn_secondary_bg: uint32;
   btn_secondary_bg_hover: uint32;
@@ -259,12 +259,12 @@ fn colors_light() -> MythicColors {
   c.scrollbar_thumb_active = 0x8016181D;
   c.scrollbar_track = 0x0A16181D;
   c.shadow_color = 0xFF101828;
-  c.highlight_accent = 0x1FFFFFFF;
+  c.highlight_accent = 0x00000000;
   c.highlight_secondary = 0x00000000;
   c.elevated_border = 0x00000000;
   c.btn_secondary_bg = 0xFFFFFFFF;
-  c.btn_secondary_bg_hover = 0xFFF6F7F9;
-  c.btn_secondary_bg_pressed = 0xFFEEF0F3;
+  c.btn_secondary_bg_hover = 0xFFF0F2F5;
+  c.btn_secondary_bg_pressed = 0xFFE6E9EE;
   c.btn_secondary_border = 0xFFDCDFE5;
   c.btn_secondary_border_hover = 0xFFC4C8D0;
   c.btn_secondary_border_pressed = 0xFFC4C8D0;
@@ -332,8 +332,8 @@ fn colors_dark() -> MythicColors {
   c.scrollbar_thumb_active = 0x75EDEEF0;
   c.scrollbar_track = 0x0AFFFFFF;
   c.shadow_color = 0xFF000000;
-  c.highlight_accent = 0x1FFFFFFF;
-  c.highlight_secondary = 0x0DFFFFFF;
+  c.highlight_accent = 0x00000000;
+  c.highlight_secondary = 0x00000000;
   c.elevated_border = 0xFF2E3036;
   c.btn_secondary_bg = 0xFF232428;
   c.btn_secondary_bg_hover = 0xFF2A2C31;

@@ -9,6 +9,8 @@ import "mythic_text";
 import "mythic_dl";
 import "mythic_fonts";
 
+const STACK_GAP: float32 = 8.0;
+
 /// A nonzero b.id is the ID scope until mythic_end. With b.floating.attach set it floats: it is
 /// placed against its target after the main tree and drawn above it.
 export fn mythic_box_begin(ui: MythicUi*, b: MythicBox) {
@@ -309,6 +311,7 @@ fn fit_pass(n: MythicNode*, ax: int32) {
   var content: float32 = 0.0;
   var mn: float32 = 0.0;
   var along: bool = main_ax(n) == ax;
+  var stacks: bool = ax == 0 && n->stack_below > 0.0;
   var k: int32 = 0;
   c = n->first;
   while (c != 0) {
@@ -316,7 +319,7 @@ fn fit_pass(n: MythicNode*, ax: int32) {
     var m: float32 = cmin(c, ax);
     if (along) {
       content = content + p;
-      mn = mn + m;
+      mn = if (stacks) mythic_maxf(mn, m) else mn + m;
     } else {
       content = mythic_maxf(content, p);
       mn = mythic_maxf(mn, m);
@@ -326,7 +329,7 @@ fn fit_pass(n: MythicNode*, ax: int32) {
   }
   if (along && k > 1) {
     content = content + n->box.gap * (float32)(k - 1);
-    mn = mn + n->box.gap * (float32)(k - 1);
+    if (!stacks) { mn = mn + n->box.gap * (float32)(k - 1); }
   }
   var pads: float32 = pad0(n, ax) + pad1(n, ax);
   // clipping containers can shrink below their content
@@ -349,7 +352,20 @@ fn resolve_over(n: MythicNode*, ax: int32) {
   }
 }
 
+// the width is known here and the heights are not yet, so no second pass is needed
+fn stack_narrow(n: MythicNode*) {
+  if (n->box.dir != MYTHIC_DIR_ROW || n->rect.w >= n->stack_below) { return; }
+  n->box.dir = MYTHIC_DIR_COLUMN;
+  n->box.gap = STACK_GAP;
+  var c: MythicNode* = n->first;
+  while (c != 0) {
+    c->box.align_x = MYTHIC_ALIGN_START;
+    c = c->next;
+  }
+}
+
 fn resolve_pass(n: MythicNode*, ax: int32) {
+  if (ax == 0) { stack_narrow(n); }
   if (n->over != 0) { resolve_over(n, ax); }
   if (n->first == 0) { return; }
   var inner: float32 = mythic_maxf(0.0, len(n, ax) - pad0(n, ax) - pad1(n, ax));
