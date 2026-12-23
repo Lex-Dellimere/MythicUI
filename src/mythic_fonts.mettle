@@ -583,7 +583,7 @@ export fn mythic_fonts_frame_begin(fonts: MythicFonts*, frame_number: int64) {
   mythic_arena_reset(mythic_fonts_arena(fonts));
   mythic_glyph_frame_begin(&fonts->glyphs);
   mythic_system_fonts_frame_begin(&fonts->system);
-  fonts->colors.frame = frame_number;
+  mythic_color_glyphs_frame_begin(&fonts->colors, frame_number);
   take_found(fonts);
 
   if (fonts->answered) {

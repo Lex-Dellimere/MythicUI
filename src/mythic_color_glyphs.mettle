@@ -11,7 +11,7 @@ import "mythic_color_font";
 import "mythic_color_bitmap";
 
 const PAGE_SIZE: int32 = 512;
-const PAGES: int64 = 8;                // more only while one frame needs them
+const PAGES: int64 = 8;                // more only while frames need them
 const GAP: int32 = 1;                  // clear px between glyphs, so that none shows beside another
 const LARGEST: float32 = 256.0;        // px of the em. larger text scales the glyph up
 
@@ -26,7 +26,7 @@ export struct MythicColorGlyph {
 
 struct Page {
   image: int32;
-  turn: int32;                         // counts how often it was emptied
+  turn: int32;                         // changes when it is emptied, and no two pages share one
   used: int64;                         // frame
   across: int32;                       // where the next glyph goes
   down: int32;
@@ -37,6 +37,7 @@ export struct MythicColorGlyphs {
   images: MythicImages*;               // of the app, 0 for none, and then nothing has colors
   map: MythicMap<MythicColorGlyph>;
   pages: MythicVec<Page>;
+  turns: int32;                        // given to pages so far
   frame: int64;
   ink: MythicGlyphInk;
   cover: MythicVec<uint8>;
@@ -53,12 +54,29 @@ export fn mythic_color_glyphs_use(colors: MythicColorGlyphs*, images: MythicImag
   mythic_vec_clear<Page>(&colors->pages);
 }
 
+/// gives back pages past the usual number once a frame did without the last one
+export fn mythic_color_glyphs_frame_begin(colors: MythicColorGlyphs*, frame_number: int64) {
+  colors->frame = frame_number;
+
+  while (colors->pages.len > PAGES
+      && colors->pages.data[colors->pages.len - 1].used < frame_number - 1) {
+    colors->pages.len = colors->pages.len - 1;
+    mythic_images_free(colors->images, colors->pages.data[colors->pages.len].image);
+  }
+}
+
 fn has_room(page: Page*, pixel_width: int32, pixel_height: int32) -> bool {
   if (page->across + pixel_width > PAGE_SIZE) {
     return page->down + page->row_height + pixel_height <= PAGE_SIZE;
   }
 
   return page->down + pixel_height <= PAGE_SIZE;
+}
+
+fn next_turn(colors: MythicColorGlyphs*) -> int32 {
+  colors->turns = colors->turns + 1;
+
+  return colors->turns;
 }
 
 fn empty_page(colors: MythicColorGlyphs*, page: Page*) {
@@ -71,7 +89,7 @@ fn empty_page(colors: MythicColorGlyphs*, page: Page*) {
 
   memset((rawptr)image->px, 0, (int64)PAGE_SIZE * (int64)PAGE_SIZE * 4);
   mythic_image_mark(image, whole);
-  page->turn = page->turn + 1;
+  page->turn = next_turn(colors);
   page->across = 0;
   page->down = 0;
   page->row_height = 0;
@@ -100,7 +118,7 @@ fn page_for(colors: MythicColorGlyphs*, pixel_width: int32, pixel_height: int32)
     return (int32)oldest;
   }
 
-  var added: Page = { used: colors->frame };
+  var added: Page = { used: colors->frame, turn: next_turn(colors) };
   added.image = mythic_images_add(colors->images, PAGE_SIZE, PAGE_SIZE, (uint8*)0);
   mythic_vec_push<Page>(&colors->pages, added);
 
@@ -301,6 +319,10 @@ fn known(colors: MythicColorGlyphs*, key: uint64) -> MythicColorGlyph* {
 
   if (glyph == 0 || glyph->image < 0) {
     return glyph;
+  }
+
+  if ((int64)glyph->page >= colors->pages.len) {
+    return (MythicColorGlyph*)0;
   }
 
   var page: Page* = &colors->pages.data[glyph->page];

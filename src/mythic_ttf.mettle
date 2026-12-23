@@ -446,14 +446,14 @@ export fn mythic_ttf_lsb(face: MythicTtf*, glyph_index: int32) -> int32 {
 }
 
 // what a class table has for a glyph, 0 for one it leaves out
-fn kern_class(face: MythicTtf*, table: int64, glyph: int32) -> int64 {
-  var place: int32 = glyph - (int32)rd16(face, table);
+fn kern_class(face: MythicTtf*, classes_at: int64, glyph: int32) -> int64 {
+  var place: int32 = glyph - (int32)rd16(face, classes_at);
 
-  if (place < 0 || place >= (int32)rd16(face, table + 2)) {
+  if (place < 0 || place >= (int32)rd16(face, classes_at + 2)) {
     return 0;
   }
 
-  return (int64)rd16(face, table + 4 + (int64)place * 2);
+  return (int64)rd16(face, classes_at + 4 + (int64)place * 2);
 }
 
 fn class_kern(face: MythicTtf*, left: int32, right: int32) -> int32 {
