@@ -13,6 +13,7 @@ export const MYTHIC_FONT_MONO_ALT: int32 = 4;
 export const MYTHIC_FONT_BOX: int32 = 5;
 
 const FALLBACKS: int32 = 12;
+const FONTS_MAX: int32 = 255;     // the glyph cache has 8 bits for a font
 
 // Geist Serif ships one weight, so the medium and semibold roles (labels, buttons, titles) use
 // Geist Sans, which has the same vertical metrics.
@@ -86,6 +87,8 @@ fn chain(f: MythicFonts*, font: int32, order: int32[]) {
 
 export fn mythic_fonts_create() -> MythicFonts* {  // registers the embedded faces as ids 0..5
   var f: MythicFonts* = new MythicFonts;
+  // all at once, because a layout holds a font while the search adds others
+  mythic_vec_reserve<MythicTtf>(&f->ttfs, (int64)FONTS_MAX);
   var se: string = g_mythic_font_serif;
   var md: string = g_mythic_font_medium;
   var sb: string = g_mythic_font_semibold;
@@ -112,7 +115,7 @@ export fn mythic_fonts_add(f: MythicFonts*, data: uint8*, len: int64) -> int32 {
 }
 
 fn add_face(f: MythicFonts*, data: uint8*, len: int64, index: int32) -> int32 {
-  if (f == 0 || f->count >= 255) { return -1; }
+  if (f == 0 || f->count >= FONTS_MAX) { return -1; }
   var t: MythicTtf;
   if (!mythic_ttf_init_at(&t, data, len, index)) { return -1; }
   mythic_vec_push<MythicTtf>(&f->ttfs, t);
