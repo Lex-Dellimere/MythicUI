@@ -149,6 +149,49 @@ export fn mythic_x11_mon_holding(
   return best;
 }
 
+fn holds_all(monitor: MythicX11Monitor*, window: MythicRectI) -> bool {
+  return (int64)window.x >= monitor->x && (int64)window.y >= monitor->y
+      && (int64)(window.x + window.w) <= monitor->x + monitor->w
+      && (int64)(window.y + window.h) <= monitor->y + monitor->h;
+}
+
+fn holding_window(monitors: MythicX11Monitors*, window: MythicRectI) -> int32 {
+  return mythic_x11_mon_holding(
+    monitors,
+    (int64)window.x,
+    (int64)window.y,
+    (int64)window.w,
+    (int64)window.h
+  );
+}
+
+/// a window in root px that grows or shrinks from its corner with its scale
+export fn mythic_x11_mon_rescaled(window: MythicRectI, from: float32, to: float32) -> MythicRectI {
+  var changed: MythicRectI = window;
+  changed.w = mythic_maxi(1, mythic_iround((float32)window.w * to / from));
+  changed.h = mythic_maxi(1, mythic_iround((float32)window.h * to / from));
+
+  return changed;
+}
+
+/// the monitor whose scale a window of this scale takes, -1 to keep its own. between two it changes
+/// only when it would stay on the other one in its new size, or it would go to and fro
+export fn mythic_x11_mon_choose(
+  monitors: MythicX11Monitors*,
+  window: MythicRectI,
+  scale: float32
+) -> int32 {
+  var on: int32 = holding_window(monitors, window);
+
+  if (on < 0 || scale <= 0.0 || holds_all(&monitors->list[on], window)) {
+    return on;
+  }
+
+  var changed: MythicRectI = mythic_x11_mon_rescaled(window, scale, monitors->list[on].scale);
+
+  return if (holding_window(monitors, changed) == on) on else -1;
+}
+
 fn all_alike(monitors: MythicX11Monitors*) -> bool {
   for i: int32 in 1..monitors->n {
     if (monitors->list[i].scale != monitors->list[0].scale) {
@@ -209,12 +252,10 @@ fn at_window(x11: MythicX11*) -> int32 {
     return -1;
   }
 
-  return mythic_x11_mon_holding(
+  return mythic_x11_mon_choose(
     &x11->monitors,
-    (int64)left,
-    (int64)top,
-    (int64)x11->win_w,
-    (int64)x11->win_h
+    { x: left, y: top, w: x11->win_w, h: x11->win_h },
+    x11->scale
   );
 }
 
@@ -240,7 +281,7 @@ fn find_here(x11: MythicX11*) -> int32 {
 }
 
 /// the scale of the window's monitor. before it opens that of the place asked for, or of the
-/// pointer, where window managers put new windows. 0 when it is on none
+/// pointer, where window managers put new windows. 0 to keep what it has
 export fn mythic_x11_mon_scale_here(x11: MythicX11*) -> float32 {
   var monitors: MythicX11Monitors* = &x11->monitors;
 

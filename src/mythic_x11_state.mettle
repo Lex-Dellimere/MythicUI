@@ -87,6 +87,7 @@ export struct MythicX11Place {
 }
 
 export struct MythicX11Sizing {
+  keeps_px: bool;      // the program gave the scale back, which leaves the size alone
   min_width: int32;    // logical px
   min_height: int32;
   resizable: bool;

@@ -101,6 +101,13 @@ fn apply(x11: MythicX11*, scale: float32) {
   mythic_x11_push_ev(x11, ev);
 }
 
+// shows as much as before. a window manager that tiles the window leaves its size as it is
+fn follow_with_size(x11: MythicX11*, before: float32) {
+  var window: MythicRectI = { w: x11->win_w, h: x11->win_h };
+  window = mythic_x11_mon_rescaled(window, before, x11->scale);
+  mythic_x11_place_resize(x11, window.w, window.h);
+}
+
 /// after the window or a monitor moved. it waits for replies, so only the wait loop calls it.
 /// true when it asked the server
 export fn mythic_x11_scale_follow(x11: MythicX11*) -> bool {
@@ -111,8 +118,15 @@ export fn mythic_x11_scale_follow(x11: MythicX11*) -> bool {
     return false;
   }
 
+  var before: float32 = x11->scale;
   sizing->moved = false;
   apply(x11, mythic_x11_mon_scale_here(x11));
+
+  if (!sizing->keeps_px && !x11->place.marker && x11->scale != before) {
+    follow_with_size(x11, before);
+  }
+
+  sizing->keeps_px = false;
 
   return true;
 }
@@ -127,5 +141,6 @@ export fn mythic_x11_scale_set(self: rawptr, scale: float32) {
 
   x11->sizing.asked = scale;
   x11->sizing.moved = true;
+  x11->sizing.keeps_px = true;
   apply(x11, if (scale > 0.0) scale else x11->sizing.configured);
 }

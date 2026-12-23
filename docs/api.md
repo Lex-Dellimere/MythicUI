@@ -25,7 +25,7 @@ fn mythic_set_scale(ui: MythicUi*, scale: float32)
 
 OpenGL draws when a graphics card does the work, and the CPU renderer otherwise. To pick a renderer, set `renderer: MYTHIC_RENDERER_CPU` in the app description, or `MYTHIC_RENDERER=cpu` or `gl` in the environment. The CPU renderer draws large changes with up to four threads, which sleep the rest of the time. `MYTHIC_THREADS=1` in the environment leaves it at one. Your frame function always runs on the thread that called `mythic_run`.
 
-`mythic_scale` is the number of screen pixels per logical pixel. It comes from the monitor the window is on and changes when the window moves to a monitor of another density. On Linux it is 1 at up to about 120 dpi and grows in quarters up to 3. `Xft.dpi` in the X resources goes before the monitor, and `MYTHIC_SCALE` in the environment goes before both. `mythic_set_scale` sets it from the program, between 0.5 and 8, from the next frame on. The window keeps its size, so a larger scale shows less at once. With 0 the monitor decides again. It may be called every frame.
+`mythic_scale` is the number of screen pixels per logical pixel. It comes from the monitor the window is on and changes when the window moves to a monitor of another density. The window then gets as many more or fewer pixels and shows the same, unless its window manager tiles it. On Linux it is 1 at up to about 120 dpi and grows in quarters up to 3. `Xft.dpi` in the X resources goes before the monitor, and `MYTHIC_SCALE` in the environment goes before both. `mythic_set_scale` sets it from the program, between 0.5 and 8, from the next frame on. The window keeps its size, so a larger scale shows less at once. With 0 the monitor decides again. It may be called every frame.
 
 ## Layout
 
