@@ -37,6 +37,7 @@ export struct MythicRenderer {
   prof: float32*;                           // 4 * MYTHIC_TILE profile scratch for shadows
   alpha: uint32*;                           // MYTHIC_TILE blend alphas for one shadow row
   layer: uint32*;                           // MYTHIC_TILE^2 premultiplied layer for rounded clips
+  groups: uint32*;                        // a tile for each open group, 0 until one is drawn
 }
 
 export fn mythic_renderer_create(fonts: MythicFonts*, im: MythicImages*) -> MythicRenderer* {

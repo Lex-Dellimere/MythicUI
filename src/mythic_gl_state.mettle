@@ -12,6 +12,9 @@ export var g_mythic_gl_fs: string = import_str "../assets/shaders/mythic_ui.frag
 export var g_mythic_gl_why: cstring = "";
 export var g_mythic_gl_cur: GlintContext* = 0;     // the context made current last
 
+export const MYTHIC_GL_GROUP_OPENS: int32 = 1;
+export const MYTHIC_GL_GROUP_CLOSES: int32 = 2;
+
 export const MYTHIC_GL_PATH_ATLAS = 1024;
 // largest cached sprite area, a quarter of the atlas
 export const MYTHIC_GL_PATH_SPRITE_AREA = 262144;
@@ -60,6 +63,8 @@ export struct MythicGlBatch {
   count: int32;
   tex: uint32;
   big: int32;
+  group: int32;          // MYTHIC_GL_GROUP_* for one that opens or closes a group
+  box: MythicRectI;      // of the group
 }
 
 // band piece of an oversized path: command ci over device rect x0 y0 x1 y1, uploaded to
@@ -138,6 +143,9 @@ export struct MythicGLRenderer {
   big_w: int32;
   bigs: MythicVec<MythicGlBig>;
   big_slot: int32;
+  // a picture as large as the window for each open group, 0 until one is drawn
+  group_tex: uint32[8];
+  group_fbo: uint32[8];
   max_tex: int32;                     // GL_MAX_TEXTURE_SIZE
   prog_state: int32;                  // 1 linked and set up, 0 still compiling, -1 failed
   lost: bool;                         // a frame found the context lost

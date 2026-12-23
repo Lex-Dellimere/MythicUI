@@ -439,21 +439,71 @@ fn emit_cmd(renderer: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, reg: My
   }
 }
 
-export fn mythic_gl_build(renderer: MythicGLRenderer*, dl: MythicDrawList*, reg: MythicRectI) {
+// a group is drawn into a picture of its own from one batch to the other
+fn open_group(renderer: MythicGLRenderer*, box: MythicRectI) {
+  var batch: MythicGlBatch = {
+    first: (int32)renderer->insts.len,
+    group: MYTHIC_GL_GROUP_OPENS,
+    box: box
+  };
+  mythic_vec_push<MythicGlBatch>(&renderer->batches, batch);
+}
+
+fn close_group(renderer: MythicGLRenderer*, box: MythicRectI, alpha: float32) {
+  var batch: MythicGlBatch = {
+    first: (int32)renderer->insts.len,
+    group: MYTHIC_GL_GROUP_CLOSES,
+    count: 1,
+    box: box
+  };
+  mythic_vec_push<MythicGlBatch>(&renderer->batches, batch);
+  var inst: MythicGlInst;
+  inst.bx0 = box.x;
+  inst.by0 = box.y;
+  inst.bx1 = box.w;
+  inst.by1 = box.h;
+  inst.kind = 9;
+  inst.a0 = alpha;
+  mythic_vec_push<MythicGlInst>(&renderer->insts, inst);
+}
+
+fn clear_frame(renderer: MythicGLRenderer*, clip_count: int64) {
   mythic_vec_clear<MythicGlInst>(&renderer->insts);
   mythic_vec_clear<MythicGlBatch>(&renderer->batches);
   mythic_vec_clear<float32>(&renderer->shapes);
   mythic_vec_clear<int32>(&renderer->clip_first);
   mythic_vec_clear<MythicGlBig>(&renderer->bigs);
+  renderer->path_full = false;
 
-  for i: int64 in 0..dl->clips.len {
+  for i: int64 in 0..clip_count {
     mythic_vec_push<int32>(&renderer->clip_first, 0);
   }
+}
 
-  renderer->path_full = false;
-  var ncmd: int32 = (int32)dl->cmds.len;
+export fn mythic_gl_build(renderer: MythicGLRenderer*, dl: MythicDrawList*, reg: MythicRectI) {
+  var groups: int32[8];
+  var depth: int32 = 0;
+  clear_frame(renderer, dl->clips.len);
 
-  for ci: int32 in 0..ncmd {
-    emit_cmd(renderer, dl, ci, reg);
+  for i: int32 in 0..(int32)dl->cmds.len {
+    var kind: int32 = dl->cmds.data[(int64)i].kind;
+
+    if (kind == MYTHIC_CMD_GROUP_BEGIN) {
+      groups[depth] = i;
+      depth = depth + 1;
+      open_group(renderer, mythic_renderer_box(renderer->dmg, i));
+    } else if (kind == MYTHIC_CMD_GROUP_END) {
+      depth = depth - 1;
+      var opacity: float32 = dl->cmds.data[(int64)groups[depth]].a;
+      close_group(renderer, mythic_renderer_box(renderer->dmg, i), opacity);
+    } else {
+      emit_cmd(renderer, dl, i, reg);
+    }
+  }
+
+  while (depth > 0) {
+    depth = depth - 1;
+    var opacity: float32 = dl->cmds.data[(int64)groups[depth]].a;
+    close_group(renderer, mythic_renderer_box(renderer->dmg, groups[depth]), opacity);
   }
 }

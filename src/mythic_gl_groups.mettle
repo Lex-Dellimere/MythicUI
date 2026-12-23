@@ -1,0 +1,89 @@
+// pictures of open groups: made when one is first drawn, as large as the window
+import "glint/glint";
+import "mythic_types";
+import "mythic_gl_state";
+import "mythic_gl_quads";
+
+export fn mythic_gl_free_groups(renderer: MythicGLRenderer*) {
+  for i: int32 in 0..MYTHIC_GROUPS_MOST {
+    if (renderer->group_tex[i] != (uint32)0) {
+      glDeleteFramebuffers(1, &renderer->group_fbo[i]);
+      glDeleteTextures(1, &renderer->group_tex[i]);
+      renderer->group_fbo[i] = 0;
+      renderer->group_tex[i] = 0;
+    }
+  }
+}
+
+fn make_picture(renderer: MythicGLRenderer*, group_index: int32) {
+  renderer->group_tex[group_index] = mythic_gl_tex_new(GL_TEXTURE_2D);
+  glTexImage2D(
+    GL_TEXTURE_2D,
+    0,
+    (int32)GL_RGBA8,
+    renderer->w,
+    renderer->h,
+    0,
+    GL_RGBA,
+    GL_UNSIGNED_BYTE,
+    (rawptr)0
+  );
+  glGenFramebuffers(1, &renderer->group_fbo[group_index]);
+  glBindFramebuffer(GL_FRAMEBUFFER, renderer->group_fbo[group_index]);
+  glFramebufferTexture2D(
+    GL_FRAMEBUFFER,
+    GL_COLOR_ATTACHMENT0,
+    GL_TEXTURE_2D,
+    renderer->group_tex[group_index],
+    0
+  );
+}
+
+fn scissor_to(renderer: MythicGLRenderer*, box: MythicRectI) {
+  glScissor(
+    box.x,
+    renderer->h - box.h,
+    mythic_maxi(0, box.w - box.x),
+    mythic_maxi(0, box.h - box.y)
+  );
+}
+
+/// draws from here on into the picture of the group with that index, cleared inside its box. unit 2
+/// is active. region is what the frame draws
+export fn mythic_gl_open_group(
+  renderer: MythicGLRenderer*,
+  group_index: int32,
+  box: MythicRectI,
+  region: MythicRectI
+) {
+  // the picture may still be bound to be read
+  glBindTexture(GL_TEXTURE_2D, 0);
+
+  if (renderer->group_tex[group_index] == (uint32)0) {
+    make_picture(renderer, group_index);
+  }
+
+  var seen: MythicRectI = {
+    x: mythic_maxi(box.x, region.x),
+    y: mythic_maxi(box.y, region.y),
+    w: mythic_mini(box.w, region.w),
+    h: mythic_mini(box.h, region.h)
+  };
+  glBindFramebuffer(GL_FRAMEBUFFER, renderer->group_fbo[group_index]);
+  scissor_to(renderer, seen);
+  glClearColor((float32)0.0, (float32)0.0, (float32)0.0, (float32)0.0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  scissor_to(renderer, region);
+}
+
+/// draws from here on into what is around the group, with the picture of the group to read
+export fn mythic_gl_close_group(renderer: MythicGLRenderer*, group_index: int32) {
+  var around: uint32 = glint_framebuffer(renderer->ctx);
+
+  if (group_index > 0) {
+    around = renderer->group_fbo[group_index - 1];
+  }
+
+  glBindFramebuffer(GL_FRAMEBUFFER, around);
+  glBindTexture(GL_TEXTURE_2D, renderer->group_tex[group_index]);
+}

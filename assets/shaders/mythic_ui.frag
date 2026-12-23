@@ -13,6 +13,7 @@
 // 6 IMAGE   | shape               | radii         | ix iy isx isy        | opacity
 // 7 PATH    | sprite dx dy        (u_paths, the sprite atlas)
 // 8 PATH    | band dx dy          (u_image, the band texture of an oversized path)
+// 9 GROUP   | opacity             (u_image, a picture as large as the window)
 uniform vec2 u_size;
 uniform sampler2DArray u_glyphs;
 uniform sampler2D u_paths;
@@ -231,6 +232,12 @@ void main() {
   vec2 p = vec2(floor(gl_FragCoord.x), u_size.y - 1.0 - floor(gl_FragCoord.y));
   int kind = int(v_info.x);
   ivec4 col = argb(v_info.y);
+  if (kind == 9) {
+    ivec4 g = (texel_argb(ivec2(gl_FragCoord.xy)) * int(v_a.x * 256.0 + 0.5)) >> 8;
+    if (g.x == 0) { discard; }
+    o_color = vec4(g.yzw, g.x) / 255.0;
+    return;
+  }
   int km = clip_mask(p);
   if (kind == 4 || kind == 6) {
     // per-pixel premultiplied source scaled by coverage (draw_rrect_shaded, blend_pm)

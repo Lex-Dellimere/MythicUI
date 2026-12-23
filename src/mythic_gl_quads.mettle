@@ -132,7 +132,7 @@ export fn mythic_gl_clip_info(
 }
 
 fn takes_texture(batch: MythicGlBatch*, tex: uint32) -> bool {
-  return batch->big == 0 && (tex == 0 || batch->tex == 0 || batch->tex == tex);
+  return batch->big == 0 && batch->group == 0 && (tex == 0 || batch->tex == 0 || batch->tex == tex);
 }
 
 export fn mythic_gl_push_inst(

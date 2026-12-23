@@ -36,26 +36,28 @@ fn paint_image(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
   mythic_dl_image_part(painter->dl, rect, node->box.radius, node->image, painter->opacity, part);
 }
 
-fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+fn paint_box(painter: MythicPainter*, node: MythicNode*) {
   var box: MythicBox* = &node->box;
-  var saved: float32 = painter->opacity;
-  painter->opacity = node->opacity;
 
-  if (node->kind == MYTHIC_NODE_BOX) {
-    if ((box->shadow.color >> 24) != (uint32)0) {
-      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow);
-    }
+  if ((box->shadow.color >> 24) != (uint32)0) {
+    mythic_paint_shadow(painter, node->rect, box->radius, box->shadow);
+  }
 
-    if ((box->shadow2.color >> 24) != (uint32)0) {
-      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow2);
-    }
+  if ((box->shadow2.color >> 24) != (uint32)0) {
+    mythic_paint_shadow(painter, node->rect, box->radius, box->shadow2);
+  }
 
-    mythic_paint_fill(painter, node->rect, box->radius, box->bg);
+  mythic_paint_fill(painter, node->rect, box->radius, box->bg);
 
-    if (box->border_width > 0.0) {
-      mythic_paint_stroke(painter, node->rect, box->radius, box->border_width, box->border_color);
-    }
-  } else if (node->kind == MYTHIC_NODE_TEXT && node->runs != 0) {
+  if (box->border_width > 0.0) {
+    mythic_paint_stroke(painter, node->rect, box->radius, box->border_width, box->border_color);
+  }
+}
+
+fn paint_words(painter: MythicPainter*, node: MythicNode*) {
+  var place: MythicVec2 = { x: node->rect.x, y: node->rect.y };
+
+  if (node->runs != 0) {
     mythic_paint_text_runs_box(
       painter,
       node->rect,
@@ -65,13 +67,18 @@ fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
       node->runs,
       node->run_count
     );
+  } else if ((node->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
+    mythic_paint_text_box(painter, node->text, node->style, node->rect, node->color);
+  } else {
+    mythic_paint_text(painter, node->text, node->style, place, node->color);
+  }
+}
+
+fn paint_itself(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  if (node->kind == MYTHIC_NODE_BOX) {
+    paint_box(painter, node);
   } else if (node->kind == MYTHIC_NODE_TEXT) {
-    if ((node->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
-      mythic_paint_text_box(painter, node->text, node->style, node->rect, node->color);
-    } else {
-      var tp: MythicVec2 = { x: node->rect.x, y: node->rect.y };
-      mythic_paint_text(painter, node->text, node->style, tp, node->color);
-    }
+    paint_words(painter, node);
   } else if (node->kind == MYTHIC_NODE_IMAGE) {
     paint_image(ui, painter, node);
   }
@@ -81,39 +88,72 @@ fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
   if (mythic_paint_cb != 0) {
     mythic_paint_cb(ui, painter, node->rect, node->paint_data);
   }
+}
 
-  painter->opacity = saved;
-
-  if (node->first == 0 && node->over == 0) {
-    return;
-  }
-
-  var clip: bool = box->clip && node->kind == MYTHIC_NODE_BOX;
+fn paint_children(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*, faded: float32) {
+  var clip: bool = node->box.clip && node->kind == MYTHIC_NODE_BOX;
 
   if (clip) {
     mythic_dl_push_clip(
       painter->dl,
       mythic_paint_dev_rect(painter, node->rect),
-      box->radius.tl * painter->scale
+      node->box.radius.tl * painter->scale
     );
   }
 
   var child: MythicNode* = node->first;
 
   while (child != 0) {
-    paint_node(ui, painter, child);
+    paint_node(ui, painter, child, faded);
     child = child->next;
   }
 
   child = node->over;
 
   while (child != 0) {
-    paint_node(ui, painter, child);
+    paint_node(ui, painter, child, faded);
     child = child->next;
   }
 
   if (clip) {
     mythic_dl_pop_clip(painter->dl);
+  }
+}
+
+// faded is the opacity that a group around the node already gives it. what a widget draws by itself
+// fades as one piece, so that its parts do not show through each other
+fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*, faded: float32) {
+  var parent: bool = node->first != 0 || node->over != 0;
+  var opacity: float32 = node->opacity / faded;
+  var grouped: bool = opacity < 1.0 && node->paint != 0 && !parent;
+  var saved: float32 = painter->opacity;
+  painter->opacity = if (grouped) 1.0 else opacity;
+
+  if (grouped) {
+    mythic_dl_group_begin(painter->dl, opacity);
+  }
+
+  paint_itself(ui, painter, node);
+
+  if (grouped) {
+    mythic_dl_group_end(painter->dl);
+  }
+
+  painter->opacity = saved;
+
+  if (parent) {
+    paint_children(ui, painter, node, faded);
+  }
+}
+
+// a popup or tooltip fades as one piece
+fn paint_float(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  if (node->opacity >= 1.0) {
+    paint_node(ui, painter, node, 1.0);
+  } else if (node->opacity > 0.0) {
+    mythic_dl_group_begin(painter->dl, node->opacity);
+    paint_node(ui, painter, node, node->opacity);
+    mythic_dl_group_end(painter->dl);
   }
 }
 
@@ -134,7 +174,7 @@ export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
   }
 
   mythic_dl_fill(painter->dl, rect, corners, bg);
-  paint_node(ui, painter, ui->root);
+  paint_node(ui, painter, ui->root, 1.0);
 
   if (ui->float_order == 0) {
     return;
@@ -144,7 +184,7 @@ export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
     var node: MythicNode* = ui->float_order[i];
 
     if (!node->hidden) {
-      paint_node(ui, painter, node);
+      paint_float(ui, painter, node);
     }
   }
 }

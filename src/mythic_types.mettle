@@ -174,6 +174,10 @@ export const MYTHIC_CMD_IMAGE: int32 = 6;
 export const MYTHIC_CMD_PATH_FILL: int32 = 7;
 // bbox in rect, line color, a width, b length or 0 for all, res 1 when closed, first,count points
 export const MYTHIC_CMD_PATH_STROKE: int32 = 8;
+// what follows up to its end is one picture that is laid over the rest, a opacity
+export const MYTHIC_CMD_GROUP_BEGIN: int32 = 9;
+export const MYTHIC_CMD_GROUP_END: int32 = 10;
+export const MYTHIC_GROUPS_MOST: int32 = 8;     // inside each other
 
 export struct MythicClip {
   x: float32;
@@ -199,6 +203,7 @@ export struct MythicDrawList {
   points: MythicVec<MythicVec2>;
   width: int32;
   height: int32;
+  open_groups: int32;
 }
 
 export struct MythicEvent {

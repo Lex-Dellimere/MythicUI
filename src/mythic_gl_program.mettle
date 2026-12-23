@@ -7,6 +7,7 @@ import "mythic_image";
 import "mythic_gl_state";
 import "mythic_gl_quads";
 import "mythic_gl_commands";
+import "mythic_gl_groups";
 
 fn uniform_i(prog: uint32, name: cstring, new_value: int32) {
   var loc: int32 = glGetUniformLocation(prog, name);
@@ -228,6 +229,7 @@ export fn mythic_gl_destroy(renderer: MythicGLRenderer*) {
 
 fn gl_free(renderer: MythicGLRenderer*) {
   mythic_gl_use_ctx(renderer);
+  mythic_gl_free_groups(renderer);
 
   if (renderer->prog != (uint32)0) {
     glDeleteProgram(renderer->prog);

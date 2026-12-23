@@ -170,16 +170,10 @@ fn hash_tiles(renderer: MythicRenderer*, pixels: MythicRectI, hash: uint64) {
   }
 }
 
-// notes the box of each command and hashes what lies in each tile
-fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
+fn note_boxes(renderer: MythicRenderer*, dl: MythicDrawList*) {
   var clip: int32 = -1;
   var clip_pixels: MythicRectI;
-  var seed: uint64 = 0;
   mythic_vec_clear<MythicRectI>(&renderer->boxes);
-
-  for i: int32 in 0..renderer->ntiles {
-    renderer->hash_b[i] = HASH_START;
-  }
 
   for i: int64 in 0..dl->cmds.len {
     var command: MythicCmd* = &dl->cmds.data[i];
@@ -187,11 +181,82 @@ fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
     if (command->clip != clip) {
       clip = command->clip;
       clip_pixels = clip_box(renderer, dl->clips.data[(int64)clip]);
-      seed = clip_hash(dl, clip);
     }
 
-    var pixels: MythicRectI = cmd_box(command, clip_pixels);
-    mythic_vec_push<MythicRectI>(&renderer->boxes, pixels);
+    mythic_vec_push<MythicRectI>(&renderer->boxes, cmd_box(command, clip_pixels));
+  }
+}
+
+fn joined(first: MythicRectI, second: MythicRectI) -> MythicRectI {
+  if (first.x >= first.w || first.y >= first.h) {
+    return second;
+  }
+
+  if (second.x >= second.w || second.y >= second.h) {
+    return first;
+  }
+
+  var both: MythicRectI = {
+    x: mythic_mini(first.x, second.x),
+    y: mythic_mini(first.y, second.y),
+    w: mythic_maxi(first.w, second.w),
+    h: mythic_maxi(first.h, second.h)
+  };
+
+  return both;
+}
+
+// gives both ends of each group the box around what is in it. an open group has no end to give it
+// to
+fn fit_groups(renderer: MythicRenderer*, dl: MythicDrawList*) {
+  var begins: int64[8];
+  var around: MythicRectI[9];
+  var nothing: MythicRectI;
+  var depth: int32 = 0;
+
+  for i: int64 in 0..dl->cmds.len {
+    var kind: int32 = dl->cmds.data[i].kind;
+
+    if (kind == MYTHIC_CMD_GROUP_BEGIN) {
+      begins[depth] = i;
+      depth = depth + 1;
+      around[depth] = nothing;
+    } else if (kind == MYTHIC_CMD_GROUP_END) {
+      renderer->boxes.data[i] = around[depth];
+      depth = depth - 1;
+      renderer->boxes.data[begins[depth]] = around[depth + 1];
+      around[depth] = joined(around[depth], around[depth + 1]);
+    } else {
+      around[depth] = joined(around[depth], renderer->boxes.data[i]);
+    }
+  }
+
+  while (depth > 0) {
+    depth = depth - 1;
+    renderer->boxes.data[begins[depth]] = around[depth + 1];
+    around[depth] = joined(around[depth], around[depth + 1]);
+  }
+}
+
+// notes the box of each command and hashes what lies in each tile
+fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
+  var clip: int32 = -1;
+  var seed: uint64 = 0;
+  note_boxes(renderer, dl);
+  fit_groups(renderer, dl);
+
+  for i: int32 in 0..renderer->ntiles {
+    renderer->hash_b[i] = HASH_START;
+  }
+
+  for i: int64 in 0..dl->cmds.len {
+    var command: MythicCmd* = &dl->cmds.data[i];
+    var pixels: MythicRectI = renderer->boxes.data[i];
+
+    if (command->clip != clip) {
+      clip = command->clip;
+      seed = clip_hash(dl, clip);
+    }
 
     if (pixels.x < pixels.w && pixels.y < pixels.h) {
       hash_tiles(renderer, pixels, cmd_hash(renderer, dl, command, seed));

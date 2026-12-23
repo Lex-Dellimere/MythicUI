@@ -34,6 +34,7 @@ export fn mythic_dl_clear(dl: MythicDrawList*, pixel_width: int32, pixel_height:
   mythic_vec_clear<MythicVec2>(&dl->points);
   dl->width = pixel_width;
   dl->height = pixel_height;
+  dl->open_groups = 0;
   var clip: MythicClip = {
     x: 0.0,
     y: 0.0,
@@ -379,4 +380,26 @@ export fn mythic_path_arc(
   }
 
   return segment_count + 1;
+}
+
+/// draws everything until mythic_dl_group_end as one picture, which then covers what is below it by
+/// alpha. a group that is still open ends with the list. the ninth inside each other does not fade
+export fn mythic_dl_group_begin(dl: MythicDrawList*, alpha: float32) {
+  dl->open_groups = dl->open_groups + 1;
+
+  if (dl->open_groups <= MYTHIC_GROUPS_MOST) {
+    mythic_dl_cmd(dl, MYTHIC_CMD_GROUP_BEGIN)->a = mythic_clampf(alpha, 0.0, 1.0);
+  }
+}
+
+export fn mythic_dl_group_end(dl: MythicDrawList*) {
+  if (dl->open_groups == 0) {
+    return;
+  }
+
+  if (dl->open_groups <= MYTHIC_GROUPS_MOST) {
+    mythic_dl_cmd(dl, MYTHIC_CMD_GROUP_END);
+  }
+
+  dl->open_groups = dl->open_groups - 1;
 }

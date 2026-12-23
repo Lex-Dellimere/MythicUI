@@ -13,6 +13,7 @@ import "mythic_gl_program";
 import "mythic_gl_atlas";
 import "mythic_gl_paths";
 import "mythic_gl_commands";
+import "mythic_gl_groups";
 
 /// draws dl unseen and waits. The driver compiles on the first draw (llvmpipe about 150 ms),
 /// so call it once while another renderer's frame shows. False if GL failed.
@@ -133,6 +134,7 @@ fn take_new_size(renderer: MythicGLRenderer*, pixel_width: int32, pixel_height: 
   renderer->w = pixel_width;
   renderer->h = pixel_height;
   renderer->hist_n = 0;
+  mythic_gl_free_groups(renderer);
   mythic_gl_path_reset(renderer);
 
   return true;
@@ -262,8 +264,14 @@ fn upload_big(renderer: MythicGLRenderer*, dl: MythicDrawList*, big: MythicGlBig
   mythic_gl_path_upload(renderer, 0, big.slot_y, width, height, cover, stride);
 }
 
-fn draw_batches(renderer: MythicGLRenderer*, dl: MythicDrawList*) {
+fn draw_quads(batch: MythicGlBatch*) {
+  mythic_gl_set_attribs((int64)batch->first * (int64)MYTHIC_GL_INST_BYTES);
+  glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, batch->count);
+}
+
+fn draw_batches(renderer: MythicGLRenderer*, dl: MythicDrawList*, region: MythicRectI) {
   var bytes: int64 = renderer->insts.len * (int64)MYTHIC_GL_INST_BYTES;
+  var depth: int32 = 0;
 
   if (bytes == 0) {
     return;
@@ -273,20 +281,26 @@ fn draw_batches(renderer: MythicGLRenderer*, dl: MythicDrawList*) {
   glActiveTexture(GL_TEXTURE0 + (uint32)2);
 
   for i: int64 in 0..renderer->batches.len {
-    var batch: MythicGlBatch = renderer->batches.data[i];
+    var batch: MythicGlBatch* = &renderer->batches.data[i];
 
-    if (batch.count == 0) {
+    if (batch->group == MYTHIC_GL_GROUP_OPENS) {
+      mythic_gl_open_group(renderer, depth, batch->box, region);
+      depth = depth + 1;
       continue;
     }
 
-    if (batch.big != 0) {
-      upload_big(renderer, dl, renderer->bigs.data[(int64)(batch.big - 1)]);
+    if (batch->group == MYTHIC_GL_GROUP_CLOSES) {
+      depth = depth - 1;
+      mythic_gl_close_group(renderer, depth);
+    } else if (batch->big != 0) {
+      upload_big(renderer, dl, renderer->bigs.data[(int64)(batch->big - 1)]);
     } else {
-      glBindTexture(GL_TEXTURE_2D, batch.tex);
+      glBindTexture(GL_TEXTURE_2D, batch->tex);
     }
 
-    mythic_gl_set_attribs((int64)batch.first * (int64)MYTHIC_GL_INST_BYTES);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, batch.count);
+    if (batch->count > 0) {
+      draw_quads(batch);
+    }
   }
 }
 
@@ -340,7 +354,7 @@ export fn mythic_gl_render(
   begin_drawing(renderer, region);
   upload_clips(renderer);
   bind_atlases(renderer);
-  draw_batches(renderer, dl);
+  draw_batches(renderer, dl, region);
   glDisable(GL_SCISSOR_TEST);
   renderer->frames = renderer->frames + 1;
 

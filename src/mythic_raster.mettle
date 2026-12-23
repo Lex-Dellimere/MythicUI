@@ -141,7 +141,13 @@ fn covered(
   pixels.h = mythic_mini(pixels.h, tb.h);
 
   for j: int32 in command_index + 1..mythic_mini(end_index, command_index + 1 + LOOK_AHEAD) {
-    if (hides(renderer, dl, renderer->bins.data[(int64)j], pixels)) {
+    var next: int32 = renderer->bins.data[(int64)j];
+
+    if (dl->cmds.data[(int64)next].kind >= MYTHIC_CMD_GROUP_BEGIN) {
+      return false;
+    }
+
+    if (hides(renderer, dl, next, pixels)) {
       return true;
     }
   }
@@ -149,15 +155,15 @@ fn covered(
   return false;
 }
 
-// a transparent tile in the coordinates of the window, for what a rounded clip cuts
+// a transparent tile in the coordinates of the window, cleared inside pixels
 fn clear_layer(
-  renderer: MythicRenderer*,
+  first_pixel: uint32*,
   fb: MythicFramebuffer,
   tile: MythicRectI,
   pixels: MythicRectI
 ) -> MythicFramebuffer {
   var layer: MythicFramebuffer = {
-    px: renderer->layer - ((int64)tile.y * (int64)MYTHIC_TILE + (int64)tile.x),
+    px: first_pixel - ((int64)tile.y * (int64)MYTHIC_TILE + (int64)tile.x),
     w: fb.w,
     h: fb.h,
     stride: MYTHIC_TILE
@@ -235,9 +241,143 @@ fn draw_cmd(
     return;
   }
 
-  var layer: MythicFramebuffer = clear_layer(renderer, fb, tb, pixels);
+  var layer: MythicFramebuffer = clear_layer(renderer->layer, fb, tb, pixels);
   draw_kind(renderer, layer, dl, ci, command, pixels, true);
   put_layer(fb, layer, dl, command->clip, pixels);
+}
+
+// the pictures a tile is drawn into, the frame first and then the open groups
+struct Layers {
+  depth: int32;
+  targets: MythicFramebuffer[9];
+  alphas: float32[9];
+  boxes: MythicRectI[9];
+}
+
+fn cut_to_tile(box: MythicRectI, tile: MythicRectI) -> MythicRectI {
+  var pixels: MythicRectI = {
+    x: mythic_maxi(box.x, tile.x),
+    y: mythic_maxi(box.y, tile.y),
+    w: mythic_mini(box.w, tile.w),
+    h: mythic_mini(box.h, tile.h)
+  };
+
+  return pixels;
+}
+
+fn open_group(
+  renderer: MythicRenderer*,
+  layers: Layers*,
+  tile: MythicRectI,
+  box: MythicRectI,
+  alpha: float32
+) {
+  var room: int64 = (int64)MYTHIC_TILE * (int64)MYTHIC_TILE;
+
+  if (renderer->groups == 0) {
+    renderer->groups = (uint32*)mythic_malloc(room * (int64)MYTHIC_GROUPS_MOST * 4);
+  }
+
+  var first: uint32* = renderer->groups + (int64)layers->depth * room;
+  var pixels: MythicRectI = cut_to_tile(box, tile);
+  layers->depth = layers->depth + 1;
+  layers->targets[layers->depth] = clear_layer(first, layers->targets[0], tile, pixels);
+  layers->alphas[layers->depth] = alpha;
+  layers->boxes[layers->depth] = pixels;
+}
+
+// lays the innermost group over the picture around it
+fn close_group(layers: Layers*) {
+  var source: MythicFramebuffer = layers->targets[layers->depth];
+  var target: MythicFramebuffer = layers->targets[layers->depth - 1];
+  var pixels: MythicRectI = layers->boxes[layers->depth];
+  var level: uint32 = (uint32)(int32)(layers->alphas[layers->depth] * 256.0 + 0.5);
+  layers->depth = layers->depth - 1;
+
+  for line: int32 in pixels.y..pixels.h {
+    var from: uint32* = source.px + (int64)line * (int64)source.stride;
+    var row: uint32* = target.px + (int64)line * (int64)target.stride;
+
+    for column: int32 in pixels.x..pixels.w {
+      if (from[column] != (uint32)0 && level > (uint32)0) {
+        row[column] = mythic_px_blend_pm(row[column], from[column], level);
+      }
+    }
+  }
+}
+
+// the last bin entry that hides all before it in the tile, -1 without one. a fill in a group hides
+// nothing outside
+fn last_hiding(
+  renderer: MythicRenderer*,
+  dl: MythicDrawList*,
+  start: int32,
+  end: int32,
+  tile: MythicRectI
+) -> int32 {
+  var depth: int32 = 0;
+
+  if (dl->open_groups > 0) {
+    return -1;
+  }
+
+  for k: int32 in 0..end - start {
+    var command: int32 = renderer->bins.data[(int64)(end - 1 - k)];
+    var kind: int32 = dl->cmds.data[(int64)command].kind;
+
+    if (kind == MYTHIC_CMD_GROUP_END) {
+      depth = depth + 1;
+    } else if (kind == MYTHIC_CMD_GROUP_BEGIN) {
+      depth = depth - 1;
+    } else if (depth == 0 && hides(renderer, dl, command, tile)) {
+      return end - 1 - k;
+    }
+  }
+
+  return -1;
+}
+
+fn draw_tile(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  dl: MythicDrawList*,
+  tile_index: int32
+) {
+  var tile: MythicRectI;
+  tile.x = (tile_index % renderer->tw) * MYTHIC_TILE;
+  tile.y = (tile_index / renderer->tw) * MYTHIC_TILE;
+  tile.w = mythic_mini(tile.x + MYTHIC_TILE, fb.w);
+  tile.h = mythic_mini(tile.y + MYTHIC_TILE, fb.h);
+  var start: int32 = renderer->tile_start[tile_index];
+  var end: int32 = renderer->tile_start[tile_index + 1];
+  var layers: Layers;
+  layers.targets[0] = fb;
+
+  var from: int32 = last_hiding(renderer, dl, start, end, tile);
+
+  if (from < 0) {
+    var pixels: uint32* = fb.px + (int64)tile.y * (int64)fb.stride + (int64)tile.x;
+    mythic_px_fill_box(pixels, fb.stride, tile.w - tile.x, tile.h - tile.y, 0xFF000000);
+    from = start;
+  }
+
+  for k: int32 in from..end {
+    var command_index: int32 = renderer->bins.data[(int64)k];
+    var command: MythicCmd* = &dl->cmds.data[(int64)command_index];
+
+    if (command->kind == MYTHIC_CMD_GROUP_BEGIN) {
+      open_group(renderer, &layers, tile, renderer->boxes.data[(int64)command_index], command->a);
+    } else if (command->kind == MYTHIC_CMD_GROUP_END) {
+      close_group(&layers);
+    } else if (!covered(renderer, dl, k, end, tile)) {
+      draw_cmd(renderer, layers.targets[layers.depth], dl, command_index, tile);
+      renderer->stat_drawn = renderer->stat_drawn + 1;
+    }
+  }
+
+  while (layers.depth > 0) {
+    close_group(&layers);
+  }
 }
 
 /// returns the number of dirty rects. force_full redraws every tile.
@@ -251,53 +391,22 @@ export fn mythic_renderer_render(
     mythic_shadow_cache_clear(&renderer->shadows);
   }
 
-  var ndirty: int32 = mythic_px_damage_pass(renderer, dl, fb.w, fb.h, force_full);
+  var dirty_count: int32 = mythic_px_damage_pass(renderer, dl, fb.w, fb.h, force_full);
 
-  if (ndirty == 0) {
+  if (dirty_count == 0) {
     return mythic_px_damage_finish(renderer, 0);
   }
 
-  var tile_size: int32 = MYTHIC_TILE;
-  var tw: int32 = renderer->tw;
-  var nt: int32 = renderer->ntiles;
   mythic_px_bin_dirty(renderer, (int32)dl->cmds.len);
   renderer->stat_drawn = 0;
 
-  for ti: int32 in 0..nt {
-    if (renderer->dirty_tiles[ti] == (uint8)0) {
-      continue;
-    }
-
-    var tb: MythicRectI;
-    tb.x = (ti % tw) * tile_size;
-    tb.y = (ti / tw) * tile_size;
-    tb.w = mythic_mini(tb.x + tile_size, fb.w);
-    tb.h = mythic_mini(tb.y + tile_size, fb.h);
-    var start: int32 = renderer->tile_start[ti];
-    var end: int32 = renderer->tile_start[ti + 1];
-
-    if (start == end) {
-      var tp: uint32* = fb.px + (int64)tb.y * (int64)fb.stride + (int64)tb.x;
-      mythic_px_fill_box(tp, fb.stride, tb.w - tb.x, tb.h - tb.y, 0xFF000000);
-    }
-
-    var k0: int32 = end - 1;
-
-    while (k0 > start && !hides(renderer, dl, renderer->bins.data[(int64)k0], tb)) {
-      k0 = k0 - 1;
-    }
-
-    for k: int32 in mythic_maxi(k0, start)..end {
-      if (covered(renderer, dl, k, end, tb)) {
-        continue;
-      }
-
-      draw_cmd(renderer, fb, dl, renderer->bins.data[(int64)k], tb);
-      renderer->stat_drawn = renderer->stat_drawn + 1;
+  for i: int32 in 0..renderer->ntiles {
+    if (renderer->dirty_tiles[i] != (uint8)0) {
+      draw_tile(renderer, fb, dl, i);
     }
   }
 
-  return mythic_px_damage_finish(renderer, ndirty);
+  return mythic_px_damage_finish(renderer, dirty_count);
 }
 
 /// computes boxes, tile hashes and dirty rects for mythic_render_gl and returns the rect count
@@ -357,5 +466,6 @@ export fn mythic_renderer_destroy(renderer: MythicRenderer*) {
   free((rawptr)renderer->prof);
   free((rawptr)renderer->alpha);
   free((rawptr)renderer->layer);
+  free((rawptr)renderer->groups);
   free((rawptr)renderer);
 }
