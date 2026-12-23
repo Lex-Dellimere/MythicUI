@@ -1,0 +1,228 @@
+// draws an icon from its shape, on a 16 by 16 grid with round ends. docs/api.md has the letters
+import "mythic_base";
+import "mythic_types";
+import "mythic_paint";
+
+const POINTS_MAX: int32 = 96;
+const ARC_STEP: float32 = 11.25;    // degrees
+const TO_RADIANS: float32 = 0.017453292;
+const STROKE: float32 = 1.5;
+
+/// where and how an icon is drawn
+export struct MythicIconPen {
+  painter: MythicPainter*;
+  corner: MythicVec2;
+  unit: float32;       // of the grid in logical px
+  color: uint32;
+  width: float32;      // of the stroke, on the grid
+  points: MythicVec2[96];
+  count: int32;
+  last: MythicVec2;    // on the grid
+}
+
+export fn mythic_icon_pen(
+  painter: MythicPainter*,
+  rect: MythicRect,
+  color: uint32
+) -> MythicIconPen {
+  var pen: MythicIconPen = {
+    painter: painter,
+    corner: { x: rect.x, y: rect.y },
+    unit: rect.w / 16.0,
+    color: color,
+    width: STROKE
+  };
+
+  return pen;
+}
+
+/// goes to a point of the grid
+export fn mythic_icon_pen_to(pen: MythicIconPen*, across: float32, down: float32) {
+  if (pen->count >= POINTS_MAX) {
+    return;
+  }
+
+  pen->points[pen->count].x = pen->corner.x + across * pen->unit;
+  pen->points[pen->count].y = pen->corner.y + down * pen->unit;
+  pen->count = pen->count + 1;
+  pen->last.x = across;
+  pen->last.y = down;
+}
+
+/// draws the line so far, or its first part with length, which is on the grid and 0 for all of it
+export fn mythic_icon_pen_stroke(pen: MythicIconPen*, closed: bool, length: float32) {
+  if (pen->count >= 2) {
+    mythic_paint_path_stroke(
+      pen->painter,
+      &pen->points[0],
+      pen->count,
+      pen->width * pen->unit,
+      pen->color,
+      closed,
+      length * pen->unit
+    );
+  }
+
+  pen->count = 0;
+}
+
+fn fill(pen: MythicIconPen*) {
+  if (pen->count >= 3) {
+    mythic_paint_path_fill(pen->painter, &pen->points[0], pen->count, pen->color);
+  }
+
+  pen->count = 0;
+}
+
+fn add_arc(
+  pen: MythicIconPen*,
+  middle: MythicVec2,
+  radius: float32,
+  from: float32,
+  to: float32
+) {
+  var steps: int32 = mythic_maxi(1, mythic_iround(mythic_absf(to - from) / ARC_STEP));
+
+  for i: int32 in 0..steps + 1 {
+    var share: float32 = (float32)i / (float32)steps;
+    var angle: float32 = (from + (to - from) * share) * TO_RADIANS;
+    mythic_icon_pen_to(
+      pen,
+      middle.x + radius * mythic_cosf(angle),
+      middle.y + radius * mythic_sinf(angle)
+    );
+  }
+}
+
+// without the last point, which is the first
+fn add_circle(pen: MythicIconPen*, middle: MythicVec2, radius: float32) {
+  mythic_icon_pen_stroke(pen, false, 0.0);
+  add_arc(pen, middle, radius, 0.0, 360.0 - ARC_STEP);
+}
+
+fn add_rect(pen: MythicIconPen*, corner: MythicVec2, size: MythicVec2) {
+  mythic_icon_pen_stroke(pen, false, 0.0);
+  mythic_icon_pen_to(pen, corner.x, corner.y);
+  mythic_icon_pen_to(pen, corner.x + size.x, corner.y);
+  mythic_icon_pen_to(pen, corner.x + size.x, corner.y + size.y);
+  mythic_icon_pen_to(pen, corner.x, corner.y + size.y);
+}
+
+struct ShapeReader {
+  text: string;
+  at: int64;
+}
+
+fn letter_at(reader: ShapeReader*) -> uint32 {
+  return if (reader->at < reader->text.length) (uint32)reader->text.chars[reader->at] else 0;
+}
+
+fn skip_spaces(reader: ShapeReader*) {
+  while (letter_at(reader) == ' ') {
+    reader->at = reader->at + 1;
+  }
+}
+
+fn read_digits(reader: ShapeReader*, value: float32*) -> float32 {
+  var unit: float32 = 1.0;
+
+  while (letter_at(reader) >= '0' && letter_at(reader) <= '9') {
+    *value = *value * 10.0 + (float32)(letter_at(reader) - '0');
+    unit = unit * 10.0;
+    reader->at = reader->at + 1;
+  }
+
+  return unit;
+}
+
+// 0 where no number is
+fn read_number(reader: ShapeReader*) -> float32 {
+  skip_spaces(reader);
+  var value: float32 = 0.0;
+  var minus: bool = letter_at(reader) == '-';
+
+  if (minus) {
+    reader->at = reader->at + 1;
+  }
+
+  read_digits(reader, &value);
+
+  if (letter_at(reader) == '.') {
+    reader->at = reader->at + 1;
+    var parts: float32 = 0.0;
+    var unit: float32 = read_digits(reader, &parts);
+    value = value + parts / unit;
+  }
+
+  return if (minus) -value else value;
+}
+
+fn read_point(reader: ShapeReader*) -> MythicVec2 {
+  var point: MythicVec2;
+  point.x = read_number(reader);
+  point.y = read_number(reader);
+
+  return point;
+}
+
+fn draw_line_part(pen: MythicIconPen*, reader: ShapeReader*, letter: uint32) {
+  if (letter == 'M') {
+    mythic_icon_pen_stroke(pen, false, 0.0);
+  }
+
+  if (letter == 'M' || letter == 'L') {
+    var point: MythicVec2 = read_point(reader);
+    mythic_icon_pen_to(pen, point.x, point.y);
+  } else if (letter == 'H') {
+    mythic_icon_pen_to(pen, read_number(reader), pen->last.y);
+  } else if (letter == 'V') {
+    mythic_icon_pen_to(pen, pen->last.x, read_number(reader));
+  } else if (letter == 'Z') {
+    mythic_icon_pen_stroke(pen, true, 0.0);
+  } else if (letter == 'F') {
+    fill(pen);
+  }
+}
+
+fn draw_round_part(pen: MythicIconPen*, reader: ShapeReader*, letter: uint32) {
+  var middle: MythicVec2 = read_point(reader);
+  var radius: float32 = read_number(reader);
+
+  if (letter == 'A') {
+    var from: float32 = read_number(reader);
+    add_arc(pen, middle, radius, from, read_number(reader));
+
+    return;
+  }
+
+  add_circle(pen, middle, radius);
+
+  if (letter == 'D') {
+    fill(pen);
+  } else {
+    mythic_icon_pen_stroke(pen, true, 0.0);
+  }
+}
+
+/// draws a shape, or a part of one until the next call. what is wrong in it is left out
+export fn mythic_icon_pen_draw(pen: MythicIconPen*, shape: string) {
+  var reader: ShapeReader = { text: shape };
+  skip_spaces(&reader);
+
+  while (reader.at < shape.length) {
+    var letter: uint32 = letter_at(&reader);
+    reader.at = reader.at + 1;
+
+    if (letter == 'A' || letter == 'O' || letter == 'D') {
+      draw_round_part(pen, &reader, letter);
+    } else if (letter == 'R') {
+      var corner: MythicVec2 = read_point(&reader);
+      add_rect(pen, corner, read_point(&reader));
+      mythic_icon_pen_stroke(pen, true, 0.0);
+    } else {
+      draw_line_part(pen, &reader, letter);
+    }
+
+    skip_spaces(&reader);
+  }
+}

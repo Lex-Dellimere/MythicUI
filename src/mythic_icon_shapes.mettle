@@ -1,0 +1,457 @@
+// the icons: a number and a shape for each. mythic_icon_pen tells how a shape is written
+
+export const MYTHIC_ICON_NONE: int32 = 0;
+export const MYTHIC_ICON_CHECK: int32 = 1;
+export const MYTHIC_ICON_INDETERMINATE: int32 = 2;
+export const MYTHIC_ICON_CHEVRON_DOWN: int32 = 3;
+export const MYTHIC_ICON_CHEVRON_UP: int32 = 4;
+export const MYTHIC_ICON_CHEVRON_LEFT: int32 = 5;
+export const MYTHIC_ICON_CHEVRON_RIGHT: int32 = 6;
+export const MYTHIC_ICON_CLOSE: int32 = 7;
+export const MYTHIC_ICON_PLUS: int32 = 8;
+export const MYTHIC_ICON_MINUS: int32 = 9;
+export const MYTHIC_ICON_SEARCH: int32 = 10;
+export const MYTHIC_ICON_INFO: int32 = 11;
+export const MYTHIC_ICON_WARNING: int32 = 12;
+export const MYTHIC_ICON_ARROW_RIGHT: int32 = 13;
+export const MYTHIC_ICON_MENU: int32 = 14;
+export const MYTHIC_ICON_FOLDER: int32 = 15;
+export const MYTHIC_ICON_FILE: int32 = 16;
+export const MYTHIC_ICON_RUN: int32 = 17;
+export const MYTHIC_ICON_CONTINUE: int32 = 18;
+export const MYTHIC_ICON_PAUSE: int32 = 19;
+export const MYTHIC_ICON_STOP: int32 = 20;
+export const MYTHIC_ICON_RESTART: int32 = 21;
+export const MYTHIC_ICON_STEP_OVER: int32 = 22;
+export const MYTHIC_ICON_STEP_INTO: int32 = 23;
+export const MYTHIC_ICON_STEP_OUT: int32 = 24;
+export const MYTHIC_ICON_BUILD: int32 = 25;
+export const MYTHIC_ICON_DOT: int32 = 26;
+export const MYTHIC_ICON_RING: int32 = 27;
+export const MYTHIC_ICON_BUG: int32 = 28;
+export const MYTHIC_ICON_PROCESSOR: int32 = 29;
+export const MYTHIC_ICON_MEMORY: int32 = 30;
+export const MYTHIC_ICON_CLOCK: int32 = 31;
+export const MYTHIC_ICON_CHART: int32 = 32;
+export const MYTHIC_ICON_TERMINAL: int32 = 33;
+export const MYTHIC_ICON_SAVE: int32 = 34;
+export const MYTHIC_ICON_UNDO: int32 = 35;
+export const MYTHIC_ICON_REDO: int32 = 36;
+export const MYTHIC_ICON_CUT: int32 = 37;
+export const MYTHIC_ICON_COPY: int32 = 38;
+export const MYTHIC_ICON_PASTE: int32 = 39;
+export const MYTHIC_ICON_TRASH: int32 = 40;
+export const MYTHIC_ICON_EDIT: int32 = 41;
+export const MYTHIC_ICON_SETTINGS: int32 = 42;
+export const MYTHIC_ICON_REFRESH: int32 = 43;
+export const MYTHIC_ICON_BRANCH: int32 = 44;
+export const MYTHIC_ICON_SPLIT_RIGHT: int32 = 45;
+export const MYTHIC_ICON_SPLIT_DOWN: int32 = 46;
+export const MYTHIC_ICON_WINDOW: int32 = 47;
+export const MYTHIC_ICON_OPEN_OUTSIDE: int32 = 48;
+export const MYTHIC_ICON_MORE: int32 = 49;
+export const MYTHIC_ICON_GRIP: int32 = 50;
+export const MYTHIC_ICON_ARROW_LEFT: int32 = 51;
+export const MYTHIC_ICON_ARROW_UP: int32 = 52;
+export const MYTHIC_ICON_ARROW_DOWN: int32 = 53;
+export const MYTHIC_ICON_DOWNLOAD: int32 = 54;
+export const MYTHIC_ICON_UPLOAD: int32 = 55;
+export const MYTHIC_ICON_FILTER: int32 = 56;
+export const MYTHIC_ICON_LIST: int32 = 57;
+export const MYTHIC_ICON_FOLDER_OPEN: int32 = 58;
+export const MYTHIC_ICON_IMAGE: int32 = 59;
+export const MYTHIC_ICON_COMMENT: int32 = 60;
+export const MYTHIC_ICON_BOOK: int32 = 61;
+export const MYTHIC_ICON_HELP: int32 = 62;
+export const MYTHIC_ICON_ERROR: int32 = 63;
+export const MYTHIC_ICON_SUCCESS: int32 = 64;
+export const MYTHIC_ICON_EYE: int32 = 65;
+export const MYTHIC_ICON_LOCK: int32 = 66;
+export const MYTHIC_ICON_PIN: int32 = 67;
+export const MYTHIC_ICON_STAR: int32 = 68;
+export const MYTHIC_ICON_HOME: int32 = 69;
+export const MYTHIC_ICON_USER: int32 = 70;
+export const MYTHIC_ICON_SUN: int32 = 71;
+export const MYTHIC_ICON_MOON: int32 = 72;
+export const MYTHIC_ICON_FOLD_OPEN: int32 = 73;
+export const MYTHIC_ICON_FOLD_CLOSED: int32 = 74;
+export const MYTHIC_ICON_COUNT: int32 = 75;
+
+/// both parts are drawn. they are two only to keep lines short
+export struct MythicIconShape {
+  first: string;
+  rest: string;
+}
+
+fn sign_shape(icon: int32) -> MythicIconShape {
+  var shape: MythicIconShape;
+
+  switch (icon) {
+    case MYTHIC_ICON_CHEVRON_DOWN: {
+      shape.first = "M4 6 L8 10 L12 6";
+    }
+
+    case MYTHIC_ICON_CHEVRON_UP: {
+      shape.first = "M12 10 L8 6 L4 10";
+    }
+
+    case MYTHIC_ICON_CHEVRON_LEFT: {
+      shape.first = "M10 4 L6 8 L10 12";
+    }
+
+    case MYTHIC_ICON_CHEVRON_RIGHT: {
+      shape.first = "M6 12 L10 8 L6 4";
+    }
+
+    case MYTHIC_ICON_CLOSE: {
+      shape.first = "M4.5 4.5 L11.5 11.5 M11.5 4.5 L4.5 11.5";
+    }
+
+    case MYTHIC_ICON_PLUS: {
+      shape.first = "M8 3.5 V12.5 M3.5 8 H12.5";
+    }
+
+    case MYTHIC_ICON_MINUS: {
+      shape.first = "M3.5 8 H12.5";
+    }
+
+    case MYTHIC_ICON_SEARCH: {
+      shape.first = "O7 7 4.25 M10.25 10.25 L13 13";
+    }
+
+    case MYTHIC_ICON_INFO: {
+      shape.first = "O8 8 6.25 M8 7.25 V11 D8 5.25 0.9";
+    }
+
+    case MYTHIC_ICON_WARNING: {
+      shape.first = "M8 2.5 L14 13 H2 Z M8 6.5 V9.25 D8 11.25 0.9";
+    }
+
+    case MYTHIC_ICON_ARROW_RIGHT: {
+      shape.first = "M3.5 8 H12.5 M8.5 4 L12.5 8 L8.5 12";
+    }
+
+    case MYTHIC_ICON_MENU: {
+      shape.first = "M3 4.5 H13 M3 8 H13 M3 11.5 H13";
+    }
+
+    case MYTHIC_ICON_FOLDER: {
+      shape.first = "M2.25 12.75 V3.5 H6.25 L7.75 5.25 H13.75 V12.75 Z";
+    }
+
+    case MYTHIC_ICON_FILE: {
+      shape.first = "M3.75 13.75 V2.25 H9 L12.25 5.5 V13.75 Z M9 2.25 V5.5 H12.25";
+    }
+
+    default: { }
+  }
+
+  return shape;
+}
+
+fn run_shape(icon: int32) -> MythicIconShape {
+  var shape: MythicIconShape;
+
+  switch (icon) {
+    case MYTHIC_ICON_RUN: {
+      shape.first = "M4.75 2.75 L13 8 L4.75 13.25 Z";
+    }
+
+    case MYTHIC_ICON_CONTINUE: {
+      shape.first = "M3 3 V13 M6.25 3.25 L13.5 8 L6.25 12.75 Z";
+    }
+
+    case MYTHIC_ICON_PAUSE: {
+      shape.first = "M5.5 3.25 V12.75 M10.5 3.25 V12.75";
+    }
+
+    case MYTHIC_ICON_STOP: {
+      shape.first = "R3.75 3.75 8.5 8.5";
+    }
+
+    case MYTHIC_ICON_RESTART: {
+      shape.first = "M13.5 8 A8 8 5.5 0 312 L13.5 5.75 M13.5 2.5 V5.75 H10.25";
+    }
+
+    case MYTHIC_ICON_STEP_OVER: {
+      shape.first = "A8 9.25 5.25 185 318 L13.5 7.25 M13.5 3.75 V7.25 H10 D8 12.25 1.5";
+    }
+
+    case MYTHIC_ICON_STEP_INTO: {
+      shape.first = "M8 2.25 V9 M4.75 5.75 L8 9 L11.25 5.75 D8 12.75 1.5";
+    }
+
+    case MYTHIC_ICON_STEP_OUT: {
+      shape.first = "M8 9.25 V2.5 M4.75 5.75 L8 2.5 L11.25 5.75 D8 12.75 1.5";
+    }
+
+    case MYTHIC_ICON_BUILD: {
+      shape.first = "M8.25 2.75 L13.25 7.75 L11.25 9.75 L6.25 4.75 Z M8.75 7.25 L2.75 13.25";
+    }
+
+    case MYTHIC_ICON_DOT: {
+      shape.first = "D8 8 4.5";
+    }
+
+    case MYTHIC_ICON_RING: {
+      shape.first = "O8 8 4";
+    }
+
+    case MYTHIC_ICON_BUG: {
+      shape.first = "O8 9 3.5 M6 5.75 L4.75 3.5 M10 5.75 L11.25 3.5 M4.5 9 H2 M14 9 H11.5";
+      shape.rest = "M5 6.8 L2.8 5.5 M11 6.8 L13.2 5.5 M5.2 11.2 L3 12.8 M10.8 11.2 L13 12.8";
+    }
+
+    case MYTHIC_ICON_PROCESSOR: {
+      shape.first = "R4.25 4.25 7.5 7.5 M6.25 2 V4.25 M9.75 2 V4.25 M6.25 11.75 V14";
+      shape.rest = "M9.75 11.75 V14 M2 6.25 H4.25 M2 9.75 H4.25 M11.75 6.25 H14 M11.75 9.75 H14";
+    }
+
+    case MYTHIC_ICON_MEMORY: {
+      shape.first = "R2.25 4.25 11.5 6.25 M5.25 6.75 V8";
+      shape.rest = "M8 6.75 V8 M10.75 6.75 V8 M4.25 10.5 V12.75 M8 10.5 V12.75 M11.75 10.5 V12.75";
+    }
+
+    case MYTHIC_ICON_CLOCK: {
+      shape.first = "O8 8 6.25 M8 4.5 V8 L10.5 9.5";
+    }
+
+    case MYTHIC_ICON_CHART: {
+      shape.first = "M2.5 2.5 V13.5 H13.5 M5 10.5 L7.75 7 L10 9 L13.25 4.5";
+    }
+
+    case MYTHIC_ICON_TERMINAL: {
+      shape.first = "R2.25 3.25 11.5 9.5 M4.75 6 L6.75 8 L4.75 10 M8.5 10 H11.25";
+    }
+
+    default: { }
+  }
+
+  return shape;
+}
+
+fn edit_shape(icon: int32) -> MythicIconShape {
+  var shape: MythicIconShape;
+
+  switch (icon) {
+    case MYTHIC_ICON_SAVE: {
+      shape.first = "M2.75 2.75 H10.75 L13.25 5.25 V13.25 H2.75 Z";
+      shape.rest = "M5.25 13.25 V9 H10.75 V13.25 M5.25 2.75 V5.5 H9.5";
+    }
+
+    case MYTHIC_ICON_UNDO: {
+      shape.first = "M5.5 3 L2.5 6 L5.5 9 M2.5 6 H9.5 A9.5 9.5 3.5 270 450 L6.5 13";
+    }
+
+    case MYTHIC_ICON_REDO: {
+      shape.first = "M10.5 3 L13.5 6 L10.5 9 M13.5 6 H6.5 A6.5 9.5 3.5 270 90 L9.5 13";
+    }
+
+    case MYTHIC_ICON_CUT: {
+      shape.first = "O4.25 11.75 1.75 O11.75 11.75 1.75 M5.25 10.25 L11 2.5 M10.75 10.25 L5 2.5";
+    }
+
+    case MYTHIC_ICON_COPY: {
+      shape.first = "R5.75 5.75 7.5 7.5 M10.25 5.75 V2.75 H2.75 V10.25 H5.75";
+    }
+
+    case MYTHIC_ICON_PASTE: {
+      shape.first = "M5.5 3.5 H3.25 V13.75 H12.75 V3.5 H10.5 R5.5 2.25 5 2.75";
+    }
+
+    case MYTHIC_ICON_TRASH: {
+      shape.first = "M2.75 4.25 H13.25 M6 4.25 V2.25 H10 V4.25";
+      shape.rest = "M4.25 4.25 L4.75 13.75 H11.25 L11.75 4.25 M6.75 7 V11 M9.25 7 V11";
+    }
+
+    case MYTHIC_ICON_EDIT: {
+      shape.first = "M10.75 2.75 L13.25 5.25 L5.5 13 L2.75 13.25 L3 10.5 Z M9 4.5 L11.5 7";
+    }
+
+    case MYTHIC_ICON_SETTINGS: {
+      shape.first = "M2.25 4.75 H7.75 M11.75 4.75 H13.75";
+      shape.rest = "O9.75 4.75 1.9 M2.25 11.25 H4.25 M8.25 11.25 H13.75 O6.25 11.25 1.9";
+    }
+
+    case MYTHIC_ICON_REFRESH: {
+      shape.first = "A8 8 5.5 180 312 L13.5 5.75";
+      shape.rest = "M13.5 2.5 V5.75 H10.25 A8 8 5.5 0 132 L2.5 10.25 M2.5 13.5 V10.25 H5.75";
+    }
+
+    default: { }
+  }
+
+  return shape;
+}
+
+fn window_shape(icon: int32) -> MythicIconShape {
+  var shape: MythicIconShape;
+
+  switch (icon) {
+    case MYTHIC_ICON_BRANCH: {
+      shape.first = "O4.5 3.75 1.75";
+      shape.rest = "O4.5 12.25 1.75 O11.5 5.25 1.75 M4.5 5.5 V10.5 M11.5 7 A8.5 7 3 0 90 L4.5 10";
+    }
+
+    case MYTHIC_ICON_SPLIT_RIGHT: {
+      shape.first = "R2.25 2.75 11.5 10.5 M8 2.75 V13.25";
+    }
+
+    case MYTHIC_ICON_SPLIT_DOWN: {
+      shape.first = "R2.25 2.75 11.5 10.5 M2.25 8 H13.75";
+    }
+
+    case MYTHIC_ICON_WINDOW: {
+      shape.first = "R2.25 2.75 11.5 10.5 M2.25 6 H13.75";
+    }
+
+    case MYTHIC_ICON_OPEN_OUTSIDE: {
+      shape.first = "M9.25 2.75 H13.25 V6.75";
+      shape.rest = "M13.25 2.75 L7.5 8.5 M6.75 3.75 H2.75 V13.25 H12.25 V9.25";
+    }
+
+    case MYTHIC_ICON_MORE: {
+      shape.first = "D3.25 8 1.1 D8 8 1.1 D12.75 8 1.1";
+    }
+
+    case MYTHIC_ICON_GRIP: {
+      shape.first = "D6 3.75 1 D10 3.75 1 D6 8 1 D10 8 1 D6 12.25 1 D10 12.25 1";
+    }
+
+    case MYTHIC_ICON_ARROW_LEFT: {
+      shape.first = "M12.5 8 H3.5 M7.5 4 L3.5 8 L7.5 12";
+    }
+
+    case MYTHIC_ICON_ARROW_UP: {
+      shape.first = "M8 12.5 V3.5 M4 7.5 L8 3.5 L12 7.5";
+    }
+
+    case MYTHIC_ICON_ARROW_DOWN: {
+      shape.first = "M8 3.5 V12.5 M4 8.5 L8 12.5 L12 8.5";
+    }
+
+    case MYTHIC_ICON_DOWNLOAD: {
+      shape.first = "M8 2.5 V10 M4.75 6.75 L8 10 L11.25 6.75 M2.75 13.25 H13.25";
+    }
+
+    case MYTHIC_ICON_UPLOAD: {
+      shape.first = "M8 10 V2.5 M4.75 5.75 L8 2.5 L11.25 5.75 M2.75 13.25 H13.25";
+    }
+
+    case MYTHIC_ICON_FILTER: {
+      shape.first = "M2.5 4.25 H13.5 M4.75 8 H11.25 M6.75 11.75 H9.25";
+    }
+
+    case MYTHIC_ICON_LIST: {
+      shape.first = "D3.25 4.5 0.9";
+      shape.rest = "M6 4.5 H13.5 D3.25 8 0.9 M6 8 H13.5 D3.25 11.5 0.9 M6 11.5 H13.5";
+    }
+
+    default: { }
+  }
+
+  return shape;
+}
+
+fn thing_shape(icon: int32) -> MythicIconShape {
+  var shape: MythicIconShape;
+
+  switch (icon) {
+    case MYTHIC_ICON_FOLDER_OPEN: {
+      shape.first = "M2.25 12.75 V3.5 H6.25 L7.75 5.25 H12.25 V7.25";
+      shape.rest = "M2.25 12.75 L4.25 7.25 H14.5 L12.5 12.75 Z";
+    }
+
+    case MYTHIC_ICON_IMAGE: {
+      shape.first = "R2.25 2.75 11.5 10.5";
+      shape.rest = "O5.5 6 1.1 M2.25 11.25 L6 8.75 L8.75 10.75 L11 9 L13.75 11";
+    }
+
+    case MYTHIC_ICON_COMMENT: {
+      shape.first = "M2.25 2.75 H13.75 V11 H7.5 L4.75 13.75 V11 H2.25 Z";
+    }
+
+    case MYTHIC_ICON_BOOK: {
+      shape.first = "M2 3 H6 L8 4.25 L10 3 H14 V12.25 H10 L8 13.5 L6 12.25 H2 Z M8 4.25 V13.5";
+    }
+
+    case MYTHIC_ICON_HELP: {
+      shape.first = "O8 8 6.25 M6.25 6.5 A8 6.5 1.75 180 405 L8 8.75 V9 D8 11.25 0.9";
+    }
+
+    case MYTHIC_ICON_ERROR: {
+      shape.first = "O8 8 6.25 M5.75 5.75 L10.25 10.25 M10.25 5.75 L5.75 10.25";
+    }
+
+    case MYTHIC_ICON_SUCCESS: {
+      shape.first = "O8 8 6.25 M5.25 8.25 L7.25 10.25 L10.75 6";
+    }
+
+    case MYTHIC_ICON_EYE: {
+      shape.first = "M1.75 8 A8 10.88 6.88 204.75 335.25 A8 5.12 6.88 24.75 155.25 Z O8 8 1.9";
+    }
+
+    case MYTHIC_ICON_LOCK: {
+      shape.first = "R3.5 7.25 9 6.25 M5.25 7.25 V5 A8 5 2.75 180 360 L10.75 7.25";
+    }
+
+    case MYTHIC_ICON_PIN: {
+      shape.first = "M5.25 2.5 H10.75 M6.25 2.5 V7 L4.25 9.75 H11.75 L9.75 7 V2.5 M8 9.75 V13.75";
+    }
+
+    case MYTHIC_ICON_STAR: {
+      shape.first = "M8 2.35 L9.59 6.27 L13.8 6.56 L10.57 9.28";
+      shape.rest = "L11.59 13.39 L8 11.15 L4.41 13.39 L5.43 9.28 L2.2 6.56 L6.41 6.27 Z";
+    }
+
+    case MYTHIC_ICON_HOME: {
+      shape.first = "M2.25 7.75 L8 2.5 L13.75 7.75 M3.75 6.5 V13.25 H12.25 V6.5";
+    }
+
+    case MYTHIC_ICON_USER: {
+      shape.first = "O8 5 2.75 A8 14.75 5.25 194 346";
+    }
+
+    case MYTHIC_ICON_SUN: {
+      shape.first = "O8 8 2.75 M12.8 8 H14.2 M11.4 11.4 L12.4 12.4 M8 12.8 V14.2 M4.6 11.4";
+      shape.rest = "L3.6 12.4 M3.2 8 H1.8 M4.6 4.6 L3.6 3.6 M8 3.2 V1.8 M11.4 4.6 L12.4 3.6";
+    }
+
+    case MYTHIC_ICON_MOON: {
+      shape.first = "A7.75 8.25 5.5 6.2 263.8 A10.9 5.1 4.4 211.8 58.2 Z";
+    }
+
+    case MYTHIC_ICON_FOLD_OPEN: {
+      shape.first = "R3 3 10 10 M5.75 8 H10.25";
+    }
+
+    case MYTHIC_ICON_FOLD_CLOSED: {
+      shape.first = "R3 3 10 10 M5.75 8 H10.25 M8 5.75 V10.25";
+    }
+
+    default: { }
+  }
+
+  return shape;
+}
+
+/// empty for a number that is not here, and for the marks of a checkbox
+export fn mythic_icon_shape(icon: int32) -> MythicIconShape {
+  if (icon < MYTHIC_ICON_RUN) {
+    return sign_shape(icon);
+  }
+
+  if (icon < MYTHIC_ICON_SAVE) {
+    return run_shape(icon);
+  }
+
+  if (icon < MYTHIC_ICON_BRANCH) {
+    return edit_shape(icon);
+  }
+
+  if (icon < MYTHIC_ICON_FOLDER_OPEN) {
+    return window_shape(icon);
+  }
+
+  return thing_shape(icon);
+}

@@ -149,6 +149,29 @@ mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_grow() });
 mythic_end(ui);
 ```
 
+## Icons
+
+```mettle
+fn mythic_icon(ui: MythicUi*, icon: int32, size: float32, color: uint32)
+fn mythic_paint_icon(painter: MythicPainter*, icon: int32, rect: MythicRect, color: uint32, draw: float32)
+fn mythic_icon_add(shape: string) -> int32
+```
+
+`mythic_icon` shows an icon in a box of its own, 16 px wide with size 0 and in the color of secondary text with color 0. Buttons, inputs, list rows and menu rows take the same numbers as `icon`. `mythic_paint_icon` draws one in a custom node, with 1 for `draw`. The names begin with `MYTHIC_ICON_`:
+
+`CHECK`, `INDETERMINATE`, `CHEVRON_DOWN`, `CHEVRON_UP`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`, `CLOSE`, `PLUS`, `MINUS`, `SEARCH`, `INFO`, `WARNING`, `ARROW_RIGHT`, `MENU`, `FOLDER`, `FILE`, `RUN`, `CONTINUE`, `PAUSE`, `STOP`, `RESTART`, `STEP_OVER`, `STEP_INTO`, `STEP_OUT`, `BUILD`, `DOT`, `RING`, `BUG`, `PROCESSOR`, `MEMORY`, `CLOCK`, `CHART`, `TERMINAL`, `SAVE`, `UNDO`, `REDO`, `CUT`, `COPY`, `PASTE`, `TRASH`, `EDIT`, `SETTINGS`, `REFRESH`, `BRANCH`, `SPLIT_RIGHT`, `SPLIT_DOWN`, `WINDOW`, `OPEN_OUTSIDE`, `MORE`, `GRIP`, `ARROW_LEFT`, `ARROW_UP`, `ARROW_DOWN`, `DOWNLOAD`, `UPLOAD`, `FILTER`, `LIST`, `FOLDER_OPEN`, `IMAGE`, `COMMENT`, `BOOK`, `HELP`, `ERROR`, `SUCCESS`, `EYE`, `LOCK`, `PIN`, `STAR`, `HOME`, `USER`, `SUN`, `MOON`, `FOLD_OPEN`, `FOLD_CLOSED`.
+
+`mythic_icon_add` makes an icon of your own and returns its number, which works everywhere the others do. Call it once per icon, before the first frame. The shape is a text of letters and numbers on a grid of 16 by 16, drawn with a line 1.5 wide:
+
+- `M x y` starts a line, `L x y` goes on to a point, `H x` and `V y` go on across and down
+- `A x y r from to` goes on along a circle around a point, in degrees, clockwise from the right
+- `Z` closes the line, `F` closes and fills it
+- `R x y w h` is a rectangle, `O x y r` a circle and `D x y r` a filled circle
+
+```mettle
+app->kiln = mythic_icon_add("R2.5 6 11 7.5 M5 6 V2.5 H8 V6 D8 9.75 1.5");
+```
+
 ## Settings pages
 
 ```mettle

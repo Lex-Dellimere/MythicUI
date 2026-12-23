@@ -1,205 +1,64 @@
-// stroke icons on a 16x16 grid: stroke 1.5 with round caps and joins, 2 for check and dash
+// icons of the library and of the app, painted by their number
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
 import "mythic_paint";
 import "mythic_layout";
-
-export const MYTHIC_ICON_NONE: int32 = 0;
-export const MYTHIC_ICON_CHECK: int32 = 1;
-export const MYTHIC_ICON_INDETERMINATE: int32 = 2;
-export const MYTHIC_ICON_CHEVRON_DOWN: int32 = 3;
-export const MYTHIC_ICON_CHEVRON_UP: int32 = 4;
-export const MYTHIC_ICON_CHEVRON_LEFT: int32 = 5;
-export const MYTHIC_ICON_CHEVRON_RIGHT: int32 = 6;
-export const MYTHIC_ICON_CLOSE: int32 = 7;
-export const MYTHIC_ICON_PLUS: int32 = 8;
-export const MYTHIC_ICON_MINUS: int32 = 9;
-export const MYTHIC_ICON_SEARCH: int32 = 10;
-export const MYTHIC_ICON_INFO: int32 = 11;
-export const MYTHIC_ICON_WARNING: int32 = 12;
-export const MYTHIC_ICON_ARROW_RIGHT: int32 = 13;
-export const MYTHIC_ICON_MENU: int32 = 14;
-export const MYTHIC_ICON_FOLDER: int32 = 15;
-export const MYTHIC_ICON_FILE: int32 = 16;
-export const MYTHIC_ICON_COUNT: int32 = 17;
+import "mythic_icon_shapes";
+import "mythic_icon_pen";
 
 /// in the 16 box
 export const MYTHIC_ICON_CHECK_LEN: float32 = 11.86;
 
-struct IconPen {
-  p: MythicPainter*;
-  ox: float32;
-  oy: float32;
-  k: float32;
-  color: uint32;
-  width: float32;
-  pts: MythicVec2[40];
-  n: int32;
-}
+const DASH_LENGTH: float32 = 7.0;
+const MARK_STROKE: float32 = 2.0;
+const OWN_FIRST: int32 = 1000;    // number of the app's first icon
 
-fn pt(pen: IconPen*, across: float32, down: float32) {
-  if (pen->n >= 40) {
-    return;
+var g_own_shapes: MythicVec<MythicBytes>;
+
+/// an icon of the app for every place that takes a MYTHIC_ICON_* number. shape is as in
+/// mythic_icon_pen, on a 16 by 16 grid. add each one once, before the first frame
+export fn mythic_icon_add(shape: string) -> int32 {
+  var length: int64 = (int64)shape.length;
+  var copy: MythicBytes = { data: (uint8*)mythic_malloc(length + 1), len: length };
+
+  for i: int64 in 0..length {
+    copy.data[i] = (uint8)shape.chars[i];
   }
 
-  pen->pts[pen->n].x = pen->ox + across * pen->k;
-  pen->pts[pen->n].y = pen->oy + down * pen->k;
-  pen->n = pen->n + 1;
-}
+  mythic_vec_push<MythicBytes>(&g_own_shapes, copy);
 
-fn stroke(pen: IconPen*, closed: bool, draw_len: float32) {
-  if (pen->n >= 2) {
-    mythic_paint_path_stroke(
-      pen->p,
-      &pen->pts[0],
-      pen->n,
-      pen->width * pen->k,
-      pen->color,
-      closed,
-      draw_len
-    );
-  }
-
-  pen->n = 0;
-}
-
-fn line(pen: IconPen*, x0: float32, y0: float32, x1: float32, y1: float32) {
-  pt(pen, x0, y0);
-  pt(pen, x1, y1);
-  stroke(pen, false, 0.0);
-}
-
-fn circle(pen: IconPen*, cx: float32, cy: float32, radius: float32) {
-  var segs: int32 = 32;
-
-  for i: int32 in 0..segs {
-    var angle: float32 = (float32)i * 6.2831853 / (float32)segs;
-    pt(pen, cx + radius * mythic_cosf(angle), cy + radius * mythic_sinf(angle));
-  }
-
-  stroke(pen, true, 0.0);
-}
-
-fn dot(pen: IconPen*, cx: float32, cy: float32, radius: float32) {
-  var segs: int32 = 16;
-
-  for i: int32 in 0..segs {
-    var angle: float32 = (float32)i * 6.2831853 / (float32)segs;
-    pt(pen, cx + radius * mythic_cosf(angle), cy + radius * mythic_sinf(angle));
-  }
-
-  if (pen->n >= 3) {
-    mythic_paint_path_fill(pen->p, &pen->pts[0], pen->n, pen->color);
-  }
-
-  pen->n = 0;
-}
-
-fn chevron(pen: IconPen*, quarter: int32) {
-  var xs: float32[3] = [4.0, 8.0, 12.0];
-  var ys: float32[3] = [6.0, 10.0, 6.0];
-
-  for i: int32 in 0..3 {
-    var dx: float32 = xs[i] - 8.0;
-    var dy: float32 = ys[i] - 8.0;
-    var turns: int32 = quarter;
-
-    while (turns > 0) {
-      var swapped: float32 = dx;
-      dx = -dy;
-      dy = swapped;
-      turns = turns - 1;
-    }
-
-    pt(pen, 8.0 + dx, 8.0 + dy);
-  }
-
-  stroke(pen, false, 0.0);
+  return OWN_FIRST + (int32)g_own_shapes.len - 1;
 }
 
 // the marks of a checkbox, which are drawn on up to a share of their length
-fn draw_mark(pen: IconPen*, icon: int32, draw: float32) {
-  var check: bool = icon == MYTHIC_ICON_CHECK;
-  var length: float32 = if (check) MYTHIC_ICON_CHECK_LEN else 7.0;
-  pen->width = 2.0;
+fn draw_mark(pen: MythicIconPen*, icon: int32, draw: float32) {
+  var length: float32 = DASH_LENGTH;
+  pen->width = MARK_STROKE;
 
-  if (check) {
-    pt(pen, 4.0, 8.5);
-    pt(pen, 6.75, 11.25);
-    pt(pen, 12.0, 5.25);
+  if (icon == MYTHIC_ICON_CHECK) {
+    length = MYTHIC_ICON_CHECK_LEN;
+    mythic_icon_pen_to(pen, 4.0, 8.5);
+    mythic_icon_pen_to(pen, 6.75, 11.25);
+    mythic_icon_pen_to(pen, 12.0, 5.25);
   } else {
-    pt(pen, 4.5, 8.0);
-    pt(pen, 11.5, 8.0);
+    mythic_icon_pen_to(pen, 4.5, 8.0);
+    mythic_icon_pen_to(pen, 11.5, 8.0);
   }
 
-  stroke(pen, false, if (draw < 1.0) length * pen->k * draw else 0.0);
+  mythic_icon_pen_stroke(pen, false, if (draw < 1.0) length * draw else 0.0);
 }
 
-fn draw_warning(pen: IconPen*) {
-  pt(pen, 8.0, 2.5);
-  pt(pen, 14.0, 13.0);
-  pt(pen, 2.0, 13.0);
-  stroke(pen, true, 0.0);
-  line(pen, 8.0, 6.5, 8.0, 9.25);
-  dot(pen, 8.0, 11.25, 0.9);
-}
+fn draw_own(pen: MythicIconPen*, icon: int32) {
+  var own: int64 = (int64)(icon - OWN_FIRST);
 
-fn draw_arrow(pen: IconPen*) {
-  line(pen, 3.5, 8.0, 12.5, 8.0);
-  pt(pen, 8.5, 4.0);
-  pt(pen, 12.5, 8.0);
-  pt(pen, 8.5, 12.0);
-  stroke(pen, false, 0.0);
-}
-
-fn draw_folder(pen: IconPen*) {
-  pt(pen, 2.25, 12.75);
-  pt(pen, 2.25, 3.5);
-  pt(pen, 6.25, 3.5);
-  pt(pen, 7.75, 5.25);
-  pt(pen, 13.75, 5.25);
-  pt(pen, 13.75, 12.75);
-  stroke(pen, true, 0.0);
-}
-
-fn draw_file(pen: IconPen*) {
-  pt(pen, 3.75, 13.75);
-  pt(pen, 3.75, 2.25);
-  pt(pen, 9.0, 2.25);
-  pt(pen, 12.25, 5.5);
-  pt(pen, 12.25, 13.75);
-  stroke(pen, true, 0.0);
-  pt(pen, 9.0, 2.25);
-  pt(pen, 9.0, 5.5);
-  pt(pen, 12.25, 5.5);
-  stroke(pen, false, 0.0);
-}
-
-// icons made of whole lines, on a 16 x 16 grid
-fn draw_signs(pen: IconPen*, icon: int32) {
-  if (icon == MYTHIC_ICON_CLOSE) {
-    line(pen, 4.5, 4.5, 11.5, 11.5);
-    line(pen, 11.5, 4.5, 4.5, 11.5);
-  } else if (icon == MYTHIC_ICON_PLUS) {
-    line(pen, 8.0, 3.5, 8.0, 12.5);
-    line(pen, 3.5, 8.0, 12.5, 8.0);
-  } else if (icon == MYTHIC_ICON_MINUS) {
-    line(pen, 3.5, 8.0, 12.5, 8.0);
-  } else if (icon == MYTHIC_ICON_SEARCH) {
-    circle(pen, 7.0, 7.0, 4.25);
-    line(pen, 10.25, 10.25, 13.0, 13.0);
-  } else if (icon == MYTHIC_ICON_INFO) {
-    circle(pen, 8.0, 8.0, 6.25);
-    line(pen, 8.0, 7.25, 8.0, 11.0);
-    dot(pen, 8.0, 5.25, 0.9);
-  } else if (icon == MYTHIC_ICON_MENU) {
-    line(pen, 3.0, 4.5, 13.0, 4.5);
-    line(pen, 3.0, 8.0, 13.0, 8.0);
-    line(pen, 3.0, 11.5, 13.0, 11.5);
+  if (own < g_own_shapes.len) {
+    var bytes: MythicBytes = g_own_shapes.data[own];
+    mythic_icon_pen_draw(pen, mythic_str_view(bytes.data, bytes.len));
   }
 }
 
+/// draw is the share of a checkbox mark that shows. other icons show whole above 0
 export fn mythic_paint_icon(
   painter: MythicPainter*,
   icon: int32,
@@ -207,40 +66,23 @@ export fn mythic_paint_icon(
   color: uint32,
   draw: float32
 ) {
-  if (draw <= 0.0 || icon <= 0 || icon >= MYTHIC_ICON_COUNT) {
+  if (draw <= 0.0 || icon <= 0) {
     return;
   }
 
-  var pen: IconPen;
-  pen.p = painter;
-  pen.ox = rect.x;
-  pen.oy = rect.y;
-  pen.k = rect.w / 16.0;
-  pen.color = color;
-  pen.width = 1.5;
-  pen.n = 0;
+  var pen: MythicIconPen = mythic_icon_pen(painter, rect, color);
 
   if (icon == MYTHIC_ICON_CHECK || icon == MYTHIC_ICON_INDETERMINATE) {
     draw_mark(&pen, icon, draw);
-  } else if (icon == MYTHIC_ICON_CHEVRON_DOWN) {
-    chevron(&pen, 0);
-  } else if (icon == MYTHIC_ICON_CHEVRON_LEFT) {
-    chevron(&pen, 1);
-  } else if (icon == MYTHIC_ICON_CHEVRON_UP) {
-    chevron(&pen, 2);
-  } else if (icon == MYTHIC_ICON_CHEVRON_RIGHT) {
-    chevron(&pen, 3);
-  } else if (icon == MYTHIC_ICON_WARNING) {
-    draw_warning(&pen);
-  } else if (icon == MYTHIC_ICON_ARROW_RIGHT) {
-    draw_arrow(&pen);
-  } else if (icon == MYTHIC_ICON_FOLDER) {
-    draw_folder(&pen);
-  } else if (icon == MYTHIC_ICON_FILE) {
-    draw_file(&pen);
+  } else if (icon >= OWN_FIRST) {
+    draw_own(&pen, icon);
   } else {
-    draw_signs(&pen, icon);
+    var shape: MythicIconShape = mythic_icon_shape(icon);
+    mythic_icon_pen_draw(&pen, shape.first);
+    mythic_icon_pen_draw(&pen, shape.rest);
   }
+
+  mythic_icon_pen_stroke(&pen, false, 0.0);
 }
 
 struct IconPaint {
