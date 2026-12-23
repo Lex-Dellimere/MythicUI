@@ -1,0 +1,191 @@
+// clipboard text
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_utf8";
+import "mythic_w32_api";
+import "mythic_w32_state";
+
+// another process may hold the clipboard open for a moment, so retry for about 100 ms
+fn open_clipboard(window: MythicW32*) -> bool {
+  for i in 0..20 {
+    if (mythic_w32_OpenClipboard(window->hwnd) != 0) {
+      return true;
+    }
+
+    mythic_w32_Sleep((uint32)5);
+  }
+
+  return false;
+}
+
+// CF_UNICODETEXT is CRLF text: LF becomes CRLF on copy and CRLF becomes LF on paste.
+export fn mythic_w32_clipboard_set(self: rawptr, bytes: uint8*, byte_count: int64) {
+  var window: MythicW32* = (MythicW32*)self;
+
+  if (window->hwnd == 0) {
+    return;
+  }
+
+  var units: int64 = 1;
+  var i: int64 = 0;
+  var cp: uint32 = 0;
+
+  while (i < byte_count) {
+    i = mythic_utf8_decode(bytes, byte_count, i, &cp);
+    units = units + 1;
+
+    if (cp >= (uint32)0x10000 || cp == (uint32)10) {
+      units = units + 1;
+    }
+  }
+
+  var mem: int64 = mythic_w32_GlobalAlloc((uint32)2, units * 2);   // GMEM_MOVEABLE
+
+  if (mem == 0) {
+    return;
+  }
+
+  var copy: uint16* = (uint16*)mythic_w32_GlobalLock(mem);
+
+  if (copy == 0) {
+    mythic_w32_GlobalFree(mem);
+
+    return;
+  }
+
+  var written: int64 = 0;
+  i = 0;
+
+  while (i < byte_count) {
+    i = mythic_utf8_decode(bytes, byte_count, i, &cp);
+
+    if (cp == (uint32)10 && (written == 0 || copy[written - 1] != (uint16)13)) {
+      copy[written] = (uint16)13;
+      written = written + 1;
+    }
+
+    if (cp >= (uint32)0x10000) {
+      cp = cp - (uint32)0x10000;
+      copy[written] = (uint16)((uint32)0xD800 + (cp >> (uint32)10));
+      copy[written + 1] = (uint16)((uint32)0xDC00 + (cp & (uint32)0x3FF));
+      written = written + 2;
+    } else {
+      copy[written] = (uint16)cp;
+      written = written + 1;
+    }
+  }
+
+  copy[written] = (uint16)0;
+  mythic_w32_GlobalUnlock(mem);
+
+  if (!open_clipboard(window)) {
+    mythic_w32_GlobalFree(mem);
+
+    return;
+  }
+
+  mythic_w32_EmptyClipboard();
+  window->clip_ends = window->ends_with_us;
+
+  // CF_UNICODETEXT
+  if (mythic_w32_SetClipboardData((uint32)13, mem) == 0) {
+    mythic_w32_GlobalFree(mem);
+  }
+
+  mythic_w32_CloseClipboard();
+}
+
+export fn mythic_w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
+  var window: MythicW32* = (MythicW32*)self;
+  out->data = (uint8*)0;
+  out->len = 0;
+  window->paste_failed = false;
+
+  if (window->hwnd == 0) {
+    return false;
+  }
+
+  window->paste_failed = !open_clipboard(window);
+
+  if (window->paste_failed) {
+    return false;
+  }
+
+  var mem: int64 = mythic_w32_GetClipboardData((uint32)13);
+  var src: uint16* = (uint16*)0;
+
+  if (mem != 0) {
+    src = (uint16*)mythic_w32_GlobalLock(mem);
+  }
+
+  if (src == 0) {
+    mythic_w32_CloseClipboard();
+
+    return false;
+  }
+
+  var units: int64 = mythic_w32_GlobalSize(mem) / 2;
+  var count: int64 = 0;
+
+  while (count < units && src[count] != (uint16)0) {
+    count = count + 1;
+  }
+
+  var text: uint8* = (uint8*)mythic_malloc(count * 3 + 1);
+  var written: int64 = 0;
+  var i: int64 = 0;
+
+  while (i < count) {
+    var cp: uint32 = (uint32)src[i];
+    i = i + 1;
+
+    if (cp >= (uint32)0xD800 && cp < (uint32)0xDC00 && i < count && src[i] >= (uint16)0xDC00
+        && src[i] < (uint16)0xE000) {
+      cp = (uint32)0x10000 + ((cp - (uint32)0xD800) << (uint32)10) +
+          ((uint32)src[i] - (uint32)0xDC00);
+      i = i + 1;
+    }
+
+    if (cp == (uint32)13 && i < count && src[i] == (uint16)10) {
+      continue;
+    }
+
+    // a lone surrogate encodes as U+FFFD
+    written = written + (int64)mythic_utf8_encode(cp, &text[written]);
+  }
+
+  text[written] = (uint8)0;
+  mythic_w32_GlobalUnlock(mem);
+  mythic_w32_CloseClipboard();
+
+  if (written == 0) {
+    free(text);
+
+    return false;
+  }
+
+  out->data = text;
+  out->len = written;
+
+  return true;
+}
+
+export fn mythic_w32_clipboard_failed(self: rawptr) -> bool {
+  return ((MythicW32*)self)->paste_failed;
+}
+
+export fn mythic_w32_clipboard_keep(self: rawptr, on: bool) {
+  ((MythicW32*)self)->ends_with_us = !on;
+}
+
+// Windows keeps copied text after we end, so a copy that may not stay is emptied
+export fn mythic_w32_drop_own_copy(window: MythicW32*) {
+  if (!window->clip_ends || mythic_w32_GetClipboardOwner() != window->hwnd
+      || !open_clipboard(window)) {
+    return;
+  }
+
+  mythic_w32_EmptyClipboard();
+  mythic_w32_CloseClipboard();
+}

@@ -1,0 +1,373 @@
+// lists with a selection and rows of any number
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_icons";
+import "mythic_scroll_axis";
+import "mythic_w_scroll";
+
+// the list the declaration point is in. a popup inside a row is not part of it
+fn list_run(ui: MythicUi*) -> MythicNode* {
+  var node: MythicNode* = ui->cur;
+
+  while (node != 0) {
+    if (node->end_cb == &mythic_scroll_close && ((MythicScrollRun*)node->ext)->list) {
+      return node;
+    }
+
+    if (node->box.floating.attach != MYTHIC_ATTACH_NONE) {
+      return (MythicNode*)0;
+    }
+
+    node = node->parent;
+  }
+
+  return node;
+}
+
+fn row_height(st: MythicScrollState*) -> float32 {
+  if (st->row_h > 0.0) {
+    return st->row_h;
+  }
+
+  return 32.0;
+}
+
+fn reveal_row(st: MythicScrollState*, node: MythicNode*, row_index: int64) {
+  var rh: float32 = row_height(st);
+  var top: float64 = (float64)row_index * rh;
+  var bot: float64 = top + rh + node->box.pad.t + node->box.pad.b;
+
+  if (top < st->target.y) {
+    st->target.y = top;
+  } else if (bot > st->target.y + st->view.y) {
+    st->target.y = bot - st->view.y;
+  }
+}
+
+/// rows are mythic_list_item calls. Arrows, Home, End and the page keys move the active row,
+/// and Enter or Space activates it. Close with mythic_end.
+export fn mythic_list_begin(ui: MythicUi*, id_label: string, box: MythicBox) {
+  var id: uint64 = mythic_id(ui, id_label);
+  var outer: MythicBox = box;
+
+  if (outer.pad.l == 0.0 && outer.pad.t == 0.0 && outer.pad.r == 0.0 && outer.pad.b == 0.0) {
+    outer.pad = mythic_pad(4.0);
+  }
+
+  outer.dir = MYTHIC_DIR_COLUMN;
+  outer.gap = 0.0;
+  mythic_scroll_open(ui, id, outer, true);
+  var node: MythicNode* = ui->cur;
+  var fl: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_ACTIVATE_SPACE
+      | MYTHIC_FOCUS_WANTS_ARROWS;
+  mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  mythic_focusable(ui, id, fl);
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, false);
+
+  if (ui->focus_id == id && ui->disabled_depth == 0 && st->count > 0) {
+    var active: int64 = st->active;
+    var rh: float32 = row_height(st);
+
+    if (active < 0 || active >= st->count) {
+      active = st->sel;
+
+      if (active < 0) {
+        active = (int64)(st->off.y / rh);
+      }
+    }
+
+    var page: int64 = mythic_maxi(
+      1,
+      (int32)((st->view.y - node->box.pad.t - node->box.pad.b) / rh)
+    );
+    var moved: bool = false;
+
+    if (ui->pass == 0) {
+      while (mythic_key_consume(ui, MYTHIC_KEY_UP, -1)) {
+        active = active - 1;
+        moved = true;
+      }
+
+      while (mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1)) {
+        active = active + 1;
+        moved = true;
+      }
+
+      while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_UP, -1)) {
+        active = active - page;
+        moved = true;
+      }
+
+      while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_DOWN, -1)) {
+        active = active + page;
+        moved = true;
+      }
+
+      if (mythic_key_consume(ui, MYTHIC_KEY_HOME, -1)) {
+        active = 0;
+        moved = true;
+      }
+
+      if (mythic_key_consume(ui, MYTHIC_KEY_END, -1)) {
+        active = st->count - 1;
+        moved = true;
+      }
+    }
+
+    if (active < 0) {
+      active = 0;
+    }
+
+    if (active >= st->count) {
+      active = st->count - 1;
+    }
+
+    st->active = active;
+
+    if (moved) {
+      ui->focus_visible = true;
+    }
+
+    if (moved || ui->activate_id == id || (ui->focus_visible && st->into_view != id)) {
+      // keyboard moves jump, so the active row is built this frame and Enter can reach it
+      reveal_row(st, node, active);
+      st->base.y = st->target.y;
+      st->into_view = id;
+    }
+  }
+
+  mythic_scroll_step(ui, node);
+}
+
+export fn mythic_list_end(ui: MythicUi*) {
+  mythic_end(ui);
+}
+
+/// call it right after mythic_list_begin and declare only rows [*first, *last)
+export fn mythic_list_visible_range(
+  ui: MythicUi*,
+  row_h: float32,
+  count: int64,
+  first: int64*,
+  last: int64*
+) {
+  var node: MythicNode* = list_run(ui);
+  *first = 0;
+  *last = count;
+
+  if (node == 0 || count <= 0 || row_h <= 0.0) {
+    if (count < 0) {
+      *last = 0;
+    }
+
+    return;
+  }
+
+  var run: MythicScrollRun* = (MythicScrollRun*)node->ext;
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
+  var sc: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var top: float64 = mythic_scroll_round64(st->off.y * sc) / sc - node->box.pad.t;
+  var first_row: int64 = if (top > 0.0) (int64)(top / row_h) else 0;
+  var end: float64 = (top + st->view.y) / row_h;
+  var last_row: int64 = (int64)end;
+
+  if ((float64)last_row < end) {
+    last_row = last_row + 1;
+  }
+
+  if (first_row > count) {
+    first_row = count;
+  }
+
+  if (last_row < first_row) {
+    last_row = first_row;
+  }
+
+  if (last_row > count) {
+    last_row = count;
+  }
+
+  // rows are laid out from the first one built, so their positions stay small
+  node->lead.y = (float64)first_row * row_h;
+  mythic_scroll_place_children(node, st, sc);
+  run->first = first_row;
+  run->next = first_row;
+  run->last = last_row;
+  run->count = count;
+  run->row_h = row_h;
+  run->ranged = true;
+  *first = first_row;
+  *last = last_row;
+}
+
+struct RowPaint {
+  bg: uint32;
+  ring: uint32;
+  focus: float32;
+  radius: float32;
+}
+
+fn row_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: RowPaint* = (RowPaint*)data;
+  var rad: MythicCorners = mythic_radius(paint->radius);
+  mythic_paint_fill(painter, rect, rad, paint->bg);
+
+  if (paint->focus > 0.0) {
+    var alpha: float32 = (float32)(paint->ring >> 24) * mythic_clampf(paint->focus, 0.0, 1.0);
+    mythic_paint_stroke(
+      painter,
+      rect,
+      rad,
+      2.0,
+      ((uint32)mythic_iround(alpha) << 24) | (paint->ring & (uint32)0x00FFFFFF)
+    );
+  }
+}
+
+export struct MythicListItemOpts {
+  text: string;  // shown as it is, also with "##" in it. "" shows the label
+  icon: int32;   // MYTHIC_ICON_*, 0 for none
+}
+
+/// text after "##" is not shown. True when clicked, or activated with Enter or Space. Push an
+/// ID per row when labels repeat.
+export fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool {
+  var options: MythicListItemOpts;
+
+  return mythic_list_item_ex(ui, label, selected, options);
+}
+
+fn row_content(ui: MythicUi*, label: string, options: MythicListItemOpts) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var dis: bool = ui->disabled_depth > 0;
+
+  if (options.icon != 0) {
+    mythic_icon(
+      ui,
+      options.icon,
+      16.0,
+      if (dis) theme->colors.text_disabled else theme->colors.text_secondary
+    );
+
+    if (dis) {
+      ui->last_node->opacity = ui->opacity_base;
+    }
+  }
+
+  var st: MythicTextStyle = theme->type.body;
+  st.flags = MYTHIC_TEXT_ELLIPSIS;
+  var color: uint32 = if (dis) theme->colors.text_disabled else theme->colors.text_primary;
+
+  if (options.text.length > 0) {
+    mythic_text(ui, options.text, st, color);
+  } else {
+    mythic_text(ui, mythic_arena_strn(ui->arena, label, mythic_label_len(label)), st, color);
+  }
+
+  if (dis) {
+    ui->last_node->opacity = ui->opacity_base;
+  }
+}
+
+// focuses the list on a press, and makes the pressed row the active one
+fn press_row(ui: MythicUi*, run: MythicScrollRun*, state: MythicScrollState*, row_index: int64) {
+  if (ui->in.mouse_pressed[1] && ui->pass == 0) {
+    ui->focus_id = run->id;
+    ui->focus_visible = false;
+    ui->focus_claimed = true;
+    state->active = row_index;
+  }
+}
+
+fn row_ground(colors: MythicColors*, selected: bool, state: MythicStateAnim) -> uint32 {
+  if (selected) {
+    var lit: float32 = mythic_maxf(state.hover, state.press);
+
+    return mythic_color_lerp(colors->accent_subtle, colors->accent_subtle_hover, lit);
+  }
+
+  var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
+  var hovered: uint32 = mythic_color_lerp(clear, colors->bg_hover, state.hover);
+
+  return mythic_color_lerp(hovered, colors->bg_pressed, state.press);
+}
+
+fn add_row_paint(ui: MythicUi*, response: MythicResp, selected: bool, ringed: bool) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var tau: float32 = theme->motion.focus_tau;
+  var target: float32 = if (ringed) 1.0 else 0.0;
+  var state: MythicStateAnim = mythic_anim_states(ui, response.id, response);
+  var paint: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
+  paint->radius = theme->radius.md;
+  paint->ring = theme->colors.focus_ring;
+  paint->focus =
+      mythic_anim_smooth(ui, response.id, 3 | MYTHIC_ANIM_COLOR, target, tau, tau);
+  paint->bg = row_ground(&theme->colors, selected, state);
+  mythic_node_paint(ui, &row_paint, (rawptr)paint);
+}
+
+fn row_box(id: uint64, height: float32) -> MythicBox {
+  var box: MythicBox = {
+    id: id,
+    dir: MYTHIC_DIR_ROW,
+    width: mythic_grow(),
+    height: mythic_fixed(if (height > 0.0) height else 32.0),
+    pad: mythic_pad_xy(8.0, 0.0),
+    align_y: MYTHIC_ALIGN_CENTER,
+    gap: 8.0
+  };
+
+  return box;
+}
+
+export fn mythic_list_item_ex(
+  ui: MythicUi*,
+  label: string,
+  selected: bool,
+  options: MythicListItemOpts
+) -> bool {
+  var id: uint64 = mythic_id(ui, label);
+  var list: MythicNode* = list_run(ui);
+  var run: MythicScrollRun* = if (list != 0) (MythicScrollRun*)list->ext else (MythicScrollRun*)0;
+  mythic_box_begin(ui, row_box(id, if (run != 0) run->row_h else 0.0));
+  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  response.id = id;
+  row_content(ui, label, options);
+  mythic_end(ui);
+  var clicked: bool = response.clicked;
+  var ringed: bool = false;
+
+  if (run != 0) {
+    var state: MythicScrollState* =
+        mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
+    var row_index: int64 = run->next;
+    run->next = run->next + 1;
+
+    if (selected) {
+      state->sel_next = row_index;
+    }
+
+    if (ui->disabled_depth == 0) {
+      if (response.hovered) {
+        press_row(ui, run, state, row_index);
+      }
+
+      var active: bool = state->active == row_index;
+      clicked = clicked || (active && ui->activate_id == run->id);
+      ringed = active && mythic_focus_ring_on(ui, run->id);
+    }
+  }
+
+  add_row_paint(ui, response, selected, ringed);
+
+  // the caller changes its selection after this returns, so run the pass again
+  if (clicked) {
+    mythic_request_repass(ui);
+  }
+
+  return clicked;
+}

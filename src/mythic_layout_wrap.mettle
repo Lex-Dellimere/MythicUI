@@ -1,0 +1,41 @@
+// wraps text once its width is known
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_paint";
+import "mythic_text";
+import "mythic_fonts";
+
+export fn mythic_lay_wrap_pass(node: MythicNode*, fonts: MythicFonts*, scale: float32) {
+  if (node->kind == MYTHIC_NODE_TEXT) {
+    if ((node->style.flags & MYTHIC_TEXT_WRAP) != 0 && fonts != 0 && node->text.length > 0
+        && node->rect.w < node->fit.x - 0.01) {
+      var sp: MythicTextSpec = mythic_paint_text_spec(scale, node->style);
+      sp.max_width = node->rect.w * scale + 0.5;
+      var layout: MythicTextLayout* =
+          mythic_text_layout_runs(fonts, sp, node->text, node->runs, node->run_count);
+
+      if (layout != 0) {
+        var lines: float32 = (float32)mythic_maxi(1, layout->line_count);
+        node->fit.y = lines * node->style.line_height;
+        node->minc.y = node->fit.y;
+      }
+    }
+
+    return;
+  }
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    mythic_lay_wrap_pass(child, fonts, scale);
+    child = child->next;
+  }
+
+  child = node->over;
+
+  while (child != 0) {
+    mythic_lay_wrap_pass(child, fonts, scale);
+    child = child->next;
+  }
+}

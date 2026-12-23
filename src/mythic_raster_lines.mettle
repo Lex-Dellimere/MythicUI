@@ -1,0 +1,196 @@
+// draws paths, filled and stroked
+import "mythic_types";
+import "mythic_raster_path";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+
+// adds the edges of the closed path that reach the box to the accumulator
+fn add_edges(accum: MythicAccum*, points: MythicVec2*, point_count: int32, pixels: MythicRectI) {
+  var left: float32 = (float32)pixels.x;
+  var top: float32 = (float32)pixels.y;
+  var bottom: float32 = (float32)(pixels.h - pixels.y);
+  var from: MythicVec2 = { x: points[0].x - left, y: points[0].y - top };
+
+  for i: int32 in 1..point_count + 1 {
+    var point: MythicVec2 = points[if (i < point_count) i else 0];
+    var to: MythicVec2 = { x: point.x - left, y: point.y - top };
+    var reaches: bool = (from.y > 0.0 || to.y > 0.0) && (from.y < bottom || to.y < bottom);
+
+    // a level edge adds nothing
+    if (from.y != to.y && reaches) {
+      mythic_r_acc_line(accum, from.x, from.y, to.x, to.y);
+    }
+
+    from = to;
+  }
+}
+
+// goes on two px at a time while the coverage stays, writing color unless alpha is 0
+fn skip_even(row: uint32*, changes: uint32*, from: int32, end: int32, two_pixels: uint64) -> int32 {
+  var column: int32 = from;
+
+  while (column + 1 < end && *(uint64*)(changes + (int64)column) == (uint64)0) {
+    if (two_pixels != (uint64)0) {
+      *(uint64*)(row + (int64)column) = two_pixels;
+    }
+
+    column = column + 2;
+  }
+
+  return column;
+}
+
+// fills one row from the changes of its coverage
+fn fill_path_row(row: uint32*, changes: float32*, pixel_width: int32, color: uint32) {
+  var strength: float32 = (float32)(color >> (uint32)24);
+  var pair: uint64 = (uint64)(color | (uint32)0xFF000000) * (uint64)0x100000001;
+  var bits: uint32* = (uint32*)changes;    // all 0 where the coverage stays as it was
+  var sum: float32 = 0.0;
+  var alpha: uint32 = 0;
+  var column: int32 = 0;
+
+  while (column < pixel_width) {
+    if (bits[column] != (uint32)0) {
+      sum = sum + changes[column];
+      alpha = (uint32)(int32)(strength * mythic_minf(mythic_absf(sum), 1.0) + 0.5);
+    } else if (alpha == (uint32)0 || alpha >= (uint32)255) {
+      column = skip_even(
+        row,
+        bits,
+        column,
+        pixel_width,
+        if (alpha != (uint32)0) pair else (uint64)0
+      );
+
+      if (column >= pixel_width) {
+        return;
+      }
+
+      if (bits[column] != (uint32)0) {
+        continue;
+      }
+    }
+
+    mythic_px_put_alpha(row + (int64)column, color, alpha);
+    column = column + 1;
+  }
+}
+
+export fn mythic_px_draw_path_fill(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*,
+  dl: MythicDrawList*
+) {
+  var width: int32 = pixels.w - pixels.x;
+  var height: int32 = pixels.h - pixels.y;
+  var accum: MythicAccum* = &renderer->acc;
+  mythic_r_acc_reset(accum, width, height);
+  add_edges(accum, &dl->points.data[(int64)command->first], command->count, pixels);
+
+  for line: int32 in 0..height {
+    var changes: float32* = accum->acc + (int64)line * (int64)accum->stride;
+    var row: uint32* = fb.px + (int64)(line + pixels.y) * (int64)fb.stride + (int64)pixels.x;
+    fill_path_row(row, changes, width, command->color);
+  }
+}
+
+fn seg_cov(
+  buf: float32*,
+  pixels: MythicRectI,
+  ax: float32,
+  ay: float32,
+  bx: float32,
+  by: float32,
+  hw: float32
+) {
+  var bw: int32 = pixels.w - pixels.x;
+  var x0: int32 = mythic_maxi(mythic_px_ifloor(mythic_minf(ax, bx) - hw - 1.0), pixels.x);
+  var x1: int32 = mythic_mini(mythic_px_iceil(mythic_maxf(ax, bx) + hw + 1.0), pixels.w);
+  var y0: int32 = mythic_maxi(mythic_px_ifloor(mythic_minf(ay, by) - hw - 1.0), pixels.y);
+  var y1: int32 = mythic_mini(mythic_px_iceil(mythic_maxf(ay, by) + hw + 1.0), pixels.h);
+  var dx: float32 = bx - ax;
+  var dy: float32 = by - ay;
+  var l2: float32 = dx * dx + dy * dy;
+  var il2: float32 = 0.0;
+
+  if (l2 > 0.0) {
+    il2 = 1.0 / l2;
+  }
+
+  for row: int32 in y0..y1 {
+    var py: float32 = (float32)row + 0.5 - ay;
+    var brow: float32* = buf + (int64)(row - pixels.y) * (int64)bw - (int64)pixels.x;
+
+    for column: int32 in x0..x1 {
+      var px: float32 = (float32)column + 0.5 - ax;
+      var share: float32 = mythic_px_clamp01((px * dx + py * dy) * il2);
+      var ex: float32 = px - share * dx;
+      var ey: float32 = py - share * dy;
+      var cv: float32 = hw + 0.5 - mythic_sqrtf(ex * ex + ey * ey);
+
+      if (cv > brow[column]) {
+        brow[column] = mythic_minf(cv, 1.0);
+      }
+    }
+  }
+}
+
+// coverage of the lines of a path. command->b cuts it after that length, 0 draws all of it
+fn cover_lines(cover: float32*, pixels: MythicRectI, command: MythicCmd*, points: MythicVec2*) {
+  var half: float32 = command->a * 0.5;
+  var left: float32 = command->b;
+  var limited: bool = left > 0.0;
+  var closed: bool = command->res == 1;
+  var line_count: int32 = if (closed) command->count else command->count - 1;
+
+  for i: int32 in 0..line_count {
+    var start: MythicVec2 = points[i];
+    var end: MythicVec2 = points[(i + 1) % command->count];
+    var across: float32 = end.x - start.x;
+    var down: float32 = end.y - start.y;
+    var length: float32 = if (limited) mythic_sqrtf(across * across + down * down) else 0.0;
+    var last: bool = limited && length > left;
+
+    if (last) {
+      end.x = start.x + across * (left / length);
+      end.y = start.y + down * (left / length);
+    }
+
+    seg_cov(cover, pixels, start.x, start.y, end.x, end.y, half);
+
+    if (last) {
+      return;
+    }
+
+    left = left - length;
+  }
+}
+
+export fn mythic_px_draw_path_stroke(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*,
+  dl: MythicDrawList*
+) {
+  var width: int32 = pixels.w - pixels.x;
+  var height: int32 = pixels.h - pixels.y;
+  var cover: float32* = renderer->cov;
+  memset((rawptr)cover, 0, (int64)width * (int64)height * 4);
+  cover_lines(cover, pixels, command, &dl->points.data[(int64)command->first]);
+  var strength: float32 = (float32)(command->color >> (uint32)24);
+
+  for line: int32 in 0..height {
+    var levels: float32* = cover + (int64)line * (int64)width;
+    var row: uint32* = fb.px + (int64)(line + pixels.y) * (int64)fb.stride + (int64)pixels.x;
+
+    for column: int32 in 0..width {
+      if (levels[column] > 0.0) {
+        var alpha: uint32 = (uint32)(int32)(strength * levels[column] + 0.5);
+        mythic_px_put_alpha(row + (int64)column, command->color, alpha);
+      }
+    }
+  }
+}

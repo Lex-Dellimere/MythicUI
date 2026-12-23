@@ -1,0 +1,137 @@
+// virtual keys as keys, letters and modifiers
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_w32_api";
+
+fn key_down(vk: int32) -> bool {
+  return (mythic_w32_GetKeyState(vk) & 0x8000) != 0;
+}
+
+export fn mythic_w32_cur_mods() -> int32 {
+  var mods: int32 = 0;
+
+  if (key_down(16)) {
+    mods = mods | MYTHIC_MOD_SHIFT;
+  }
+
+  if (key_down(17)) {
+    mods = mods | MYTHIC_MOD_CTRL;
+  }
+
+  if (key_down(18)) {
+    mods = mods | MYTHIC_MOD_ALT;
+  }
+
+  if (key_down(91) || key_down(92)) {
+    mods = mods | MYTHIC_MOD_SUPER;
+  }
+
+  return mods;
+}
+
+// virtual keys with their keys. those from 186 on are the signs of the American layout
+const KEY_COUNT: int32 = 28;
+const KEY_TABLE: int32[56] = [
+  12, MYTHIC_KEY_PAD_MIDDLE, 9, MYTHIC_KEY_TAB, 13, MYTHIC_KEY_ENTER, 27, MYTHIC_KEY_ESCAPE,
+  8, MYTHIC_KEY_BACKSPACE, 46, MYTHIC_KEY_DELETE, 37, MYTHIC_KEY_LEFT, 38, MYTHIC_KEY_UP,
+  39, MYTHIC_KEY_RIGHT, 40, MYTHIC_KEY_DOWN, 36, MYTHIC_KEY_HOME, 35, MYTHIC_KEY_END,
+  33, MYTHIC_KEY_PAGE_UP, 34, MYTHIC_KEY_PAGE_DOWN, 45, MYTHIC_KEY_INSERT, 32, MYTHIC_KEY_SPACE,
+  18, MYTHIC_KEY_ALT, 186, 59, 187, 61, 188, 44, 189, 45, 190, 46, 191, 47, 192, 96, 219, 91,
+  220, 92, 221, 93, 222, 39
+];
+
+export fn mythic_w32_vk_to_key(vk: int64) -> int32 {
+  var code: int32 = (int32)vk;
+
+  if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) {
+    return code;
+  }
+
+  if (code >= 112 && code <= 123) {
+    return MYTHIC_KEY_F1 + code - 112;
+  }
+
+  if (code >= 96 && code <= 105) {
+    return 48 + code - 96;
+  }
+
+  // * + , - . / of the number pad
+  if (code >= 106 && code <= 111) {
+    return code - 64;
+  }
+
+  for i: int32 in 0..KEY_COUNT {
+    if (KEY_TABLE[i * 2] == code) {
+      return KEY_TABLE[i * 2 + 1];
+    }
+  }
+
+  return 0;
+}
+
+// the number pad shares codes with the keys beside it. bit 24 is set for one of the two
+export fn mythic_w32_on_pad(vk: int64, lparam: int64) -> bool {
+  var extended: bool = ((lparam >> 24) & 1) != 0;
+
+  if (vk == 13) {
+    return extended;
+  }
+
+  if (vk == 12 || (vk >= 96 && vk <= 111)) {
+    return true;
+  }
+
+  return !extended && ((vk >= 33 && vk <= 40) || vk == 45 || vk == 46);
+}
+
+const KEEP_ACCENT: uint32 = 4;    // leaves an accent that waits for its letter alone
+
+// what a key types with the given keys held, 0 for nothing
+fn typed_by(vk: int64, lparam: int64, held: uint8*) -> uint32 {
+  var out: uint16[4];
+  var scan: uint32 = (uint32)((lparam >> 16) & 0xFF);
+  var count: int32 = mythic_w32_ToUnicode((uint32)vk, scan, held, &out[0], 4, KEEP_ACCENT);
+
+  if (count < 1 || out[0] < (uint16)32 || out[0] == (uint16)127) {
+    return 0;
+  }
+
+  if (count == 1) {
+    return (uint32)out[0];
+  }
+
+  if (out[0] < (uint16)0xD800 || out[0] >= (uint16)0xDC00) {
+    return 0;
+  }
+
+  return 0x10000 + (((uint32)out[0] - 0xD800) << 10) + ((uint32)out[1] - 0xDC00);
+}
+
+// what the key types without Ctrl and Alt, 0 when it comes as text
+export fn mythic_w32_letter_of(vk: int64, lparam: int64) -> uint32 {
+  var mods: int32 = mythic_w32_cur_mods() & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT);
+
+  if (mods == 0) {
+    return 0;
+  }
+
+  var held: uint8[256];
+  mythic_w32_GetKeyboardState(&held[0]);
+  // both together are AltGr
+  var altgr: bool = mods == (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT);
+
+  if (altgr && typed_by(vk, lparam, &held[0]) != 0) {
+    return 0;
+  }
+
+  for vk_held: int32 in 17..19 {
+    held[vk_held] = 0;
+  }
+
+  for vk_held: int32 in 162..166 {
+    held[vk_held] = 0;
+  }
+
+  return typed_by(vk, lparam, &held[0]);
+}

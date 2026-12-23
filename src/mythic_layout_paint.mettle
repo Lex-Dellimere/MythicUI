@@ -1,0 +1,150 @@
+// draws the node tree
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_paint";
+import "mythic_paint_runs";
+import "mythic_dl";
+
+fn paint_image(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  var rect: MythicRect = mythic_paint_dev_rect(painter, node->rect);
+  var part: MythicRect = { w: 1.0, h: 1.0 };
+  var img: MythicImage* = mythic_images_get(ui->images, node->image);
+
+  if (img != 0 && img->px != 0 && rect.w > 0.0 && rect.h > 0.0) {
+    var across: float32 = rect.w / (float32)img->w;
+    var down: float32 = rect.h / (float32)img->h;
+
+    if (node->image_fit == MYTHIC_IMAGE_INSIDE) {
+      var size: float32 = mythic_minf(across, down);
+      var width: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->w * size));
+      var height: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->h * size));
+      rect.x = rect.x + mythic_floorf((rect.w - width) / 2.0);
+      rect.y = rect.y + mythic_floorf((rect.h - height) / 2.0);
+      rect.w = width;
+      rect.h = height;
+    } else if (node->image_fit == MYTHIC_IMAGE_COVER) {
+      var size: float32 = mythic_maxf(across, down);
+      part.w = across / size;
+      part.h = down / size;
+      part.x = (1.0 - part.w) / 2.0;
+      part.y = (1.0 - part.h) / 2.0;
+    }
+  }
+
+  mythic_dl_image_part(painter->dl, rect, node->box.radius, node->image, painter->opacity, part);
+}
+
+fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  var box: MythicBox* = &node->box;
+  var saved: float32 = painter->opacity;
+  painter->opacity = node->opacity;
+
+  if (node->kind == MYTHIC_NODE_BOX) {
+    if ((box->shadow.color >> 24) != (uint32)0) {
+      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow);
+    }
+
+    if ((box->shadow2.color >> 24) != (uint32)0) {
+      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow2);
+    }
+
+    mythic_paint_fill(painter, node->rect, box->radius, box->bg);
+
+    if (box->border_width > 0.0) {
+      mythic_paint_stroke(painter, node->rect, box->radius, box->border_width, box->border_color);
+    }
+  } else if (node->kind == MYTHIC_NODE_TEXT && node->runs != 0) {
+    mythic_paint_text_runs_box(
+      painter,
+      node->rect,
+      node->text,
+      node->style,
+      node->color,
+      node->runs,
+      node->run_count
+    );
+  } else if (node->kind == MYTHIC_NODE_TEXT) {
+    if ((node->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
+      mythic_paint_text_box(painter, node->text, node->style, node->rect, node->color);
+    } else {
+      var tp: MythicVec2 = { x: node->rect.x, y: node->rect.y };
+      mythic_paint_text(painter, node->text, node->style, tp, node->color);
+    }
+  } else if (node->kind == MYTHIC_NODE_IMAGE) {
+    paint_image(ui, painter, node);
+  }
+
+  var mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void = node->paint;
+
+  if (mythic_paint_cb != 0) {
+    mythic_paint_cb(ui, painter, node->rect, node->paint_data);
+  }
+
+  painter->opacity = saved;
+
+  if (node->first == 0 && node->over == 0) {
+    return;
+  }
+
+  var clip: bool = box->clip && node->kind == MYTHIC_NODE_BOX;
+
+  if (clip) {
+    mythic_dl_push_clip(
+      painter->dl,
+      mythic_paint_dev_rect(painter, node->rect),
+      box->radius.tl * painter->scale
+    );
+  }
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    paint_node(ui, painter, child);
+    child = child->next;
+  }
+
+  child = node->over;
+
+  while (child != 0) {
+    paint_node(ui, painter, child);
+    child = child->next;
+  }
+
+  if (clip) {
+    mythic_dl_pop_clip(painter->dl);
+  }
+}
+
+/// background, then the tree in declaration order, then floating roots by z, unclipped
+export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
+  var corners: MythicCorners;
+  var bg: uint32 = mythic_paint_color(painter, mythic_theme(ui)->colors.bg_window);
+  var rect: MythicRect = {
+    x: 0.0,
+    y: 0.0,
+    w: mythic_ceilf(ui->size.x * painter->scale),
+    h: mythic_ceilf(ui->size.y * painter->scale)
+  };
+
+  if (ui->dev_w > 0) {
+    rect.w = (float32)ui->dev_w;
+    rect.h = (float32)ui->dev_h;
+  }
+
+  mythic_dl_fill(painter->dl, rect, corners, bg);
+  paint_node(ui, painter, ui->root);
+
+  if (ui->float_order == 0) {
+    return;
+  }
+
+  for i: int64 in 0..ui->floats.len {
+    var node: MythicNode* = ui->float_order[i];
+
+    if (!node->hidden) {
+      paint_node(ui, painter, node);
+    }
+  }
+}

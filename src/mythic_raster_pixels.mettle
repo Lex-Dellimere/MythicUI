@@ -1,0 +1,242 @@
+// writes and blends pixels, one, a row or a box at a time
+
+export const MYTHIC_PX_LANES: uint64 = 0x00FF00FF00FF00FF;
+export const MYTHIC_PX_LANE_HALF: uint64 = 0x0080008000800080;
+
+export fn mythic_px_blend1(
+  under_pixel: uint32,
+  paint_color: uint32,
+  paint_alpha: uint32
+) -> uint32 {
+  var ia: uint32 = (uint32)255 - paint_alpha;
+  var rb: uint32 = (paint_color & (uint32)0x00FF00FF) * paint_alpha
+      + (under_pixel & (uint32)0x00FF00FF) * ia +
+      (uint32)0x00800080;
+  rb = ((rb + ((rb >> (uint32)8) & (uint32)0x00FF00FF)) >> (uint32)8) & (uint32)0x00FF00FF;
+  var cag: uint32 = ((paint_color >> (uint32)8) & (uint32)0xFF) | (uint32)0x00FF0000;
+  var ag: uint32 = cag * paint_alpha + ((under_pixel >> (uint32)8) & (uint32)0x00FF00FF) * ia
+      + (uint32)0x00800080;
+  ag = ((ag + ((ag >> (uint32)8) & (uint32)0x00FF00FF)) >> (uint32)8) & (uint32)0x00FF00FF;
+
+  return rb | (ag << (uint32)8);
+}
+
+fn fill16(row: uint32*, cc: uint64) {
+  var lanes: uint64* = (uint64*)row;
+  lanes[0] = cc;
+  lanes[1] = cc;
+  lanes[2] = cc;
+  lanes[3] = cc;
+  lanes[4] = cc;
+  lanes[5] = cc;
+  lanes[6] = cc;
+  lanes[7] = cc;
+}
+
+export fn mythic_px_fill_box(
+  first_pixel: uint32*,
+  stride: int32,
+  pixel_width: int32,
+  pixel_height: int32,
+  paint_color: uint32
+) {
+  var cc: uint64 = (uint64)paint_color * (uint64)0x100000001;
+  var last: int64 = (int64)pixel_width - 16;
+  var row: uint32* = first_pixel;
+
+  for line: int32 in 0..pixel_height {
+    if (last >= 0) {
+      var i: int64 = 0;
+
+      while (i < last) {
+        fill16(row + i, cc);
+        i = i + 16;
+      }
+
+      fill16(row + last, cc);
+    } else {
+      for column: int32 in 0..pixel_width {
+        row[column] = paint_color;
+      }
+    }
+
+    row = row + (int64)stride;
+  }
+}
+
+// blends two pixels per uint64, with 0 < a < 255
+fn blend_box(
+  first_pixel: uint32*,
+  stride: int32,
+  pixel_width: int32,
+  pixel_height: int32,
+  paint_color: uint32,
+  paint_alpha: uint32
+) {
+  var lane_mask: uint64 = MYTHIC_PX_LANES;
+  var ia: uint64 = (uint64)((uint32)255 - paint_alpha);
+  var cc: uint64 = (uint64)(paint_color | (uint32)0xFF000000) * (uint64)0x100000001;
+  var crb: uint64 = (cc & lane_mask) * (uint64)paint_alpha + MYTHIC_PX_LANE_HALF;
+  var cag: uint64 = ((cc >> (uint64)8) & lane_mask) * (uint64)paint_alpha + MYTHIC_PX_LANE_HALF;
+  var pairs: int32 = pixel_width / 2;
+  var row: uint32* = first_pixel;
+
+  for line: int32 in 0..pixel_height {
+    var double_pixels: uint64* = (uint64*)row;
+
+    for i: int32 in 0..pairs {
+      var under: uint64 = double_pixels[i];
+      var rb: uint64 = crb + (under & lane_mask) * ia;
+      rb = ((rb + ((rb >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
+      var ag: uint64 = cag + ((under >> (uint64)8) & lane_mask) * ia;
+      ag = (ag + ((ag >> (uint64)8) & lane_mask)) & (uint64)0xFF00FF00FF00FF00;
+      double_pixels[i] = rb | ag;
+    }
+
+    if ((pixel_width & 1) != 0) {
+      var last: uint64 = (uint64)row[pixel_width - 1];
+      var erb: uint64 = crb + (last & lane_mask) * ia;
+      erb = ((erb + ((erb >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
+      var eag: uint64 = cag + ((last >> (uint64)8) & lane_mask) * ia;
+      eag = (eag + ((eag >> (uint64)8) & lane_mask)) & (uint64)0xFF00FF00FF00FF00;
+      row[pixel_width - 1] = (uint32)(erb | eag);
+    }
+
+    row = row + (int64)stride;
+  }
+}
+
+export fn mythic_px_span_box(
+  first_pixel: uint32*,
+  stride: int32,
+  pixel_width: int32,
+  pixel_height: int32,
+  paint_color: uint32,
+  paint_alpha: uint32
+) {
+  if (pixel_width <= 0 || pixel_height <= 0 || paint_alpha == (uint32)0) {
+    return;
+  }
+
+  if (paint_alpha >= (uint32)255) {
+    mythic_px_fill_box(
+      first_pixel,
+      stride,
+      pixel_width,
+      pixel_height,
+      paint_color | (uint32)0xFF000000
+    );
+  } else {
+    blend_box(first_pixel, stride, pixel_width, pixel_height, paint_color, paint_alpha);
+  }
+}
+
+// the color's four channels in 16-bit lanes, alpha forced to 255
+export fn mythic_px_color_lanes(paint_color: uint32) -> uint64 {
+  var bits: uint64 = (uint64)(paint_color | (uint32)0xFF000000);
+
+  return (bits | (bits << (uint64)24)) & MYTHIC_PX_LANES;
+}
+
+export fn mythic_px_ifloor(across: float32) -> int32 {
+  var whole: int32 = (int32)across;
+
+  if ((float32)whole > across) {
+    whole = whole - 1;
+  }
+
+  return whole;
+}
+
+export fn mythic_px_iceil(across: float32) -> int32 {
+  var whole: int32 = (int32)across;
+
+  if ((float32)whole < across) {
+    whole = whole + 1;
+  }
+
+  return whole;
+}
+
+export fn mythic_px_clamp01(across: float32) -> float32 {
+  if (across < 0.0) {
+    return 0.0;
+  }
+
+  if (across > 1.0) {
+    return 1.0;
+  }
+
+  return across;
+}
+
+export fn mythic_px_put_cov(pixel: uint32*, cov: float32, ca: float32, color: uint32) {
+  if (cov <= 0.0) {
+    return;
+  }
+
+  var alpha: uint32 = (uint32)(int32)(ca * cov + 0.5);
+
+  if (alpha >= (uint32)255) {
+    *pixel = color | (uint32)0xFF000000;
+  } else if (alpha > (uint32)0) {
+    *pixel = mythic_px_blend1(*pixel, color, alpha);
+  }
+}
+
+// source-over of premultiplied over_pixel scaled by cover_level (0..256) onto premultiplied
+// under_pixel
+export fn mythic_px_blend_pm(
+  under_pixel: uint32,
+  over_pixel: uint32,
+  cover_level: uint32
+) -> uint32 {
+  var mask: uint32 = (uint32)0x00FF00FF;
+  var srb: uint32 = (((over_pixel & mask) * cover_level) >> (uint32)8) & mask;
+  var sag: uint32 = ((((over_pixel >> (uint32)8) & mask) * cover_level) >> (uint32)8) & mask;
+  var ia: uint32 = (uint32)255 - (sag >> (uint32)16);
+  var low: uint32 = (under_pixel & mask) * ia + (uint32)0x00800080;
+  low = ((low + ((low >> (uint32)8) & mask)) >> (uint32)8) & mask;
+  var high: uint32 = ((under_pixel >> (uint32)8) & mask) * ia + (uint32)0x00800080;
+  high = ((high + ((high >> (uint32)8) & mask)) >> (uint32)8) & mask;
+
+  return (srb + low) | ((sag + high) << (uint32)8);
+}
+
+export fn mythic_px_premul(paint_color: uint32) -> uint32 {
+  var alpha: uint32 = paint_color >> (uint32)24;
+  var mask: uint32 = (uint32)0x00FF00FF;
+  var rb: uint32 = (paint_color & mask) * alpha + (uint32)0x00800080;
+  rb = ((rb + ((rb >> (uint32)8) & mask)) >> (uint32)8) & mask;
+  var green: uint32 = ((paint_color >> (uint32)8) & (uint32)255) * alpha + (uint32)128;
+  green = (green + (green >> (uint32)8)) >> (uint32)8;
+
+  return (alpha << (uint32)24) | rb | (green << (uint32)8);
+}
+
+// 4x4 ordered-dither thresholds in (-0.5, 0.5).
+export fn mythic_px_bayer(pixel_column: int32, pixel_row: int32) -> float32 {
+  var matrix: int32[16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+  return ((float32)matrix[(pixel_row & 3) * 4 + (pixel_column & 3)] + 0.5) / 16.0 - 0.5;
+}
+
+export fn mythic_px_bilerp(from_pixel: uint32, to_pixel: uint32, blend_level: uint32) -> uint32 {
+  var mask: uint32 = (uint32)0x00FF00FF;
+  var rest: uint32 = (uint32)256 - blend_level;
+  var rb: uint32 =
+      (((from_pixel & mask) * rest + (to_pixel & mask) * blend_level) >> (uint32)8) & mask;
+  var ag: uint32 =
+      ((((from_pixel >> (uint32)8) & mask) * rest
+          + ((to_pixel >> (uint32)8) & mask) * blend_level) >> (uint32)8) & mask;
+
+  return rb | (ag << (uint32)8);
+}
+
+export fn mythic_px_put_alpha(pixel: uint32*, color: uint32, alpha: uint32) {
+  if (alpha >= (uint32)255) {
+    *pixel = color | (uint32)0xFF000000;
+  } else if (alpha > (uint32)0) {
+    *pixel = mythic_px_blend1(*pixel, color, alpha);
+  }
+}

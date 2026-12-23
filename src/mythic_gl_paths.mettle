@@ -1,0 +1,348 @@
+// coverage of paths, made on the processor and kept as sprites
+import "std/mem";
+import "std/io";
+import "glint/glint";
+import "mythic_types";
+import "mythic_glyph";
+import "mythic_raster_path";
+import "mythic_gl_state";
+import "mythic_gl_quads";
+import "mythic_raster_pixels";
+
+fn path_alloc(
+  renderer: MythicGLRenderer*,
+  pixel_width: int32,
+  pixel_height: int32,
+  ox: int32*,
+  oy: int32*
+) -> bool {
+  var atlas_size: int32 = MYTHIC_GL_PATH_ATLAS;
+
+  if (pixel_width > atlas_size || pixel_height > atlas_size) {
+    return false;
+  }
+
+  var best: int64 = -1;
+  var best_h: int32 = 100000;
+
+  for shelf: int64 in 0..renderer->path_shelves.len {
+    var sh: MythicAtlasShelf* = &renderer->path_shelves.data[shelf];
+
+    if (sh->h >= pixel_height && sh->h <= pixel_height + pixel_height / 4 + 2
+        && sh->x + pixel_width <= atlas_size && sh->h < best_h) {
+      best = shelf;
+      best_h = sh->h;
+    }
+  }
+
+  if (best < 0 && renderer->path_next_y + pixel_height <= atlas_size) {
+    var ns: MythicAtlasShelf = { y: renderer->path_next_y, h: pixel_height, x: 0 };
+    mythic_vec_push<MythicAtlasShelf>(&renderer->path_shelves, ns);
+    renderer->path_next_y = renderer->path_next_y + pixel_height;
+    best = renderer->path_shelves.len - 1;
+  }
+
+  if (best < 0) {
+    return false;
+  }
+
+  var sh2: MythicAtlasShelf* = &renderer->path_shelves.data[best];
+  *ox = sh2->x;
+  *oy = sh2->y;
+  sh2->x = sh2->x + pixel_width;
+
+  return true;
+}
+
+export fn mythic_gl_path_reset(renderer: MythicGLRenderer*) {
+  mythic_map_clear<MythicGlPathEnt>(&renderer->path_map);
+  mythic_vec_clear<MythicAtlasShelf>(&renderer->path_shelves);
+  renderer->path_next_y = 0;
+}
+
+// capsule coverage of one stroke segment, union by max (seg_cov in mythic_raster)
+fn seg_cov(
+  buf: float32*,
+  bw: int32,
+  bh: int32,
+  ax: float32,
+  ay: float32,
+  bx: float32,
+  by: float32,
+  hw: float32
+) {
+  var x0: int32 = mythic_maxi(mythic_px_ifloor(mythic_minf(ax, bx) - hw - 1.0), 0);
+  var x1: int32 = mythic_mini(mythic_px_iceil(mythic_maxf(ax, bx) + hw + 1.0), bw);
+  var y0: int32 = mythic_maxi(mythic_px_ifloor(mythic_minf(ay, by) - hw - 1.0), 0);
+  var y1: int32 = mythic_mini(mythic_px_iceil(mythic_maxf(ay, by) + hw + 1.0), bh);
+  var dx: float32 = bx - ax;
+  var dy: float32 = by - ay;
+  var l2: float32 = dx * dx + dy * dy;
+  var il2: float32 = 0.0;
+
+  if (l2 > 0.0) {
+    il2 = 1.0 / l2;
+  }
+
+  for row: int32 in y0..y1 {
+    var py: float32 = (float32)row + 0.5 - ay;
+    var brow: float32* = buf + (int64)row * (int64)bw;
+
+    for column: int32 in x0..x1 {
+      var px: float32 = (float32)column + 0.5 - ax;
+      var share: float32 = mythic_px_clamp01((px * dx + py * dy) * il2);
+      var ex: float32 = px - share * dx;
+      var ey: float32 = py - share * dy;
+      var cv: float32 = hw + 0.5 - mythic_sqrtf(ex * ex + ey * ey);
+
+      if (cv > brow[column]) {
+        brow[column] = mythic_minf(cv, 1.0);
+      }
+    }
+  }
+}
+
+// 4 spare floats in front: a rounding step can write just before the first one
+fn reserve_changes(renderer: MythicGLRenderer*, float_count: int64) {
+  var accum: MythicAccum* = &renderer->acc;
+
+  if (float_count <= accum->cap) {
+    return;
+  }
+
+  free((rawptr)renderer->acc_base);
+  accum->cap = if (float_count < 2048) (int64)4096 else float_count * 2;
+  renderer->acc_base = (float32*)mythic_malloc((accum->cap + 4) * 4);
+  accum->acc = renderer->acc_base + (int64)4;
+}
+
+// turns the changes of each row into coverage, in place
+fn sum_changes(accum: MythicAccum*, pixel_width: int32, pixel_height: int32) {
+  for line: int32 in 0..pixel_height {
+    var row: float32* = accum->acc + (int64)line * (int64)accum->stride;
+    var sum: float32 = 0.0;
+
+    for column: int32 in 0..pixel_width {
+      sum = sum + row[column];
+      row[column] = mythic_minf(mythic_absf(sum), 1.0);
+    }
+  }
+}
+
+fn moved_by(point: MythicVec2, x0: int32, y0: int32) -> MythicVec2 {
+  var moved: MythicVec2 = { x: point.x - (float32)x0, y: point.y - (float32)y0 };
+
+  return moved;
+}
+
+fn fill_cov(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  points: MythicVec2*,
+  box: MythicRectI,
+  stride: int32*
+) -> float32* {
+  var accum: MythicAccum* = &renderer->acc;
+  reserve_changes(renderer, (int64)(box.w + 2) * (int64)(box.h + 1));
+  mythic_r_acc_reset(accum, box.w, box.h);
+
+  for i: int32 in 0..command->count {
+    var start: MythicVec2 = moved_by(points[i], box.x, box.y);
+    var end: MythicVec2 = moved_by(points[(i + 1) % command->count], box.x, box.y);
+    mythic_r_acc_line(accum, start.x, start.y, end.x, end.y);
+  }
+
+  sum_changes(accum, box.w, box.h);
+  *stride = accum->stride;
+
+  return accum->acc;
+}
+
+// a line of a path that is cut after a length, 0 for one that is not
+fn cut_line(start: MythicVec2, end: MythicVec2, length: float32, left: float32) -> MythicVec2 {
+  if (length <= left || length <= 0.0) {
+    return end;
+  }
+
+  var share: float32 = left / length;
+  var cut: MythicVec2 = {
+    x: start.x + (end.x - start.x) * share,
+    y: start.y + (end.y - start.y) * share
+  };
+
+  return cut;
+}
+
+fn stroke_cov(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  points: MythicVec2*,
+  box: MythicRectI
+) -> float32* {
+  var need: int64 = (int64)box.w * (int64)box.h;
+  var left: float32 = command->b;
+  var limited: bool = left > 0.0;
+  var closed: bool = command->res == 1;
+  var line_count: int32 = if (closed) command->count else command->count - 1;
+
+  if (need > renderer->path_cap) {
+    free((rawptr)renderer->path_buf);
+    renderer->path_cap = need * 2;
+    renderer->path_buf = (float32*)mythic_malloc(renderer->path_cap * 4);
+  }
+
+  var cover: float32* = renderer->path_buf;
+  memset((rawptr)cover, 0, need * 4);
+
+  for i: int32 in 0..line_count {
+    var start: MythicVec2 = points[i];
+    var end: MythicVec2 = points[(i + 1) % command->count];
+    var across: float32 = end.x - start.x;
+    var down: float32 = end.y - start.y;
+    var length: float32 = if (limited) mythic_sqrtf(across * across + down * down) else 0.0;
+
+    if (limited) {
+      end = cut_line(start, end, length, left);
+    }
+
+    var from: MythicVec2 = moved_by(start, box.x, box.y);
+    var to: MythicVec2 = moved_by(end, box.x, box.y);
+    seg_cov(cover, box.w, box.h, from.x, from.y, to.x, to.y, command->a * 0.5);
+
+    if (limited && length > left) {
+      return cover;
+    }
+
+    left = left - length;
+  }
+
+  return cover;
+}
+
+// coverage of a path over the device rect of that size at x0, y0. returns rows of *stride floats,
+// valid until the next call
+export fn mythic_gl_path_cov(
+  renderer: MythicGLRenderer*,
+  dl: MythicDrawList*,
+  command: MythicCmd*,
+  x0: int32,
+  y0: int32,
+  pixel_width: int32,
+  pixel_height: int32,
+  stride: int32*
+) -> float32* {
+  var points: MythicVec2* = &dl->points.data[(int64)command->first];
+  var box: MythicRectI = { x: x0, y: y0, w: pixel_width, h: pixel_height };
+
+  if (command->kind == MYTHIC_CMD_PATH_FILL) {
+    return fill_cov(renderer, command, points, box, stride);
+  }
+
+  *stride = pixel_width;
+
+  return stroke_cov(renderer, command, points, box);
+}
+
+export fn mythic_gl_path_upload(
+  renderer: MythicGLRenderer*,
+  pixel_column: int32,
+  pixel_row: int32,
+  pixel_width: int32,
+  pixel_height: int32,
+  data: float32*,
+  stride: int32
+) {
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+  glTexSubImage2D(
+    GL_TEXTURE_2D,
+    0,
+    pixel_column,
+    pixel_row,
+    pixel_width,
+    pixel_height,
+    GL_RED,
+    GL_FLOAT,
+    (rawptr)data
+  );
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  renderer->path_uploads = renderer->path_uploads + 1;
+}
+
+// 1/4096 px steps, since a whole-pixel move can change a float's last bit
+fn qbits(value: float32) -> uint64 {
+  return (uint64)(uint32)(int32)mythic_roundf(value * 4096.0);
+}
+
+// coverage of a whole path, cached by its geometry relative to its box, so a path moved by
+// whole pixels keeps its sprite. False when the atlas is full (path_full is set).
+export fn mythic_gl_path_sprite(
+  renderer: MythicGLRenderer*,
+  dl: MythicDrawList*,
+  command: MythicCmd*,
+  pixels: MythicRectI,
+  ox: int32*,
+  oy: int32*
+) -> bool {
+  var width: int32 = pixels.w - pixels.x;
+  var height: int32 = pixels.h - pixels.y;
+  var fx: float32 = (float32)pixels.x;
+  var fy: float32 = (float32)pixels.y;
+  var pts: MythicVec2* = &dl->points.data[(int64)command->first];
+  var count: int32 = command->count;
+  var key: uint64 =
+      mythic_hash_u64(
+        (uint64)command->kind,
+        ((uint64)(uint32)width << (uint64)32) | (uint64)(uint32)height
+      );
+  key = mythic_hash_u64(
+    key,
+    (mythic_gl_fbits(command->a) << (uint64)32) | mythic_gl_fbits(command->b)
+  );
+  key = mythic_hash_u64(key, ((uint64)(uint32)command->res << (uint64)32) | (uint64)(uint32)count);
+
+  for i: int32 in 0..count {
+    key = mythic_hash_u64(key, (qbits(pts[i].x - fx) << (uint64)32) | qbits(pts[i].y - fy));
+  }
+
+  key = key | (uint64)1;
+  var hit: MythicGlPathEnt* = mythic_map_get<MythicGlPathEnt>(&renderer->path_map, key, false);
+
+  if (hit != 0) {
+    *ox = hit->x;
+    *oy = hit->y;
+
+    return true;
+  }
+
+  var ax: int32 = 0;
+  var ay: int32 = 0;
+
+  if (!path_alloc(renderer, width, height, &ax, &ay)) {
+    renderer->path_full = true;
+
+    return false;
+  }
+
+  var stride: int32 = 0;
+  var data: float32* = mythic_gl_path_cov(
+    renderer,
+    dl,
+    command,
+    pixels.x,
+    pixels.y,
+    width,
+    height,
+    &stride
+  );
+  glActiveTexture(GL_TEXTURE0 + (uint32)1);
+  glBindTexture(GL_TEXTURE_2D, renderer->tex_paths);
+  mythic_gl_path_upload(renderer, ax, ay, width, height, data, stride);
+  var slot: MythicGlPathEnt* = mythic_map_get<MythicGlPathEnt>(&renderer->path_map, key, true);
+  slot->x = ax;
+  slot->y = ay;
+  *ox = ax;
+  *oy = ay;
+
+  return true;
+}

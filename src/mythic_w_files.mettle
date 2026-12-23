@@ -9,6 +9,7 @@ import "mythic_layout";
 import "mythic_w_basic";
 import "mythic_w_dialog";
 import "mythic_w_scroll";
+import "mythic_w_list";
 import "mythic_w_text_input";
 
 export const MYTHIC_FILE_OPEN: int32 = 0;

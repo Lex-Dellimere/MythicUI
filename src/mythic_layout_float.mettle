@@ -1,0 +1,265 @@
+// sizes and places floating boxes
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_layout_axis";
+import "mythic_layout_size";
+import "mythic_layout_wrap";
+import "mythic_layout_place";
+
+// a floating root's size along ax, sized like an overlay child against the window less the margin
+fn float_size(node: MythicNode*, ax: int32, win: float32) {
+  var size: MythicSize = mythic_lay_sz(node, ax);
+  var wanted: float32 = mythic_lay_fitv(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    wanted = size.value;
+  } else if (size.mode == MYTHIC_PERCENT) {
+    wanted = size.value * win;
+  } else if (size.mode == MYTHIC_GROW) {
+    wanted = win;
+  }
+
+  wanted = mythic_lay_clamp_sz(size, wanted);
+  var room: float32 = win - 2.0 * mythic_maxf(0.0, node->box.floating.clamp_margin);
+  mythic_lay_set_len(node, ax, mythic_maxf(0.0, mythic_minf(wanted, room)));
+}
+
+// anchor a of r (3x3 grid, 0 top left to 8 bottom right) as a fraction of its size
+fn anchor_fx(anchor_kind: int32) -> float32 {
+  return (float32)(anchor_kind % 3) / 2.0;
+}
+
+fn anchor_fy(anchor_kind: int32) -> float32 {
+  return (float32)(anchor_kind / 3) / 2.0;
+}
+
+// top-left of a width x height box placed with its self anchor on the target anchor of rect, plus d
+fn place(
+  rect: MythicRect,
+  ta: int32,
+  sa: int32,
+  dx: float32,
+  dy: float32,
+  width: float32,
+  height: float32
+) -> MythicVec2 {
+  var point: MythicVec2 = {
+    x: rect.x + rect.w * anchor_fx(ta) - width * anchor_fx(sa) + dx,
+    y: rect.y + rect.h * anchor_fy(ta) - height * anchor_fy(sa) + dy
+  };
+
+  return point;
+}
+
+fn flip_anchor(anchor_kind: int32) -> int32 {
+  return (2 - anchor_kind / 3) * 3 + anchor_kind % 3;
+}
+
+fn mirror_anchor(anchor_kind: int32) -> int32 {
+  return anchor_kind / 3 * 3 + 2 - anchor_kind % 3;
+}
+
+// how far [down, down + height] sticks out of [lo, hi]
+fn overflow(down: float32, height: float32, lo: float32, hi: float32) -> float32 {
+  return mythic_maxf(0.0, lo - down) + mythic_maxf(0.0, down + height - hi);
+}
+
+fn in_hidden_root(node: MythicNode*) -> bool {
+  var above: MythicNode* = node->parent;
+
+  while (above != 0) {
+    if (above->hidden) {
+      return true;
+    }
+
+    above = above->parent;
+  }
+
+  return false;
+}
+
+// the node with an id in the main tree or in a floating root before this one, 0 for none
+fn find_target(ui: MythicUi*, node: MythicNode*, id: uint64) -> MythicNode* {
+  if (id == 0) {
+    return 0;
+  }
+
+  var found: MythicNode* = mythic_lay_find_id(ui->root, id);
+  var i: int64 = 0;
+
+  while (found == 0 && i < ui->floats.len && ui->floats.data[i] != node) {
+    if (!ui->floats.data[i]->hidden) {
+      found = mythic_lay_find_id(ui->floats.data[i], id);
+    }
+
+    i = i + 1;
+  }
+
+  return found;
+}
+
+// what a floating box is placed against. false when its element is not there
+fn attach_rect(ui: MythicUi*, node: MythicNode*, rect: MythicRect*) -> bool {
+  var float: MythicFloat* = &node->box.floating;
+  *rect = ui->root->rect;
+
+  if (float->attach == MYTHIC_ATTACH_PARENT) {
+    *rect = node->parent->rect;
+  } else if (float->attach == MYTHIC_ATTACH_RECT) {
+    *rect = float->rect;
+  } else if (float->attach == MYTHIC_ATTACH_ELEMENT) {
+    var target: MythicNode* = find_target(ui, node, float->target);
+
+    if (target == 0) {
+      return false;
+    }
+
+    // one that is cut by a scroll view counts with the part that shows
+    var seen: MythicRect = mythic_lay_isect(target->rect, target->clip);
+    *rect = if (seen.w > 0.0 && seen.h > 0.0) seen else target->rect;
+  }
+
+  return true;
+}
+
+fn size_float(ui: MythicUi*, node: MythicNode*, sc: float32) {
+  mythic_lay_fit_pass(node, 0);
+  float_size(node, 0, ui->root->rect.w);
+  mythic_lay_resolve_pass(node, 0);
+  mythic_lay_wrap_pass(node, ui->fonts, sc);
+  mythic_lay_fit_pass(node, 1);
+  float_size(node, 1, ui->root->rect.h);
+  mythic_lay_resolve_pass(node, 1);
+}
+
+// moves a box that sticks out above or below to the other side of its target, when less of it
+// sticks out there. float_shift turns with it
+fn flip_vertical(
+  node: MythicNode*,
+  rect: MythicRect,
+  inside: MythicRect,
+  at: MythicVec2
+) -> MythicVec2 {
+  var float: MythicFloat* = &node->box.floating;
+  var shift: float32 = node->float_shift;
+  var chosen: MythicVec2 = at;
+  var out: float32 = overflow(at.y, node->rect.h, inside.y, inside.y + inside.h);
+
+  if (float->flip_y && out > 0.0) {
+    var other: MythicVec2 = place(
+      rect,
+      flip_anchor(float->target_anchor),
+      flip_anchor(float->self_anchor),
+      float->dx,
+      -float->dy,
+      node->rect.w,
+      node->rect.h
+    );
+
+    if (overflow(other.y, node->rect.h, inside.y, inside.y + inside.h) < out) {
+      chosen = other;
+      shift = -shift;
+    }
+  }
+
+  chosen.y = chosen.y + shift;
+
+  return chosen;
+}
+
+fn flip_sideways(
+  node: MythicNode*,
+  rect: MythicRect,
+  inside: MythicRect,
+  across: float32
+) -> float32 {
+  var float: MythicFloat* = &node->box.floating;
+  var width: float32 = node->rect.w;
+  var other: float32 = place(
+    rect,
+    mirror_anchor(float->target_anchor),
+    mirror_anchor(float->self_anchor),
+    -float->dx,
+    float->dy,
+    width,
+    node->rect.h
+  ).x;
+  var out: float32 = overflow(across, width, inside.x, inside.x + inside.w);
+  var better: bool = overflow(other, width, inside.x, inside.x + inside.w) < out;
+
+  return if (float->flip_x && better) other else across;
+}
+
+fn place_float(node: MythicNode*, rect: MythicRect, inside: MythicRect) {
+  var float: MythicFloat* = &node->box.floating;
+  var width: float32 = node->rect.w;
+  var height: float32 = node->rect.h;
+  var at: MythicVec2 = place(
+    rect,
+    float->target_anchor,
+    float->self_anchor,
+    float->dx,
+    float->dy,
+    width,
+    height
+  );
+  at = flip_vertical(node, rect, inside, at);
+  at.x = flip_sideways(node, rect, inside, at.x);
+
+  // a box larger than the window sticks to the near edge
+  node->rect.x = mythic_maxf(inside.x, mythic_minf(at.x, inside.x + inside.w - width));
+  node->rect.y = mythic_maxf(inside.y, mythic_minf(at.y, inside.y + inside.h - height));
+}
+
+export fn mythic_lay_float_lay(ui: MythicUi*, node: MythicNode*, sc: float32) {
+  var rect: MythicRect;
+
+  if (in_hidden_root(node) || !attach_rect(ui, node, &rect)) {
+    node->hidden = true;
+
+    return;
+  }
+
+  if (node->box.floating.match_width) {
+    node->box.width.min = mythic_maxf(node->box.width.min, rect.w);
+  }
+
+  size_float(ui, node, sc);
+  var window: MythicRect = ui->root->rect;
+  var margin: float32 = mythic_maxf(0.0, node->box.floating.clamp_margin);
+  var inside: MythicRect = {
+    x: window.x + margin,
+    y: window.y + margin,
+    w: window.w - 2.0 * margin,
+    h: window.h - 2.0 * margin
+  };
+  place_float(node, rect, inside);
+  node->clip = window;
+  mythic_lay_position_pass(node);
+}
+
+// floating roots by z, then declaration order, by insertion sort since lists are short
+export fn mythic_lay_float_sort(ui: MythicUi*) {
+  var count: int64 = ui->floats.len;
+
+  if (count == 0) {
+    return;
+  }
+
+  var node: MythicNode** = (MythicNode**)mythic_arena_alloc(ui->arena, count * 8);
+
+  for i: int64 in 0..count {
+    var moved: MythicNode* = ui->floats.data[i];
+    var j: int64 = i;
+
+    while (j > 0 && node[j - 1]->box.floating.z > moved->box.floating.z) {
+      node[j] = node[j - 1];
+      j = j - 1;
+    }
+
+    node[j] = moved;
+  }
+
+  ui->float_order = node;
+}

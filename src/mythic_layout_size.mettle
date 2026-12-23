@@ -1,0 +1,348 @@
+// the size of each node: what it needs, then what it gets
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_layout_axis";
+
+export fn mythic_lay_fit_pass(node: MythicNode*, ax: int32) {
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    mythic_lay_fit_pass(child, ax);
+    child = child->next;
+  }
+
+  child = node->over;
+
+  while (child != 0) {
+    mythic_lay_fit_pass(child, ax);
+    child = child->next;
+  }
+
+  if (node->kind == MYTHIC_NODE_TEXT) {
+    return;
+  }
+
+  if (node->kind != MYTHIC_NODE_BOX) {
+    mythic_lay_set_fit(node, ax, 0.0, 0.0);
+
+    return;
+  }
+
+  var content: float32 = 0.0;
+  var mn: float32 = 0.0;
+  var along: bool = mythic_lay_main_ax(node) == ax;
+  var stacks: bool = ax == 0 && node->stack_below > 0.0;
+  var children: int32 = 0;
+  child = node->first;
+
+  while (child != 0) {
+    var preferred: float32 = mythic_lay_pref(child, ax);
+    var least: float32 = mythic_lay_cmin(child, ax);
+
+    if (along) {
+      content = content + preferred;
+      mn = if (stacks) mythic_maxf(mn, least) else mn + least;
+    } else {
+      content = mythic_maxf(content, preferred);
+      mn = mythic_maxf(mn, least);
+    }
+
+    children = children + 1;
+    child = child->next;
+  }
+
+  if (along && children > 1) {
+    content = content + node->box.gap * (float32)(children - 1);
+
+    if (!stacks) {
+      mn = mn + node->box.gap * (float32)(children - 1);
+    }
+  }
+
+  var pads: float32 = mythic_lay_pad0(node, ax) + mythic_lay_pad1(node, ax);
+
+  // clipping containers can shrink below their content
+  if (node->box.clip || node->box.scroll_x || node->box.scroll_y) {
+    mn = 0.0;
+  }
+
+  mythic_lay_set_fit(node, ax, content + pads, mn + pads);
+}
+
+// overlay children are sized against the whole node, outside the flow
+fn resolve_over(node: MythicNode*, ax: int32) {
+  var child: MythicNode* = node->over;
+
+  while (child != 0) {
+    var size: MythicSize = mythic_lay_sz(child, ax);
+    var wanted: float32 = mythic_lay_fitv(child, ax);
+
+    if (size.mode == MYTHIC_FIXED) {
+      wanted = size.value;
+    } else if (size.mode == MYTHIC_PERCENT) {
+      wanted = size.value * mythic_lay_len(node, ax);
+    } else if (size.mode == MYTHIC_GROW) {
+      wanted = mythic_lay_len(node, ax);
+    }
+
+    mythic_lay_set_len(child, ax, mythic_lay_clamp_sz(size, wanted));
+    mythic_lay_resolve_pass(child, ax);
+    child = child->next;
+  }
+}
+
+// the width is known here and the heights are not yet, so no second pass is needed
+fn stack_narrow(node: MythicNode*) {
+  if (node->box.dir != MYTHIC_DIR_ROW || node->rect.w >= node->stack_below) {
+    return;
+  }
+
+  node->box.dir = MYTHIC_DIR_COLUMN;
+  node->box.gap = MYTHIC_LAY_STACK_GAP;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    child->box.align_x = MYTHIC_ALIGN_START;
+    child = child->next;
+  }
+}
+
+// the length a child asks for, in room px of its parent
+fn asked_len(child: MythicNode*, ax: int32, room: float32) -> float32 {
+  var size: MythicSize = mythic_lay_sz(child, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    return size.value;
+  }
+
+  return if (size.mode == MYTHIC_PERCENT) size.value * room else mythic_lay_fitv(child, ax);
+}
+
+// across the children, grow fills the room and fit shrinks to it, both down to the least length
+fn resolve_across(node: MythicNode*, ax: int32, room: float32) {
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    var size: MythicSize = mythic_lay_sz(child, ax);
+    var wanted: float32 = asked_len(child, ax, room);
+
+    if (size.mode == MYTHIC_GROW) {
+      wanted = mythic_maxf(room, mythic_lay_cmin(child, ax));
+    } else if (size.mode != MYTHIC_FIXED && size.mode != MYTHIC_PERCENT) {
+      wanted = mythic_maxf(mythic_minf(wanted, room), mythic_lay_cmin(child, ax));
+    }
+
+    mythic_lay_set_len(child, ax, mythic_lay_clamp_sz(size, wanted));
+    child = child->next;
+  }
+}
+
+export fn mythic_lay_gaps_of(node: MythicNode*) -> float32 {
+  var children: int32 = 0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    children = children + 1;
+    child = child->next;
+  }
+
+  return if (children > 1) node->box.gap * (float32)(children - 1) else 0.0;
+}
+
+// sets the length of all children that do not grow and returns their sum
+fn resolve_settled(node: MythicNode*, ax: int32, room: float32) -> float32 {
+  var used: float32 = 0.0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    if (mythic_lay_sz(child, ax).mode == MYTHIC_GROW) {
+      child->frozen = false;
+    } else {
+      var wanted: float32 = mythic_lay_clamp_sz(
+        mythic_lay_sz(child, ax),
+        asked_len(child, ax, room)
+      );
+      mythic_lay_set_len(child, ax, wanted);
+      used = used + wanted;
+    }
+
+    child = child->next;
+  }
+
+  return used;
+}
+
+fn may_grow(child: MythicNode*, ax: int32) -> bool {
+  return mythic_lay_sz(child, ax).mode == MYTHIC_GROW && !child->frozen;
+}
+
+fn growing_weight(node: MythicNode*, ax: int32) -> float32 {
+  var sum: float32 = 0.0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    if (may_grow(child, ax)) {
+      sum = sum + mythic_lay_weight(child, ax);
+    }
+
+    child = child->next;
+  }
+
+  return sum;
+}
+
+// freezes the children whose share is below their least or over their most length, and returns the
+// space they take
+fn freeze_children(node: MythicNode*, ax: int32, free: float32, weights: float32) -> float32 {
+  var taken: float32 = 0.0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    if (may_grow(child, ax)) {
+      var size: MythicSize = mythic_lay_sz(child, ax);
+      var share: float32 = mythic_maxf(0.0, free - taken) * mythic_lay_weight(child, ax) / weights;
+      var least: float32 = mythic_maxf(mythic_lay_fitv(child, ax), size.min);
+      var over: bool = size.max > 0.0 && share > size.max;
+
+      if (share < least || over) {
+        var length: float32 = if (share < least) least else size.max;
+        mythic_lay_set_len(child, ax, length);
+        child->frozen = true;
+        taken = taken + length;
+      }
+    }
+
+    child = child->next;
+  }
+
+  return taken;
+}
+
+// shares free space by mythic_lay_weight. a child that hits its least or most length is frozen
+// there and the rest is shared again
+fn share_growth(node: MythicNode*, ax: int32, free_space: float32) {
+  var free: float32 = free_space;
+
+  for round: int32 in 0..8 {
+    var weights: float32 = growing_weight(node, ax);
+
+    if (weights <= 0.0) {
+      return;
+    }
+
+    var taken: float32 = freeze_children(node, ax, free, weights);
+
+    if (taken > 0.0) {
+      free = free - taken;
+      continue;
+    }
+
+    var child: MythicNode* = node->first;
+
+    while (child != 0) {
+      if (may_grow(child, ax)) {
+        mythic_lay_set_len(
+          child,
+          ax,
+          mythic_maxf(0.0, free) * mythic_lay_weight(child, ax) / weights
+        );
+      }
+
+      child = child->next;
+    }
+
+    return;
+  }
+}
+
+// takes what is too long from the children in proportion to what each has above its least length,
+// so none passes that and one round is exact
+fn shrink_children(node: MythicNode*, ax: int32, room: float32) {
+  var total: float32 = mythic_lay_gaps_of(node);
+  var spare: float32 = 0.0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    var length: float32 = mythic_lay_len(child, ax);
+    total = total + length;
+
+    if (mythic_lay_shrinkable(child, ax)) {
+      spare = spare + mythic_maxf(0.0, length - mythic_lay_cmin(child, ax));
+    }
+
+    child = child->next;
+  }
+
+  if (total - room <= 0.001 || spare <= 0.0) {
+    return;
+  }
+
+  var share: float32 = mythic_minf(1.0, (total - room) / spare);
+  child = node->first;
+
+  while (child != 0) {
+    if (mythic_lay_shrinkable(child, ax)) {
+      var length: float32 = mythic_lay_len(child, ax);
+      mythic_lay_set_len(
+        child,
+        ax,
+        length - mythic_maxf(0.0, length - mythic_lay_cmin(child, ax)) * share
+      );
+    }
+
+    child = child->next;
+  }
+}
+
+export fn mythic_lay_resolve_pass(node: MythicNode*, ax: int32) {
+  if (ax == 0) {
+    stack_narrow(node);
+  }
+
+  if (node->over != 0) {
+    resolve_over(node, ax);
+  }
+
+  if (node->first == 0) {
+    return;
+  }
+
+  var room: float32 = mythic_maxf(
+    0.0,
+    mythic_lay_len(node, ax) - mythic_lay_pad0(node, ax) - mythic_lay_pad1(node, ax)
+  );
+
+  // a scroll axis lays the children out unconstrained: the content is at least its fit size
+  if (mythic_lay_scrolls(node, ax)) {
+    room = mythic_maxf(
+      room,
+      mythic_lay_fitv(node, ax) - mythic_lay_pad0(node, ax) - mythic_lay_pad1(node, ax)
+    );
+  }
+
+  if (mythic_lay_main_ax(node) == ax) {
+    var used: float32 = resolve_settled(node, ax, room) + mythic_lay_gaps_of(node);
+    share_growth(node, ax, room - used);
+    shrink_children(node, ax, room);
+  } else {
+    resolve_across(node, ax, room);
+  }
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    mythic_lay_resolve_pass(child, ax);
+    child = child->next;
+  }
+}
+
+export fn mythic_lay_weight(node: MythicNode*, ax: int32) -> float32 {
+  var width: float32 = mythic_lay_sz(node, ax).value;
+
+  if (width <= 0.0) {
+    return 1.0;
+  }
+
+  return width;
+}

@@ -1,0 +1,93 @@
+// the state of the window, and its event queue
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_watch_set";
+import "mythic_w32_api";
+
+export const MYTHIC_W32_EQCAP = 4096;
+export const MYTHIC_W32_STYLE = 0x00CF0000;            // WS_OVERLAPPEDWINDOW
+
+export struct MythicW32 {
+  plat: MythicPlatform;
+  hwnd: int64;
+  instance: int64;
+  opened: bool;
+  creating: bool;
+  eq: MythicEvent*;
+  eq_head: int64;
+  eq_tail: int64;
+  px: uint32*;
+  fb_w: int32;
+  fb_h: int32;
+  fb_valid: bool;
+  win_w: int32;
+  win_h: int32;
+  scale: float32;
+  dpi: int32;
+  qpc_freq: int64;
+  hi_surrogate: uint32;
+  in_sizemove: bool;
+  tracking: bool;
+  buttons: int32;
+  cursor_shape: int32;
+  cursors: int64[8];
+  style: uint32;
+  min_w: int32;
+  min_h: int32;
+  p_get_dpi_for_window: int64;
+  env_scale: float32;                // MYTHIC_SCALE, 0 without
+  asked_scale: float32;              // by the program, 0 for none
+  // logical min size, re-scaled on WM_DPICHANGED
+  min_lw: int32;
+  min_lh: int32;
+  gl: bool;                          // set by mythic_plat_gl_prepare
+  gl_active: bool;                   // GL draws the window, so WM_PAINT must not put the CPU DIB
+  watches: MythicWatchSet;
+  wake_event: int64;                 // auto-reset
+  shell32: int64;                    // loaded for file drops, 0 without
+  drop: MythicBytes;                 // paths not taken yet
+  paste_failed: bool;                // another program kept the clipboard open
+  ends_with_us: bool;                // copies from now on go with the program
+  clip_ends: bool;                   // the last one does
+}
+
+export var g_mythic_w32: MythicW32* = 0;
+
+export fn mythic_w32_qpc_us(window: MythicW32*) -> int64 {
+  var ticks: int64 = 0;
+  mythic_w32_QueryPerformanceCounter(&ticks);
+  var frequency: int64 = window->qpc_freq;
+
+  if (frequency <= 0) {
+    frequency = 1;
+  }
+
+  return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
+}
+
+export fn mythic_w32_push_ev(window: MythicW32*, ev: MythicEvent) {
+  if (!window->opened || window->creating) {
+    return;
+  }
+
+  var event: MythicEvent = ev;
+  event.time_us = mythic_w32_qpc_us(window);
+
+  if (event.kind == MYTHIC_EV_MOUSE_MOVE && window->eq_tail > window->eq_head) {
+    var last: MythicEvent* = &window->eq[(window->eq_tail - 1) % MYTHIC_W32_EQCAP];
+
+    if (last->kind == MYTHIC_EV_MOUSE_MOVE) {
+      *last = event;
+
+      return;
+    }
+  }
+
+  if (window->eq_tail - window->eq_head >= MYTHIC_W32_EQCAP) {
+    return;
+  }
+
+  window->eq[window->eq_tail % MYTHIC_W32_EQCAP] = event;
+  window->eq_tail = window->eq_tail + 1;
+}

@@ -1,0 +1,171 @@
+// glyph and path atlases as textures
+import "std/mem";
+import "std/io";
+import "glint/glint";
+import "mythic_glyph";
+import "mythic_image";
+import "mythic_gl_state";
+import "mythic_gl_quads";
+
+export fn mythic_gl_glyph_sync_begin(renderer: MythicGLRenderer*) {
+  var cache: MythicGlyphCache* = &renderer->fonts->glyphs;
+
+  if (cache->gen != renderer->glyph_gen) {
+    // the glyph cache was cleared, so every later glyph is a miss seen here
+    renderer->glyph_gen = cache->gen;
+    renderer->glyph_count = cache->map.count;
+
+    if (renderer->glyph_count != 0) {
+      renderer->glyph_all = true;
+    }
+  } else if (cache->map.count != renderer->glyph_count) {
+    renderer->glyph_all = true;           // glyphs rasterized elsewhere, by a CPU render
+  }
+}
+
+export fn mythic_gl_glyph_mark(renderer: MythicGLRenderer*, entry: MythicGlyphEntry) {
+  while (renderer->glyph_dirty.len < (int64)(entry.page + 1) * 2) {
+    mythic_vec_push<int32>(&renderer->glyph_dirty, 0);
+  }
+
+  var dirty: int32* = &renderer->glyph_dirty.data[(int64)entry.page * 2];
+
+  if (dirty[1] == 0) {
+    dirty[0] = entry.y;
+    dirty[1] = entry.y + entry.h;
+
+    return;
+  }
+
+  dirty[0] = mythic_mini(dirty[0], entry.y);
+  dirty[1] = mythic_maxi(dirty[1], entry.y + entry.h);
+}
+
+export fn mythic_gl_glyph_sync_end(renderer: MythicGLRenderer*) {
+  var cache: MythicGlyphCache* = &renderer->fonts->glyphs;
+  var atlas_size: int32 = MYTHIC_ATLAS_SIZE;
+  var pages: int32 = cache->live_pages;
+
+  if (renderer->tex_glyphs == (uint32)0 || pages > renderer->glyph_layers) {
+    if (renderer->tex_glyphs != (uint32)0) {
+      glDeleteTextures(1, &renderer->tex_glyphs);
+    }
+
+    renderer->glyph_layers = mythic_maxi(pages + 2, MYTHIC_ATLAS_MAX_PAGES + 2);
+    glActiveTexture(GL_TEXTURE0);
+    renderer->tex_glyphs = mythic_gl_tex_new(GL_TEXTURE_2D_ARRAY);
+    glTexImage3D(
+      GL_TEXTURE_2D_ARRAY,
+      0,
+      (int32)GL_R8,
+      atlas_size,
+      atlas_size,
+      renderer->glyph_layers,
+      0,
+      GL_RED,
+      GL_UNSIGNED_BYTE,
+      (rawptr)0
+    );
+    renderer->glyph_all = true;
+  }
+
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, renderer->tex_glyphs);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+  for page: int32 in 0..pages {
+    var y0: int32 = 0;
+    var y1: int32 = 0;
+
+    if (renderer->glyph_all) {
+      y1 = atlas_size;
+    } else if (renderer->glyph_dirty.len >= (int64)(page + 1) * 2) {
+      y0 = renderer->glyph_dirty.data[(int64)page * 2];
+      y1 = renderer->glyph_dirty.data[(int64)page * 2 + 1];
+    }
+
+    if (y1 > y0) {
+      var src: uint8* = cache->pages.data[page].px + (int64)y0 * (int64)atlas_size;
+      glTexSubImage3D(
+        GL_TEXTURE_2D_ARRAY,
+        0,
+        0,
+        y0,
+        page,
+        atlas_size,
+        y1 - y0,
+        1,
+        GL_RED,
+        GL_UNSIGNED_BYTE,
+        (rawptr)src
+      );
+    }
+  }
+
+  for i: int64 in 0..renderer->glyph_dirty.len {
+    renderer->glyph_dirty.data[i] = 0;
+  }
+
+  renderer->glyph_all = false;
+  renderer->glyph_count = cache->map.count;
+}
+
+// textures of images the app freed
+export fn mythic_gl_drop_freed(renderer: MythicGLRenderer*) {
+  for i: int64 in 0..renderer->imgs.len {
+    var stored: MythicGlImg* = &renderer->imgs.data[i];
+    var img: MythicImage* = mythic_images_get(renderer->images, (int32)i / MYTHIC_IMAGE_LEVELS);
+
+    if (stored->tex == (uint32)0 || (img != 0 && img->px != 0)) {
+      continue;
+    }
+
+    glDeleteTextures(1, &stored->tex);
+    stored->tex = (uint32)0;
+  }
+}
+
+// img is image id halved level times
+export fn mythic_gl_image_tex(
+  renderer: MythicGLRenderer*,
+  id: int32,
+  level: int32,
+  img: MythicImage*
+) -> uint32 {
+  var empty: MythicGlImg;
+  var at: int64 = (int64)id * (int64)MYTHIC_IMAGE_LEVELS + (int64)level;
+
+  while (renderer->imgs.len <= at) {
+    mythic_vec_push<MythicGlImg>(&renderer->imgs, empty);
+  }
+
+  var stored: MythicGlImg* = &renderer->imgs.data[at];
+
+  if (stored->tex != (uint32)0 && stored->gen == img->gen) {
+    return stored->tex;
+  }
+
+  glActiveTexture(GL_TEXTURE0 + (uint32)2);
+
+  if (stored->tex == (uint32)0) {
+    stored->tex = mythic_gl_tex_new(GL_TEXTURE_2D);
+  } else {
+    glBindTexture(GL_TEXTURE_2D, stored->tex);
+  }
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(
+    GL_TEXTURE_2D,
+    0,
+    (int32)GL_RGBA8,
+    img->w,
+    img->h,
+    0,
+    GL_BGRA,
+    GL_UNSIGNED_BYTE,
+    (rawptr)img->px
+  );
+  stored->gen = img->gen;
+
+  return stored->tex;
+}

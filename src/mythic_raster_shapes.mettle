@@ -1,0 +1,671 @@
+// rounded rects: coverage, fills, strokes, gradients and images
+import "mythic_types";
+import "mythic_image";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+
+export struct MythicRShape {
+  x0: float32;
+  y0: float32;
+  x1: float32;
+  y1: float32;
+  tl: float32;
+  tr: float32;
+  br: float32;
+  bl: float32;
+}
+
+export fn mythic_px_make_shape(
+  across: float32,
+  down: float32,
+  width: float32,
+  height: float32,
+  rc: MythicCorners
+) -> MythicRShape {
+  var shape: MythicRShape = {
+    x0: across,
+    y0: down,
+    x1: across + width,
+    y1: down + height,
+    tl: mythic_maxf(rc.tl, 0.0),
+    tr: mythic_maxf(rc.tr, 0.0),
+    br: mythic_maxf(rc.br, 0.0),
+    bl: mythic_maxf(rc.bl, 0.0)
+  };
+  var factor: float32 = 1.0;
+
+  if (shape.tl + shape.tr > width) {
+    factor = mythic_minf(factor, width / (shape.tl + shape.tr));
+  }
+
+  if (shape.bl + shape.br > width) {
+    factor = mythic_minf(factor, width / (shape.bl + shape.br));
+  }
+
+  if (shape.tl + shape.bl > height) {
+    factor = mythic_minf(factor, height / (shape.tl + shape.bl));
+  }
+
+  if (shape.tr + shape.br > height) {
+    factor = mythic_minf(factor, height / (shape.tr + shape.br));
+  }
+
+  if (factor < 1.0) {
+    shape.tl = shape.tl * factor;
+    shape.tr = shape.tr * factor;
+    shape.br = shape.br * factor;
+    shape.bl = shape.bl * factor;
+  }
+
+  return shape;
+}
+
+fn corner_cov(cx: float32, cy: float32, ccx: float32, ccy: float32, radius: float32) -> float32 {
+  var dx: float32 = cx - ccx;
+  var dy: float32 = cy - ccy;
+
+  return mythic_px_clamp01(0.5 - (mythic_sqrtf(dx * dx + dy * dy) - radius));
+}
+
+// exact box-filter area along straight edges and clamp(0.5 - d) of the SDF in the corners,
+// which meet without a seam.
+export fn mythic_px_rr_cov(shape: MythicRShape*, px: int32, py: int32) -> float32 {
+  var cx: float32 = (float32)px + 0.5;
+  var cy: float32 = (float32)py + 0.5;
+
+  if (cy < shape->y0 + shape->tl && cx < shape->x0 + shape->tl) {
+    return corner_cov(cx, cy, shape->x0 + shape->tl, shape->y0 + shape->tl, shape->tl);
+  }
+
+  if (cy < shape->y0 + shape->tr && cx > shape->x1 - shape->tr) {
+    return corner_cov(cx, cy, shape->x1 - shape->tr, shape->y0 + shape->tr, shape->tr);
+  }
+
+  if (cy > shape->y1 - shape->br && cx > shape->x1 - shape->br) {
+    return corner_cov(cx, cy, shape->x1 - shape->br, shape->y1 - shape->br, shape->br);
+  }
+
+  if (cy > shape->y1 - shape->bl && cx < shape->x0 + shape->bl) {
+    return corner_cov(cx, cy, shape->x0 + shape->bl, shape->y1 - shape->bl, shape->bl);
+  }
+
+  var fx: float32 = (float32)px;
+  var fy: float32 = (float32)py;
+  var cvx: float32 = mythic_px_clamp01(mythic_minf(
+    fx + 1.0,
+    shape->x1
+  ) - mythic_maxf(fx, shape->x0));
+  var cvy: float32 = mythic_px_clamp01(mythic_minf(
+    fy + 1.0,
+    shape->y1
+  ) - mythic_maxf(fy, shape->y0));
+
+  return cvx * cvy;
+}
+
+fn row_lr(shape: MythicRShape*, py: int32, left: bool) -> float32 {
+  var fy: float32 = (float32)py;
+  var radius: float32 = 0.0;
+  var top: float32 = shape->tr;
+  var bot: float32 = shape->br;
+
+  if (left) {
+    top = shape->tl;
+    bot = shape->bl;
+  }
+
+  if (fy < shape->y0 + top) {
+    radius = top;
+  }
+
+  if (fy + 1.0 > shape->y1 - bot && bot > radius) {
+    radius = bot;
+  }
+
+  return radius;
+}
+
+// one pixel row of a shape. An arc has dir -1 on the left, 1 on the right and 0 when the row
+// misses the corner. Columns [s0, s1) all have coverage cvy.
+struct Arc {
+  dir: float32;
+  cx: float32;
+  dy2: float32;
+  r: float32;
+}
+
+struct RowCov {
+  x0: float32;
+  x1: float32;
+  cvy: float32;
+  l: Arc;
+  r: Arc;
+  s0: int32;
+  s1: int32;
+  // a side touches two arcs, only mythic_px_rr_cov orders them
+  both: bool;
+}
+
+// half width of the row's fully covered part, 0 when it has none
+fn solid_half(arc: Arc*, cvy: float32) -> float32 {
+  if (cvy < 1.0 || arc->r <= 1.0) {
+    return 0.0;
+  }
+
+  var reach: float32 = arc->r - 0.52;
+
+  return mythic_sqrtf(reach * reach - arc->dy2);
+}
+
+fn row_cov(shape: MythicRShape*, py: int32, cov: RowCov*) {
+  var fy: float32 = (float32)py;
+  var cy: float32 = fy + 0.5;
+  cov->x0 = shape->x0;
+  cov->x1 = shape->x1;
+  cov->cvy = mythic_px_clamp01(mythic_minf(fy + 1.0, shape->y1) - mythic_maxf(fy, shape->y0));
+  cov->l.dir = 0.0;
+  cov->r.dir = 0.0;
+  cov->s0 = mythic_px_iceil(shape->x0);
+  cov->s1 = mythic_px_ifloor(shape->x1);
+  var tl: bool = cy < shape->y0 + shape->tl;
+  var tr: bool = cy < shape->y0 + shape->tr;
+  var br: bool = cy > shape->y1 - shape->br;
+  var bl: bool = cy > shape->y1 - shape->bl;
+  cov->both = (tl && bl) || (tr && br);
+
+  if (tl || bl) {
+    var radius: float32 = shape->bl;
+    var dy: float32 = cy - (shape->y1 - shape->bl);
+
+    if (tl) {
+      radius = shape->tl;
+      dy = cy - (shape->y0 + shape->tl);
+    }
+
+    cov->l.dir = -1.0;
+    cov->l.cx = shape->x0 + radius;
+    cov->l.dy2 = dy * dy;
+    cov->l.r = radius;
+    var hl: float32 = solid_half(&cov->l, cov->cvy);
+    cov->s0 = mythic_px_iceil(cov->l.cx);
+
+    if (hl > 0.0) {
+      cov->s0 = mythic_px_iceil(cov->l.cx - hl - 0.5);
+    }
+  }
+
+  if (tr || br) {
+    var r2: float32 = shape->br;
+    var dy2: float32 = cy - (shape->y1 - shape->br);
+
+    if (tr) {
+      r2 = shape->tr;
+      dy2 = cy - (shape->y0 + shape->tr);
+    }
+
+    cov->r.dir = 1.0;
+    cov->r.cx = shape->x1 - r2;
+    cov->r.dy2 = dy2 * dy2;
+    cov->r.r = r2;
+    var hr: float32 = solid_half(&cov->r, cov->cvy);
+    cov->s1 = mythic_px_ifloor(cov->r.cx);
+
+    if (hr > 0.0) {
+      cov->s1 = mythic_px_ifloor(cov->r.cx + hr + 0.5);
+    }
+  }
+}
+
+// coverage at pixel_column of a row that can only meet arc a
+fn arc_cov(cov: RowCov*, arc: Arc*, pixel_column: int32) -> float32 {
+  var fx: float32 = (float32)pixel_column;
+  var dx: float32 = fx + 0.5 - arc->cx;
+
+  if (dx * arc->dir > 0.0) {
+    var cover: float32 = 0.5 - (mythic_sqrtf(dx * dx + arc->dy2) - arc->r);
+
+    if (cover < 0.0) {
+      return 0.0;
+    }
+
+    if (cover > 1.0) {
+      return 1.0;
+    }
+
+    return cover;
+  }
+
+  var hi: float32 = fx + 1.0;
+
+  if (hi > cov->x1) {
+    hi = cov->x1;
+  }
+
+  if (fx < cov->x0) {
+    fx = cov->x0;
+  }
+
+  var width: float32 = hi - fx;
+
+  if (width < 0.0) {
+    return 0.0;
+  }
+
+  if (width > 1.0) {
+    width = 1.0;
+  }
+
+  return width * cov->cvy;
+}
+
+// shape with the corners that columns [x0, x1) cannot reach made square
+fn near_corners(shape: MythicRShape*, x0: int32, x1: int32) -> MythicRShape {
+  var near: MythicRShape = *shape;
+
+  if ((float32)x0 >= shape->x0 + mythic_maxf(shape->tl, shape->bl)) {
+    near.tl = 0.0;
+    near.bl = 0.0;
+  }
+
+  if ((float32)x1 <= shape->x1 - mythic_maxf(shape->tr, shape->br)) {
+    near.tr = 0.0;
+    near.br = 0.0;
+  }
+
+  return near;
+}
+
+// one row of a rounded rect, less the rect that is cut out of it
+struct RingRow {
+  outer: RowCov;
+  inner: RowCov;
+  hollow: bool;        // the inner rect reaches this row
+  cover: float32;      // of the columns between the arcs
+  from: int32;         // those columns
+  to: int32;
+  plain: bool;         // each arc keeps to its own side of them
+}
+
+// rows from *from up to *to are whole and miss every corner, so they all look the same
+fn same_rows(outer: MythicRShape*, inner: MythicRShape*, has_in: bool, from: int32*, to: int32*) {
+  *from = mythic_px_iceil(outer->y0 + mythic_maxf(outer->tl, outer->tr));
+  *to = mythic_px_ifloor(outer->y1 - mythic_maxf(outer->bl, outer->br));
+
+  if (has_in) {
+    *from = mythic_maxi(*from, mythic_px_iceil(inner->y0 + mythic_maxf(inner->tl, inner->tr)));
+    *to = mythic_mini(*to, mythic_px_ifloor(inner->y1 - mythic_maxf(inner->bl, inner->br)));
+  }
+}
+
+// whether only left arcs may reach left of from, and only right arcs right of to
+fn arcs_keep_apart(arcs: RowCov*, from: int32, to: int32) -> bool {
+  var right_reaches: bool = arcs->r.dir != 0.0 && (float32)from > arcs->r.cx;
+  var left_reaches: bool = arcs->l.dir != 0.0 && (float32)to < arcs->l.cx;
+
+  return !arcs->both && !right_reaches && !left_reaches;
+}
+
+fn ring_row(outer: MythicRShape*, inner: MythicRShape*, has_in: bool, line: int32) -> RingRow {
+  var row: RingRow;
+  row_cov(outer, line, &row.outer);
+  row.cover = row.outer.cvy;
+  row.from = row.outer.s0;
+  row.to = row.outer.s1;
+
+  if (has_in) {
+    row_cov(inner, line, &row.inner);
+    row.hollow = row.inner.cvy > 0.0;
+  }
+
+  if (row.hollow) {
+    row.cover = row.cover - row.inner.cvy;
+    row.from = mythic_maxi(row.from, row.inner.s0);
+    row.to = mythic_mini(row.to, row.inner.s1);
+  }
+
+  row.plain = row.from <= row.to && arcs_keep_apart(&row.outer, row.from, row.to)
+      && (!row.hollow || arcs_keep_apart(&row.inner, row.from, row.to));
+
+  return row;
+}
+
+// columns [from, to) that only the left or only the right arcs reach, over rows equal rows
+fn draw_arc_columns(
+  target: uint32*,
+  stride: int32,
+  row: RingRow*,
+  right: bool,
+  from: int32,
+  to: int32,
+  rows: int32,
+  color: uint32
+) {
+  var outer: Arc* = if (right) &row->outer.r else &row->outer.l;
+  var inner: Arc* = if (right) &row->inner.r else &row->inner.l;
+  var strength: float32 = (float32)(color >> (uint32)24);
+
+  for column: int32 in from..to {
+    var cover: float32 = arc_cov(&row->outer, outer, column);
+
+    if (row->hollow) {
+      cover = cover - arc_cov(&row->inner, inner, column);
+    }
+
+    if (cover > 0.0 && rows == 1) {
+      mythic_px_put_cov(target + (int64)column, cover, strength, color);
+    } else if (cover > 0.0) {
+      var alpha: uint32 = (uint32)(int32)(strength * cover + 0.5);
+      mythic_px_span_box(target + (int64)column, stride, 1, rows, color, alpha);
+    }
+  }
+}
+
+// outer without inner when has_in, inside columns [bx0, bx1) and rows [by0, by1)
+export fn mythic_px_draw_rrect(
+  fb: MythicFramebuffer,
+  bx0: int32,
+  by0: int32,
+  bx1: int32,
+  by1: int32,
+  outer: MythicRShape*,
+  inner: MythicRShape*,
+  has_in: bool,
+  color: uint32
+) {
+  var near_outer: MythicRShape = near_corners(outer, bx0, bx1);
+  var near_inner: MythicRShape = near_corners(inner, bx0, bx1);
+  var strength: float32 = (float32)(color >> (uint32)24);
+  var left: int32 = mythic_maxi(mythic_px_ifloor(near_outer.x0), bx0);
+  var right: int32 = mythic_mini(mythic_px_iceil(near_outer.x1), bx1);
+  var line: int32 = mythic_maxi(mythic_px_ifloor(near_outer.y0), by0);
+  var bottom: int32 = mythic_mini(mythic_px_iceil(near_outer.y1), by1);
+  var same_from: int32 = 0;
+  var same_to: int32 = 0;
+  same_rows(&near_outer, &near_inner, has_in, &same_from, &same_to);
+
+  if (left >= right) {
+    return;
+  }
+
+  while (line < bottom) {
+    var same: bool = line >= same_from && line < same_to;
+    var rows: int32 = if (same) mythic_mini(same_to, bottom) - line else 1;
+    var target: uint32* = fb.px + (int64)line * (int64)fb.stride;
+    var row: RingRow = ring_row(&near_outer, &near_inner, has_in, line);
+
+    if (!row.plain) {
+      for column: int32 in left..right {
+        var cover: float32 = mythic_px_rr_cov(&near_outer, column, line);
+
+        if (row.hollow) {
+          cover = cover - mythic_px_rr_cov(&near_inner, column, line);
+        }
+
+        mythic_px_put_cov(target + (int64)column, cover, strength, color);
+      }
+
+      line = line + 1;
+      continue;
+    }
+
+    var from: int32 = mythic_mini(mythic_maxi(row.from, left), right);
+    var to: int32 = mythic_maxi(mythic_mini(row.to, right), from);
+
+    if (row.cover > 0.0) {
+      var alpha: uint32 = (uint32)(int32)(strength * row.cover + 0.5);
+      mythic_px_span_box(target + (int64)from, fb.stride, to - from, rows, color, alpha);
+    }
+
+    draw_arc_columns(target, fb.stride, &row, false, left, from, rows, color);
+    draw_arc_columns(target, fb.stride, &row, true, to, right, rows, color);
+    line = line + rows;
+  }
+}
+
+export fn mythic_px_draw_fill(fb: MythicFramebuffer, pixels: MythicRectI, command: MythicCmd*) {
+  var shape: MythicRShape = mythic_px_make_shape(
+    command->x,
+    command->y,
+    command->w,
+    command->h,
+    command->radii
+  );
+  mythic_px_draw_rrect(
+    fb,
+    pixels.x,
+    pixels.y,
+    pixels.w,
+    pixels.h,
+    &shape,
+    &shape,
+    false,
+    command->color
+  );
+}
+
+export fn mythic_px_draw_stroke(fb: MythicFramebuffer, pixels: MythicRectI, command: MythicCmd*) {
+  var shape: MythicRShape = mythic_px_make_shape(
+    command->x,
+    command->y,
+    command->w,
+    command->h,
+    command->radii
+  );
+  var sw: float32 = command->a;
+  var iw: float32 = command->w - 2.0 * sw;
+  var ih: float32 = command->h - 2.0 * sw;
+
+  if (iw <= 0.0 || ih <= 0.0) {
+    mythic_px_draw_rrect(
+      fb,
+      pixels.x,
+      pixels.y,
+      pixels.w,
+      pixels.h,
+      &shape,
+      &shape,
+      false,
+      command->color
+    );
+
+    return;
+  }
+
+  var rc: MythicCorners = {
+    tl: mythic_maxf(shape.tl - sw, 0.0),
+    tr: mythic_maxf(shape.tr - sw, 0.0),
+    br: mythic_maxf(shape.br - sw, 0.0),
+    bl: mythic_maxf(shape.bl - sw, 0.0)
+  };
+  var in: MythicRShape = mythic_px_make_shape(command->x + sw, command->y + sw, iw, ih, rc);
+  mythic_px_draw_rrect(
+    fb,
+    pixels.x,
+    pixels.y,
+    pixels.w,
+    pixels.h,
+    &shape,
+    &in,
+    true,
+    command->color
+  );
+}
+
+struct Shade {
+  kind: int32;
+  gx: float32;
+  gy: float32;
+  gdx: float32;
+  gdy: float32;
+  c0: float32[4];
+  c1: float32[4];
+  img: MythicImage*;
+  ix: float32;
+  iy: float32;
+  isx: float32;
+  isy: float32;
+  op: float32;
+}
+
+fn shade_px(shade: Shade*, pixel_column: int32, pixel_row: int32) -> uint32 {
+  var fx: float32 = (float32)pixel_column + 0.5;
+  var fy: float32 = (float32)pixel_row + 0.5;
+
+  if (shade->kind == MYTHIC_CMD_GRADIENT) {
+    var share: float32 =
+        mythic_px_clamp01((fx - shade->gx) * shade->gdx + (fy - shade->gy) * shade->gdy);
+    var dither: float32 = mythic_px_bayer(pixel_column, pixel_row) + 0.5;
+    var alpha: int32 = (int32)(shade->c0[0] + (shade->c1[0] - shade->c0[0]) * share + dither);
+    var red: int32 = (int32)(shade->c0[1] + (shade->c1[1] - shade->c0[1]) * share + dither);
+    var green: int32 = (int32)(shade->c0[2] + (shade->c1[2] - shade->c0[2]) * share + dither);
+    var blue: int32 = (int32)(shade->c0[3] + (shade->c1[3] - shade->c0[3]) * share + dither);
+    alpha = mythic_clampi(alpha, 0, 255);
+    red = mythic_clampi(red, 0, alpha);
+    green = mythic_clampi(green, 0, alpha);
+    blue = mythic_clampi(blue, 0, alpha);
+
+    return ((uint32)alpha << (uint32)24) | ((uint32)red << (uint32)16)
+        | ((uint32)green << (uint32)8) | (
+      uint32
+    )blue;
+  }
+
+  var im: MythicImage* = shade->img;
+  var sx: float32 = shade->ix + fx * shade->isx - 0.5;
+  var sy: float32 = shade->iy + fy * shade->isy - 0.5;
+  var x0: int32 = mythic_px_ifloor(sx);
+  var y0: int32 = mythic_px_ifloor(sy);
+  var wx: uint32 = (uint32)(int32)((sx - (float32)x0) * 256.0);
+  var wy: uint32 = (uint32)(int32)((sy - (float32)y0) * 256.0);
+  var xa: int32 = mythic_clampi(x0, 0, im->w - 1);
+  var xb: int32 = mythic_clampi(x0 + 1, 0, im->w - 1);
+  var ya: int32 = mythic_clampi(y0, 0, im->h - 1);
+  var yb: int32 = mythic_clampi(y0 + 1, 0, im->h - 1);
+  var ra: uint32* = im->px + (int64)ya * (int64)im->w;
+  var rb: uint32* = im->px + (int64)yb * (int64)im->w;
+
+  return mythic_px_bilerp(
+    mythic_px_bilerp(ra[xa], ra[xb], wx),
+    mythic_px_bilerp(rb[xa], rb[xb], wx),
+    wy
+  );
+}
+
+fn draw_rrect_shaded(
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  shape: MythicRShape*,
+  shade: Shade*,
+  opacity: float32
+) {
+  var ry0: int32 = mythic_maxi(mythic_px_ifloor(shape->y0), pixels.y);
+  var ry1: int32 = mythic_mini(mythic_px_iceil(shape->y1), pixels.h);
+  var rx0: int32 = mythic_maxi(mythic_px_ifloor(shape->x0), pixels.x);
+  var rx1: int32 = mythic_mini(mythic_px_iceil(shape->x1), pixels.w);
+
+  for py: int32 in ry0..ry1 {
+    var fy: float32 = (float32)py;
+    var row: uint32* = fb.px + (int64)py * (int64)fb.stride;
+    var covy: float32 = mythic_px_clamp01(mythic_minf(
+      fy + 1.0,
+      shape->y1
+    ) - mythic_maxf(fy, shape->y0));
+    var mx0: int32 = mythic_px_iceil(shape->x0 + row_lr(shape, py, true));
+    var mx1: int32 = mythic_px_ifloor(shape->x1 - row_lr(shape, py, false));
+
+    for column: int32 in rx0..rx1 {
+      var cov: float32 = covy;
+
+      if (column < mx0 || column >= mx1) {
+        cov = mythic_px_rr_cov(shape, column, py);
+      }
+
+      if (cov <= 0.0) {
+        continue;
+      }
+
+      var cover: uint32 = (uint32)(int32)(cov * opacity * 256.0 + 0.5);
+
+      if (cover == (uint32)0) {
+        continue;
+      }
+
+      row[column] = mythic_px_blend_pm(row[column], shade_px(shade, column, py), cover);
+    }
+  }
+}
+
+export fn mythic_px_draw_gradient(fb: MythicFramebuffer, pixels: MythicRectI, command: MythicCmd*) {
+  var shape: MythicRShape = mythic_px_make_shape(
+    command->x,
+    command->y,
+    command->w,
+    command->h,
+    command->radii
+  );
+  var shade: Shade;
+  shade.kind = MYTHIC_CMD_GRADIENT;
+  shade.gx = command->a;
+  shade.gy = command->b;
+  var dx: float32 = command->c - command->a;
+  var dy: float32 = command->d - command->b;
+  var l2: float32 = dx * dx + dy * dy;
+
+  if (l2 > 0.0) {
+    shade.gdx = dx / l2;
+    shade.gdy = dy / l2;
+  }
+
+  var p0: uint32 = mythic_px_premul(command->color);
+  var p1: uint32 = mythic_px_premul(command->color2);
+
+  for i: int32 in 0..4 {
+    var sh: uint32 = (uint32)(24 - 8 * i);
+    shade.c0[i] = (float32)((p0 >> sh) & (uint32)255);
+    shade.c1[i] = (float32)((p1 >> sh) & (uint32)255);
+  }
+
+  draw_rrect_shaded(fb, pixels, &shape, &shade, 1.0);
+}
+
+export fn mythic_px_draw_image(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*
+) {
+  var im: MythicImage* = mythic_images_get(renderer->images, command->res);
+
+  if (im == 0 || im->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
+    return;
+  }
+
+  var step: float32 = mythic_minf(
+    (command->d - command->b) * (float32)im->w / command->w,
+    (command->e - command->c) * (float32)im->h / command->h
+  );
+  im = mythic_image_at(im, mythic_image_level(im, step));
+  var shape: MythicRShape = mythic_px_make_shape(
+    command->x,
+    command->y,
+    command->w,
+    command->h,
+    command->radii
+  );
+  var shade: Shade;
+  shade.kind = MYTHIC_CMD_IMAGE;
+  shade.img = im;
+  // source px = (u0 + (x - dest.x) / dest.w * (u1 - u0)) * iw
+  shade.isx = (command->d - command->b) * (float32)im->w / command->w;
+  shade.isy = (command->e - command->c) * (float32)im->h / command->h;
+  shade.ix = command->b * (float32)im->w - command->x * shade.isx;
+  shade.iy = command->c * (float32)im->h - command->y * shade.isy;
+  var op: float32 = mythic_px_clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
+  draw_rrect_shaded(fb, pixels, &shape, &shade, op);
+}
+
+export fn mythic_px_clip_rshape(cl: MythicClip) -> MythicRShape {
+  var rc: MythicCorners = { tl: cl.radius, tr: cl.radius, br: cl.radius, bl: cl.radius };
+
+  return mythic_px_make_shape(cl.x, cl.y, cl.w, cl.h, rc);
+}

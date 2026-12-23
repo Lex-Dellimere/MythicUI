@@ -1,0 +1,183 @@
+// the place of each node in its parent
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_layout_size";
+
+export fn mythic_lay_isect(first: MythicRect, second: MythicRect) -> MythicRect {
+  var x0: float32 = mythic_maxf(first.x, second.x);
+  var y0: float32 = mythic_maxf(first.y, second.y);
+  var x1: float32 = mythic_minf(first.x + first.w, second.x + second.w);
+  var y1: float32 = mythic_minf(first.y + first.h, second.y + second.h);
+  var shared: MythicRect = {
+    x: x0,
+    y: y0,
+    w: mythic_maxf(0.0, x1 - x0),
+    h: mythic_maxf(0.0, y1 - y0)
+  };
+
+  return shared;
+}
+
+// no axis helpers here: Mettle --release merged mythic_lay_len(node, m) and mythic_lay_len(node,
+// x), the same call with a different axis, into one value.
+fn position_over(node: MythicNode*, cc: MythicRect) {
+  var rect: MythicRect = node->rect;
+  var child: MythicNode* = node->over;
+
+  while (child != 0) {
+    child->rect.x = rect.x;
+    child->rect.y = rect.y;
+
+    if (child->box.align_x == MYTHIC_ALIGN_CENTER) {
+      child->rect.x = rect.x + (rect.w - child->rect.w) / 2.0;
+    } else if (child->box.align_x == MYTHIC_ALIGN_END) {
+      child->rect.x = rect.x + rect.w - child->rect.w;
+    }
+
+    if (child->box.align_y == MYTHIC_ALIGN_CENTER) {
+      child->rect.y = rect.y + (rect.h - child->rect.h) / 2.0;
+    } else if (child->box.align_y == MYTHIC_ALIGN_END) {
+      child->rect.y = rect.y + rect.h - child->rect.h;
+    }
+
+    child->rect.x = child->rect.x + child->shift.x;
+    child->rect.y = child->rect.y + child->shift.y;
+    child->clip = cc;
+    mythic_lay_position_pass(child);
+    child = child->next;
+  }
+}
+
+fn extent(lead: float64, fit: float32, trail: float64, view: float32) -> float64 {
+  var all: float64 = lead + fit + trail;
+
+  return if (all > view) all else (float64)view;
+}
+
+// align shifts what is left over: half of it for the center, all for the end
+fn align_shift(align: int32, left: float32) -> float32 {
+  if (align == MYTHIC_ALIGN_CENTER) {
+    return left / 2.0;
+  }
+
+  return if (align == MYTHIC_ALIGN_END) left else 0.0;
+}
+
+fn set_content_size(node: MythicNode*) {
+  if (!node->box.scroll_x && !node->box.scroll_y) {
+    return;
+  }
+
+  node->content.x = node->rect.w;
+  node->content.y = node->rect.h;
+
+  if (node->box.scroll_x) {
+    node->content.x = extent(node->lead.x, node->fit.x, node->trail.x, node->rect.w);
+  }
+
+  if (node->box.scroll_y) {
+    node->content.y = extent(node->lead.y, node->fit.y, node->trail.y, node->rect.h);
+  }
+}
+
+// length of all children along the row or column, with the gaps
+fn children_len(node: MythicNode*, row: bool) -> float32 {
+  var total: float32 = 0.0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    total = total + (if (row) child->rect.w else child->rect.h);
+    child = child->next;
+  }
+
+  return total + mythic_lay_gaps_of(node);
+}
+
+// places the children one after another in the box less its pads
+fn position_children(node: MythicNode*, clip: MythicRect) {
+  var row: bool = node->box.dir == MYTHIC_DIR_ROW;
+  var pad: MythicInsets = node->box.pad;
+  var room: MythicRect = {
+    x: node->rect.x + pad.l,
+    y: node->rect.y + pad.t,
+    w: node->rect.w - pad.l - pad.r,
+    h: node->rect.h - pad.t - pad.b
+  };
+  var left: float32 = (if (row) room.w else room.h) - children_len(node, row);
+  var align: int32 = if (row) node->box.align_x else node->box.align_y;
+  var at: float32 = if (row) room.x else room.y;
+
+  if (left > 0.0) {
+    at = at + align_shift(align, left);
+  }
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    var length: float32 = if (row) child->rect.w else child->rect.h;
+
+    if (row) {
+      child->rect.x = at;
+      child->rect.y = room.y + align_shift(node->box.align_y, room.h - child->rect.h);
+    } else {
+      child->rect.y = at;
+      child->rect.x = room.x + align_shift(node->box.align_x, room.w - child->rect.w);
+    }
+
+    child->rect.x = child->rect.x - node->scroll.x;
+    child->rect.y = child->rect.y - node->scroll.y;
+    child->clip = clip;
+    at = at + length + node->box.gap;
+    mythic_lay_position_pass(child);
+    child = child->next;
+  }
+}
+
+export fn mythic_lay_position_pass(node: MythicNode*) {
+  var clip: MythicRect = if (node->box.clip) mythic_lay_isect(
+    node->clip,
+    node->rect
+  ) else node->clip;
+  set_content_size(node);
+
+  if (node->over != 0) {
+    position_over(node, clip);
+  }
+
+  if (node->first != 0) {
+    position_children(node, clip);
+  }
+}
+
+export fn mythic_lay_find_id(node: MythicNode*, id: uint64) -> MythicNode* {
+  if (node->box.id == id || node->hit_id == id) {
+    return node;
+  }
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    var found: MythicNode* = mythic_lay_find_id(child, id);
+
+    if (found != 0) {
+      return found;
+    }
+
+    child = child->next;
+  }
+
+  child = node->over;
+
+  while (child != 0) {
+    var f2: MythicNode* = mythic_lay_find_id(child, id);
+
+    if (f2 != 0) {
+      return f2;
+    }
+
+    child = child->next;
+  }
+
+  return 0;
+}

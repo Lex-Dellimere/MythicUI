@@ -1,0 +1,32 @@
+// what a list knows about its rows once all are declared
+import "mythic_types";
+import "mythic_base";
+import "mythic_ui";
+import "mythic_scroll_axis";
+
+export fn mythic_scroll_list_close(ui: MythicUi*, node: MythicNode*, run: MythicScrollRun*) {
+  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
+
+  if (run->ranged) {
+    // the scrollbar reflects the whole count
+    node->trail.y = (float64)(run->count - run->last) * run->row_h;
+    st->count = run->count;
+  } else {
+    st->count = run->next;
+  }
+
+  if (run->row_h > 0.0) {
+    st->row_h = run->row_h;
+  }
+
+  if (st->active >= st->count) {
+    st->active = st->count - 1;
+  }
+
+  // the selection as last seen: a selected row that is not built keeps it
+  if (st->sel_next >= 0 || (st->sel >= run->first && st->sel < run->next) || st->sel >= st->count) {
+    st->sel = st->sel_next;
+  }
+
+  st->sel_next = -1;
+}

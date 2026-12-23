@@ -1,0 +1,529 @@
+// draws shadows from tables of their corners and edges
+import "mythic_types";
+import "mythic_raster_shadow";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+import "mythic_raster_shapes";
+
+fn q4(value: float32) -> float32 {
+  return mythic_roundf(value * 4.0) * 0.25;
+}
+
+fn fq(value: float32) -> int32 {
+  return mythic_iround((value - mythic_floorf(value)) * 4.0) & 3;
+}
+
+fn prof_at(tab: MythicShadowTab, profile_index: int32) -> float32 {
+  if (profile_index < 0) {
+    return 0.0;
+  }
+
+  if (profile_index >= tab.w) {
+    return 1.0;
+  }
+
+  return tab.a[profile_index];
+}
+
+// A shadow is usually followed by an opaque fill of its shape. Returns the box that fill covers,
+// rows [oy0, oy1) by columns [ox0, ox1), and the corner-band columns.
+export struct MythicOccl {
+  y0: int32;
+  y1: int32;
+  x0: int32;
+  x1: int32;
+  ya: int32;
+  yb: int32;
+  xa: int32;
+  xb: int32;
+}
+
+fn same_box(first: MythicCmd*, second: MythicCmd*) -> bool {
+  var place: bool = first->x == second->x && first->y == second->y && first->w == second->w;
+  var radii: bool = first->radii.tl == second->radii.tl && first->radii.tr == second->radii.tr
+      && first->radii.br == second->radii.br && first->radii.bl == second->radii.bl;
+
+  return place && first->h == second->h && first->clip == second->clip && radii;
+}
+
+// what an opaque fill of a shape hides
+fn cover_of(shape: MythicRShape*) -> MythicOccl {
+  var cover: MythicOccl = {
+    y0: mythic_px_iceil(shape->y0 + mythic_maxf(shape->tl, shape->tr)),
+    y1: mythic_px_ifloor(shape->y1 - mythic_maxf(shape->bl, shape->br)),
+    x0: mythic_px_iceil(shape->x0),
+    x1: mythic_px_ifloor(shape->x1),
+    ya: mythic_px_iceil(shape->y0),
+    yb: mythic_px_ifloor(shape->y1),
+    xa: mythic_px_iceil(shape->x0 + mythic_maxf(shape->tl, shape->bl)),
+    xb: mythic_px_ifloor(shape->x1 - mythic_maxf(shape->tr, shape->br))
+  };
+
+  return cover;
+}
+
+// a shadow is usually followed by an opaque fill of its shape. false when command ci is not
+export fn mythic_px_shadow_occluder(dl: MythicDrawList*, ci: int32, occl: MythicOccl*) -> bool {
+  var command: MythicCmd* = &dl->cmds.data[(int64)ci];
+  var k: int64 = (int64)ci + 1;
+
+  while (k < dl->cmds.len && same_box(&dl->cmds.data[k], command)
+      && dl->cmds.data[k].kind == MYTHIC_CMD_SHADOW) {
+    k = k + 1;
+  }
+
+  if (k >= dl->cmds.len || !same_box(&dl->cmds.data[k], command)) {
+    return false;
+  }
+
+  var next: MythicCmd* = &dl->cmds.data[k];
+
+  if (next->kind != MYTHIC_CMD_FILL || (next->color >> (uint32)24) != (uint32)255) {
+    return false;
+  }
+
+  var shape: MythicRShape = mythic_px_make_shape(next->x, next->y, next->w, next->h, next->radii);
+  *occl = cover_of(&shape);
+
+  return true;
+}
+
+// blends color over pixel_count pixels with alpha ca * across_profile[i] * down_profile[i] *
+// factor. al is scratch for pixel_count alphas.
+fn shadow_run(
+  row: uint32*,
+  al: uint32*,
+  across_profile: float32*,
+  down_profile: float32*,
+  pixel_count: int32,
+  factor: float32,
+  ca: float32,
+  lanes: uint64
+) {
+  for i: int32 in 0..pixel_count {
+    al[i] = (uint32)(int32)(ca * (across_profile[i] * down_profile[i] * factor) + 0.5);
+  }
+
+  var lane_mask: uint64 = MYTHIC_PX_LANES;
+
+  for i: int32 in 0..pixel_count {
+    var alpha: uint64 = (uint64)al[i];
+    var under: uint64 = (uint64)row[i];
+    under = (under | (under << (uint64)24)) & lane_mask;
+    under = lanes * alpha + under * ((uint64)255 - alpha) + MYTHIC_PX_LANE_HALF;
+    under = ((under + ((under >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
+    row[i] = (uint32)(under | (under >> (uint64)24));
+  }
+}
+
+// one shadow while it is drawn. the corners are tables, and between them the alpha is the product
+// of a profile across and one down
+struct Shadow {
+  color: uint32;
+  alpha: float32;             // of the color, 0 to 255
+  shape: MythicSShape;
+  sigma_q: int32;             // sigma in 1/8 px
+  left: int32;                // device px the tables reach to
+  right: int32;
+  top: int32;
+  bottom: int32;
+  corners: MythicShadowTab[4];    // top left, top right, bottom right, bottom left
+  side: int32[4];             // px a corner tile is wide and high
+  edges: MythicShadowTab[4];  // profiles of the left, top, right and bottom edge
+  middle_from: int32;         // columns with one alpha per row
+  middle_to: int32;
+  left_cover: float32*;       // of the left and right edge, by device column
+  right_cover: float32*;
+}
+
+// where a row reads its alpha from
+struct ShadowRow {
+  tile_left: float32*;        // corner tiles by device column, or the profiles
+  tile_right: float32*;
+  left_strength: float32;
+  right_strength: float32;
+  strength: float32;          // between the corners
+  from: int32;                // columns between the corners
+  to: int32;
+  hidden_from: int32;         // columns under the opaque fill that follows
+  hidden_to: int32;
+}
+
+const TOP_LEFT: int32 = 0;
+const TOP_RIGHT: int32 = 1;
+const BOTTOM_RIGHT: int32 = 2;
+const BOTTOM_LEFT: int32 = 3;
+const EDGE_LEFT: int32 = 0;
+const EDGE_TOP: int32 = 1;
+const EDGE_RIGHT: int32 = 2;
+const EDGE_BOTTOM: int32 = 3;
+
+fn spread_radius(radius: float32, spread: float32) -> float32 {
+  return if (radius > 0.0) mythic_maxf(radius + spread, 0.0) else radius;
+}
+
+// the shape that throws the shadow, on a grid of 1/4 px
+fn shadow_shape(command: MythicCmd*) -> MythicSShape {
+  var spread: float32 = command->d;
+  var left: float32 = q4(command->x + command->a - spread);
+  var top: float32 = q4(command->y + command->b - spread);
+  var right: float32 = q4(command->x + command->a + command->w + spread);
+  var bottom: float32 = q4(command->y + command->b + command->h + spread);
+  var radii: MythicCorners = {
+    tl: spread_radius(command->radii.tl, spread),
+    tr: spread_radius(command->radii.tr, spread),
+    br: spread_radius(command->radii.br, spread),
+    bl: spread_radius(command->radii.bl, spread)
+  };
+  var fitted: MythicRShape = mythic_px_make_shape(left, top, right - left, bottom - top, radii);
+  var shape: MythicSShape = {
+    x0: left,
+    y0: top,
+    x1: right,
+    y1: bottom,
+    tl: fitted.tl,
+    tr: fitted.tr,
+    br: fitted.br,
+    bl: fitted.bl
+  };
+
+  return shape;
+}
+
+fn draw_sharp_shadow(fb: MythicFramebuffer, pixels: MythicRectI, shadow: Shadow*) {
+  var shape: MythicSShape* = &shadow->shape;
+  var radii: MythicCorners = { tl: shape->tl, tr: shape->tr, br: shape->br, bl: shape->bl };
+  var width: float32 = shape->x1 - shape->x0;
+  var height: float32 = shape->y1 - shape->y0;
+  var plain: MythicRShape = mythic_px_make_shape(shape->x0, shape->y0, width, height, radii);
+  mythic_px_draw_rrect(
+    fb,
+    pixels.x,
+    pixels.y,
+    pixels.w,
+    pixels.h,
+    &plain,
+    &plain,
+    false,
+    shadow->color
+  );
+}
+
+// a shadow whose corners meet has one table for all of it
+fn draw_small_shadow(
+  cache: MythicShadowCache*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  shadow: Shadow*
+) {
+  var table: MythicShadowTab = mythic_shadow_small(cache, &shadow->shape, shadow->sigma_q);
+  var from: int32 = mythic_maxi(pixels.x, shadow->left);
+  var to: int32 = mythic_mini(pixels.w, shadow->left + table.w);
+  var bottom: int32 = mythic_mini(pixels.h, shadow->top + table.h);
+
+  for line: int32 in mythic_maxi(pixels.y, shadow->top)..bottom {
+    var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
+    var cover: float32* =
+        table.a + (int64)(line - shadow->top) * (int64)table.w - (int64)shadow->left;
+
+    for column: int32 in from..to {
+      var alpha: uint32 = (uint32)(int32)(shadow->alpha * cover[column] + 0.5);
+
+      if (alpha > (uint32)0) {
+        row[column] = mythic_px_blend1(row[column], shadow->color, alpha);
+      }
+    }
+  }
+}
+
+fn shadow_bounds(shadow: Shadow*) {
+  var margin: int32 = mythic_shadow_margin((float32)shadow->sigma_q * 0.125);
+  shadow->left = mythic_px_ifloor(shadow->shape.x0) - margin;
+  shadow->right = mythic_px_iceil(shadow->shape.x1) + margin - 1;
+  shadow->top = mythic_px_ifloor(shadow->shape.y0) - margin;
+  shadow->bottom = mythic_px_iceil(shadow->shape.y1) + margin - 1;
+}
+
+// radii of the corners in 1/4 px
+fn corner_radii(shape: MythicSShape*, radii: int32*) {
+  radii[TOP_LEFT] = mythic_iround(shape->tl * 4.0);
+  radii[TOP_RIGHT] = mythic_iround(shape->tr * 4.0);
+  radii[BOTTOM_RIGHT] = mythic_iround(shape->br * 4.0);
+  radii[BOTTOM_LEFT] = mythic_iround(shape->bl * 4.0);
+}
+
+fn set_corner_sides(shadow: Shadow*, radii: int32*) {
+  var sigma: float32 = (float32)shadow->sigma_q * 0.125;
+
+  for i: int32 in 0..4 {
+    shadow->side[i] =
+        mythic_shadow_margin(sigma) + mythic_shadow_inner((float32)radii[i] * 0.25, sigma);
+  }
+}
+
+fn corners_fit(shadow: Shadow*) -> bool {
+  var side: int32* = &shadow->side[0];
+  var width: int32 = shadow->right + 1 - shadow->left;
+  var height: int32 = shadow->bottom + 1 - shadow->top;
+
+  return side[TOP_LEFT] + side[TOP_RIGHT] <= width
+      && side[BOTTOM_LEFT] + side[BOTTOM_RIGHT] <= width
+      && side[TOP_LEFT] + side[BOTTOM_LEFT] <= height
+      && side[TOP_RIGHT] + side[BOTTOM_RIGHT] <= height;
+}
+
+fn load_tables(cache: MythicShadowCache*, shadow: Shadow*, radii: int32*) {
+  var shape: MythicSShape* = &shadow->shape;
+  var sigma: int32 = shadow->sigma_q;
+
+  // each edge lies in a quarter of its pixel, counted from outside
+  var phase: int32[4] =
+      [fq(shape->x0), fq(shape->y0), (4 - fq(shape->x1)) & 3, (4 - fq(shape->y1)) & 3];
+
+  for i: int32 in 0..4 {
+    shadow->edges[i] = mythic_shadow_profile(cache, sigma, phase[i]);
+    var across: int32 =
+        if (i == TOP_LEFT || i == BOTTOM_LEFT) phase[EDGE_LEFT] else phase[EDGE_RIGHT];
+    var down: int32 = if (i <= TOP_RIGHT) phase[EDGE_TOP] else phase[EDGE_BOTTOM];
+    shadow->corners[i] = mythic_shadow_corner(cache, radii[i], sigma, across, down);
+  }
+}
+
+// columns past every corner tile and edge profile have one alpha per row
+fn find_middle(shadow: Shadow*, pixels: MythicRectI) {
+  var side: int32* = &shadow->side[0];
+  var from: int32 = shadow->left + mythic_maxi(side[TOP_LEFT], side[BOTTOM_LEFT]);
+  var to: int32 = shadow->right + 1 - mythic_maxi(side[TOP_RIGHT], side[BOTTOM_RIGHT]);
+  shadow->middle_from = mythic_maxi(from, pixels.x);
+  shadow->middle_to = mythic_mini(to, pixels.w);
+
+  if (shadow->middle_to <= shadow->middle_from) {
+    shadow->middle_from = pixels.w;
+    shadow->middle_to = pixels.w;
+  }
+}
+
+// spreads the profiles of the left and right edge over the columns of the tile
+fn spread_profiles(shadow: Shadow*, pixels: MythicRectI, scratch: float32*) {
+  shadow->left_cover = scratch - (int64)pixels.x;
+  shadow->right_cover = shadow->left_cover + (int64)MYTHIC_TILE;
+
+  for column: int32 in pixels.x..pixels.w {
+    if (column >= shadow->middle_from && column < shadow->middle_to) {
+      continue;
+    }
+
+    shadow->left_cover[column] = prof_at(shadow->edges[EDGE_LEFT], column - shadow->left);
+    shadow->right_cover[column] = prof_at(shadow->edges[EDGE_RIGHT], shadow->right - column);
+  }
+}
+
+fn hide_columns(row: ShadowRow*, line: int32, pixels: MythicRectI, cover: MythicOccl*) {
+  row->hidden_from = pixels.w;
+  row->hidden_to = pixels.w;
+
+  if (cover == 0) {
+    return;
+  }
+
+  if (line >= cover->y0 && line < cover->y1 && cover->x1 > cover->x0) {
+    row->hidden_from = cover->x0;
+    row->hidden_to = cover->x1;
+  } else if (line >= cover->ya && line < cover->yb && cover->xb > cover->xa
+      && !(line >= cover->y0 && line < cover->y1)) {
+    row->hidden_from = cover->xa;
+    row->hidden_to = cover->xb;
+  }
+}
+
+// rows of a tile past its side are mirrored, for the right corners
+fn corner_row(shadow: Shadow*, corner: int32, tile_line: int32, left: int32) -> float32* {
+  var side: int32 = shadow->side[corner];
+  var mirrored: bool = corner == TOP_RIGHT || corner == BOTTOM_RIGHT;
+  var line: int32 = if (mirrored) side + tile_line else tile_line;
+
+  return shadow->corners[corner].a + (int64)line * (int64)side - (int64)left;
+}
+
+fn row_of(shadow: Shadow*, line: int32) -> ShadowRow {
+  var from_top: int32 = line - shadow->top;
+  var from_bottom: int32 = shadow->bottom - line;
+  var side: int32* = &shadow->side[0];
+  var top: float32 = prof_at(shadow->edges[EDGE_TOP], from_top);
+  var bottom: float32 = prof_at(shadow->edges[EDGE_BOTTOM], from_bottom);
+  var row: ShadowRow = { strength: top * bottom, from: shadow->left, to: shadow->right + 1 };
+  row.tile_left = shadow->left_cover;
+  row.tile_right = shadow->right_cover;
+
+  if (from_top < side[TOP_LEFT]) {
+    row.from = shadow->left + side[TOP_LEFT];
+    row.tile_left = corner_row(shadow, TOP_LEFT, from_top, shadow->left);
+    row.left_strength = bottom;
+  } else if (from_bottom < side[BOTTOM_LEFT]) {
+    row.from = shadow->left + side[BOTTOM_LEFT];
+    row.tile_left = corner_row(shadow, BOTTOM_LEFT, from_bottom, shadow->left);
+    row.left_strength = top;
+  }
+
+  if (from_top < side[TOP_RIGHT]) {
+    row.to = shadow->right + 1 - side[TOP_RIGHT];
+    row.tile_right = corner_row(shadow, TOP_RIGHT, from_top, row.to);
+    row.right_strength = bottom;
+  } else if (from_bottom < side[BOTTOM_RIGHT]) {
+    row.to = shadow->right + 1 - side[BOTTOM_RIGHT];
+    row.tile_right = corner_row(shadow, BOTTOM_RIGHT, from_bottom, row.to);
+    row.right_strength = top;
+  }
+
+  if (row.to < row.from) {
+    if (from_top < side[TOP_LEFT]) {
+      row.to = row.from;
+    } else {
+      row.from = row.to;
+    }
+  }
+
+  return row;
+}
+
+fn draw_shadow_middle(shadow: Shadow*, row: ShadowRow*, target: uint32*) {
+  var from: int32 = shadow->middle_from;
+  var to: int32 = shadow->middle_to;
+  var alpha: uint32 = (uint32)(int32)(shadow->alpha * row->strength + 0.5);
+
+  if (to <= from) {
+    return;
+  }
+
+  if (row->hidden_to <= from || row->hidden_from >= to) {
+    mythic_px_span_box(target + (int64)from, 0, to - from, 1, shadow->color, alpha);
+
+    return;
+  }
+
+  var after: int32 = mythic_mini(row->hidden_to, to);
+  var before: int32 = mythic_maxi(row->hidden_from, from) - from;
+  mythic_px_span_box(target + (int64)from, 0, before, 1, shadow->color, alpha);
+  mythic_px_span_box(target + (int64)after, 0, to - after, 1, shadow->color, alpha);
+}
+
+// draws columns from column up to a place where the source of the alpha changes, and returns it
+fn draw_shadow_part(
+  renderer: MythicRenderer*,
+  shadow: Shadow*,
+  row: ShadowRow*,
+  target: uint32*,
+  from_column: int32,
+  end_column: int32
+) -> int32 {
+  var stop: int32 = end_column;
+  var across: float32* = shadow->left_cover;
+  var other: float32* = shadow->right_cover;
+  var strength: float32 = row->strength;
+
+  if (from_column < shadow->middle_from) {
+    stop = mythic_mini(stop, shadow->middle_from);
+  }
+
+  if (from_column < row->hidden_from) {
+    stop = mythic_mini(stop, row->hidden_from);
+  }
+
+  if (from_column < row->from) {
+    stop = mythic_mini(stop, row->from);
+    across = row->tile_left;
+    strength = row->left_strength;
+  } else if (from_column >= row->to) {
+    across = row->tile_right;
+    other = shadow->left_cover;
+    strength = row->right_strength;
+  } else {
+    stop = mythic_mini(stop, row->to);
+  }
+
+  shadow_run(
+    target + (int64)from_column,
+    renderer->alpha,
+    across + (int64)from_column,
+    other + (int64)from_column,
+    stop - from_column,
+    strength,
+    shadow->alpha,
+    mythic_px_color_lanes(shadow->color)
+  );
+
+  return stop;
+}
+
+fn draw_shadow_row(
+  renderer: MythicRenderer*,
+  shadow: Shadow*,
+  row: ShadowRow*,
+  target: uint32*,
+  pixels: MythicRectI
+) {
+  draw_shadow_middle(shadow, row, target);
+  var column: int32 = mythic_maxi(pixels.x, shadow->left);
+  var end: int32 = mythic_mini(pixels.w, shadow->right + 1);
+
+  while (column < end) {
+    if (column >= shadow->middle_from && column < shadow->middle_to) {
+      column = shadow->middle_to;
+    } else if (column >= row->hidden_from && column < row->hidden_to) {
+      column = row->hidden_to;
+    } else {
+      column = draw_shadow_part(renderer, shadow, row, target, column, end);
+    }
+  }
+}
+
+fn is_covered(pixels: MythicRectI, cover: MythicOccl*) -> bool {
+  return cover != 0 && pixels.y >= cover->y0 && pixels.h <= cover->y1 && pixels.x >= cover->x0
+      && pixels.w <= cover->x1;
+}
+
+// cover is an opaque fill drawn right after, 0 for none
+export fn mythic_px_draw_shadow(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*,
+  cover: MythicOccl*
+) {
+  var shadow: Shadow = { color: command->color, shape: shadow_shape(command) };
+  var empty: bool = shadow.shape.x1 <= shadow.shape.x0 || shadow.shape.y1 <= shadow.shape.y0;
+
+  if (empty || is_covered(pixels, cover)) {
+    return;
+  }
+
+  if (command->c * 0.5 < 0.25) {
+    draw_sharp_shadow(fb, pixels, &shadow);
+
+    return;
+  }
+
+  shadow.sigma_q = mythic_iround(command->c * 4.0);
+  shadow.alpha = (float32)(command->color >> (uint32)24);
+  shadow_bounds(&shadow);
+  var radii: int32[4];
+  corner_radii(&shadow.shape, &radii[0]);
+  set_corner_sides(&shadow, &radii[0]);
+
+  if (!corners_fit(&shadow)) {
+    draw_small_shadow(&renderer->shadows, fb, pixels, &shadow);
+
+    return;
+  }
+
+  load_tables(&renderer->shadows, &shadow, &radii[0]);
+  find_middle(&shadow, pixels);
+  spread_profiles(&shadow, pixels, renderer->prof);
+  var bottom: int32 = mythic_mini(pixels.h, shadow.bottom + 1);
+
+  for line: int32 in mythic_maxi(pixels.y, shadow.top)..bottom {
+    var row: ShadowRow = row_of(&shadow, line);
+    hide_columns(&row, line, pixels, cover);
+    draw_shadow_row(renderer, &shadow, &row, fb.px + (int64)line * (int64)fb.stride, pixels);
+  }
+}

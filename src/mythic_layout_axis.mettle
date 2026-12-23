@@ -1,0 +1,134 @@
+// sizes, pads and scrolling of a node along one axis
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+
+export const MYTHIC_LAY_STACK_GAP: float32 = 8.0;    // of a row that became a column
+
+export fn mythic_lay_sz(node: MythicNode*, ax: int32) -> MythicSize {
+  if (ax == 0) {
+    return node->box.width;
+  }
+
+  return node->box.height;
+}
+
+export fn mythic_lay_fitv(node: MythicNode*, ax: int32) -> float32 {
+  if (ax == 0) {
+    return node->fit.x;
+  }
+
+  return node->fit.y;
+}
+
+fn minv(node: MythicNode*, ax: int32) -> float32 {
+  if (ax == 0) {
+    return node->minc.x;
+  }
+
+  return node->minc.y;
+}
+
+export fn mythic_lay_set_fit(node: MythicNode*, ax: int32, wanted: float32, least: float32) {
+  if (ax == 0) {
+    node->fit.x = wanted;
+    node->minc.x = least;
+  } else {
+    node->fit.y = wanted;
+    node->minc.y = least;
+  }
+}
+
+export fn mythic_lay_len(node: MythicNode*, ax: int32) -> float32 {
+  if (ax == 0) {
+    return node->rect.w;
+  }
+
+  return node->rect.h;
+}
+
+export fn mythic_lay_set_len(node: MythicNode*, ax: int32, wanted: float32) {
+  if (ax == 0) {
+    node->rect.w = wanted;
+  } else {
+    node->rect.h = wanted;
+  }
+}
+
+export fn mythic_lay_pad0(node: MythicNode*, ax: int32) -> float32 {
+  if (ax == 0) {
+    return node->box.pad.l;
+  }
+
+  return node->box.pad.t;
+}
+
+export fn mythic_lay_pad1(node: MythicNode*, ax: int32) -> float32 {
+  if (ax == 0) {
+    return node->box.pad.r;
+  }
+
+  return node->box.pad.b;
+}
+
+export fn mythic_lay_main_ax(node: MythicNode*) -> int32 {
+  if (node->box.dir == MYTHIC_DIR_ROW) {
+    return 0;
+  }
+
+  return 1;
+}
+
+export fn mythic_lay_clamp_sz(size: MythicSize, wanted: float32) -> float32 {
+  var clamped: float32 = mythic_maxf(wanted, size.min);
+
+  if (size.max > 0.0) {
+    clamped = mythic_minf(clamped, size.max);
+  }
+
+  return clamped;
+}
+
+// preferred outer size of a child along ax (what it contributes to a FIT parent)
+export fn mythic_lay_pref(node: MythicNode*, ax: int32) -> float32 {
+  var size: MythicSize = mythic_lay_sz(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    return mythic_lay_clamp_sz(size, size.value);
+  }
+
+  if (size.mode == MYTHIC_PERCENT) {
+    return mythic_lay_clamp_sz(size, 0.0);
+  }
+
+  return mythic_lay_clamp_sz(size, mythic_lay_fitv(node, ax));
+}
+
+// smallest outer size a child can be shrunk to along ax
+export fn mythic_lay_cmin(node: MythicNode*, ax: int32) -> float32 {
+  var size: MythicSize = mythic_lay_sz(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    return mythic_lay_clamp_sz(size, size.value);
+  }
+
+  if (size.mode == MYTHIC_PERCENT) {
+    return mythic_lay_clamp_sz(size, 0.0);
+  }
+
+  return mythic_lay_clamp_sz(size, mythic_minf(minv(node, ax), mythic_lay_fitv(node, ax)));
+}
+
+export fn mythic_lay_scrolls(node: MythicNode*, ax: int32) -> bool {
+  if (ax == 0) {
+    return node->box.scroll_x;
+  }
+
+  return node->box.scroll_y;
+}
+
+export fn mythic_lay_shrinkable(node: MythicNode*, ax: int32) -> bool {
+  var mode: int32 = mythic_lay_sz(node, ax).mode;
+
+  return mode == MYTHIC_FIT || mode == MYTHIC_GROW;
+}

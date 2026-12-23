@@ -2,433 +2,20 @@
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
-import "mythic_anim";
-import "mythic_paint";
 import "mythic_layout";
-import "mythic_icons";
-
-// an open scroll view or list, kept on its node until mythic_end
-struct ScrollRun {
-  id: uint64;
-  focus_len: int64;              // focus order length at begin: entries after it are inside
-  list: bool;
-  // list: first row built, index of the next list_item
-  first: int64;
-  next: int64;
-  row_h: float32;
-  // set by mythic_list_visible_range
-  count: int64;
-  last: int64;
-  ranged: bool;
-}
-
-struct BarPaint {
-  ax: int32;
-  both: bool;       // both bars show
-  scroll_id: uint64;
-  alpha: float32;
-  wide: float32;
-  hover: float32;
-  press: float32;
-  thumb: uint32;
-  thumb_hover: uint32;
-  thumb_active: uint32;
-  track: uint32;
-}
-
-fn vget(point: MythicVec2, ax: int32) -> float32 {
-  if (ax == 0) {
-    return point.x;
-  }
-
-  return point.y;
-}
-
-fn vset(points: MythicVec2*, ax: int32, factor: float32) {
-  if (ax == 0) {
-    points->x = factor;
-  } else {
-    points->y = factor;
-  }
-}
-
-fn pget(position: MythicPos, ax: int32) -> float64 {
-  return if (ax == 0) position.x else position.y;
-}
-
-fn pset(position: MythicPos*, ax: int32, value: float64) {
-  if (ax == 0) {
-    position->x = value;
-  } else {
-    position->y = value;
-  }
-}
-
-fn clamp64(value: float64, lo: float64, hi: float64) -> float64 {
-  if (value > hi) {
-    return if (hi > lo) hi else lo;
-  }
-
-  return if (value < lo) lo else value;
-}
-
-fn scroll_max(st: MythicScrollState*, node: MythicNode*, ax: int32) -> float64 {
-  if (!st->own && ax == 0 && !node->box.scroll_x) {
-    return 0.0;
-  }
-
-  if (!st->own && ax == 1 && !node->box.scroll_y) {
-    return 0.0;
-  }
-
-  return clamp64(pget(st->content, ax) - vget(st->view, ax), 0.0, 1.0e300);
-}
-
-// the bar sits 2 in from the edge of r, 12 short of the corner when both bars show,
-// and its thumb is at least 24 long
-struct BarGeo {
-  start: float32;
-  len: float32;
-  tpos: float32;
-  tlen: float32;
-}
-
-fn bar_geo(
-  rect: MythicRect,
-  ax: int32,
-  both: bool,
-  view: float32,
-  content: float64,
-  off: float64
-) -> BarGeo {
-  var geo: BarGeo;
-  var end: float32 = 2.0;
-
-  if (both) {
-    end = 12.0;
-  }
-
-  geo.start = rect.y + 2.0;
-  geo.len = mythic_maxf(0.0, rect.h - 2.0 - end);
-
-  if (ax == 0) {
-    geo.start = rect.x + 2.0;
-    geo.len = mythic_maxf(0.0, rect.w - 2.0 - end);
-  }
-
-  geo.tlen = geo.len;
-
-  if (content > 0.0) {
-    var share: float32 = (float32)(view / content);
-    geo.tlen = mythic_clampf(geo.len * share, mythic_minf(24.0, geo.len), geo.len);
-  }
-
-  var mx: float64 = content - view;
-  geo.tpos = geo.start;
-
-  if (mx > 0.0) {
-    geo.tpos = geo.start + (geo.len - geo.tlen) * (float32)clamp64(off / mx, 0.0, 1.0);
-  }
-
-  return geo;
-}
-
-fn bar_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
-  var paint: BarPaint* = (BarPaint*)data;
-  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(
-    &ui->scrolls,
-    paint->scroll_id,
-    false
-  );
-
-  if (st == 0) {
-    return;
-  }
-
-  var at: MythicPos = if (st->own) st->off else st->laid;
-  var width: float32 = 6.0 + 4.0 * paint->wide;
-  // the node of a bar is its hit zone, along one edge of the view
-  var rv: MythicRect = { w: st->view.x, h: st->view.y };
-  rv.x = rect.x + rect.w - rv.w;
-  rv.y = rect.y + rect.h - rv.h;
-
-  if (paint->ax == 0) {
-    var geo: BarGeo = bar_geo(rv, 0, paint->both, rv.w, st->content.x, at.x);
-    var down: float32 = rv.y + rv.h - 2.0 - width;
-    var tr: MythicRect = { x: geo.start, y: down, w: geo.len, h: width };
-    var th: MythicRect = { x: geo.tpos, y: down, w: geo.tlen, h: width };
-    bar_draw(painter, paint, tr, th, width);
-  } else {
-    var g2: BarGeo = bar_geo(rv, 1, paint->both, rv.h, st->content.y, at.y);
-    var across: float32 = rv.x + rv.w - 2.0 - width;
-    var tr2: MythicRect = { x: across, y: g2.start, w: width, h: g2.len };
-    var th2: MythicRect = { x: across, y: g2.tpos, w: width, h: g2.tlen };
-    bar_draw(painter, paint, tr2, th2, width);
-  }
-}
-
-fn bar_draw(
-  painter: MythicPainter*,
-  paint: BarPaint*,
-  track: MythicRect,
-  thumb: MythicRect,
-  width: float32
-) {
-  var saved: float32 = painter->opacity;
-  painter->opacity = saved * paint->alpha;
-  var rad: MythicCorners = mythic_radius(width / 2.0);
-
-  // the track only shows while the bar is expanded
-  if (paint->wide > 0.0) {
-    var alpha: float32 = (float32)(paint->track >> 24) * paint->wide;
-    mythic_paint_fill(
-      painter,
-      track,
-      rad,
-      ((uint32)mythic_iround(alpha) << 24) | (paint->track & (uint32)0x00FFFFFF)
-    );
-  }
-
-  var color: uint32 = mythic_color_lerp(
-    mythic_color_lerp(paint->thumb, paint->thumb_hover, paint->hover),
-    paint->thumb_active,
-    paint->press
-  );
-  mythic_paint_fill(painter, thumb, rad, color);
-  painter->opacity = saved;
-}
-
-const BAR_ZONE: float32 = 12.0;    // width of the edge that takes the pointer
-
-// one scrollbar while it is updated
-struct Bar {
-  ui: MythicUi*;
-  node: MythicNode*;          // the scroll view
-  overlay: MythicNode*;       // of this bar
-  state: MythicScrollState*;
-  axis: int32;                // 0 across, 1 down
-  most: float64;              // furthest scroll position
-  both: bool;                 // the other axis scrolls too
-  place: BarGeo;
-  pointer: float32;           // along the bar
-  response: MythicResp;
-  near: bool;                 // the pointer is in the zone
-  dragged: bool;
-}
-
-fn is_inside(point: MythicVec2, rect: MythicRect) -> bool {
-  return point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.w
-      && point.y < rect.y + rect.h;
-}
-
-fn size_overlay(bar: Bar*) {
-  var box: MythicBox* = &bar->overlay->box;
-
-  if (bar->axis == 0) {
-    box->width = mythic_grow();
-    box->height = mythic_fixed(BAR_ZONE);
-    box->align_y = MYTHIC_ALIGN_END;
-  } else {
-    box->width = mythic_fixed(BAR_ZONE);
-    box->height = mythic_grow();
-    box->align_x = MYTHIC_ALIGN_END;
-  }
-}
-
-// the overlay takes the pointer only while the bar shows, so the zone is checked by hand
-fn is_near(bar: Bar*) -> bool {
-  var ui: MythicUi* = bar->ui;
-
-  if (bar->response.hovered) {
-    return true;
-  }
-
-  if (ui->scroll_hover_id != bar->node->box.id || ui->active_id != 0) {
-    return false;
-  }
-
-  var zone: MythicRect = bar->state->rect;
-
-  if (bar->axis == 0) {
-    zone.y = zone.y + zone.h - BAR_ZONE;
-    zone.h = BAR_ZONE;
-  } else {
-    zone.x = zone.x + zone.w - BAR_ZONE;
-    zone.w = BAR_ZONE;
-  }
-
-  return is_inside(ui->in.mouse, zone) && is_inside(ui->in.mouse, bar->state->vis);
-}
-
-fn is_on_thumb(bar: Bar*) -> bool {
-  return bar->pointer >= bar->place.tpos && bar->pointer < bar->place.tpos + bar->place.tlen;
-}
-
-// a press on the thumb grabs it, a press on the track pages toward the pointer
-fn press_bar(bar: Bar*) {
-  var state: MythicScrollState* = bar->state;
-  var page: float64 = (float64)vget(state->view, bar->axis);
-  state->shown_us = bar->ui->time_us;
-
-  if (is_on_thumb(bar)) {
-    state->drag = bar->axis + 1;
-    state->grab = bar->pointer - bar->place.tpos;
-
-    return;
-  }
-
-  var step: float64 = if (bar->pointer < bar->place.tpos) -page else page;
-  pset(&state->target, bar->axis, pget(state->target, bar->axis) + step);
-}
-
-// the thumb follows the pointer without smoothing
-fn drag_bar(bar: Bar*) {
-  var state: MythicScrollState* = bar->state;
-  var held: bool = state->drag == bar->axis + 1;
-  bar->dragged = held && bar->ui->active_id == bar->overlay->box.id && bar->ui->in.mouse_down[1];
-
-  if (!bar->dragged) {
-    state->drag = if (held) 0 else state->drag;
-
-    return;
-  }
-
-  var room: float32 = bar->place.len - bar->place.tlen;
-  var share: float32 = 0.0;
-
-  if (room > 0.0) {
-    var thumb: float32 = bar->pointer - state->grab - bar->place.start;
-    share = mythic_clampf(thumb / room, 0.0, 1.0);
-  }
-
-  pset(&state->target, bar->axis, share * bar->most);
-  pset(&state->base, bar->axis, share * bar->most);
-}
-
-fn bar_share(bar: Bar*, anim_slot: int32, on: bool, tau_in: float32, tau_out: float32) -> float32 {
-  var target: float32 = if (on) 1.0 else 0.0;
-
-  return mythic_anim_smooth(
-    bar->ui,
-    bar->overlay->box.id,
-    anim_slot,
-    target,
-    tau_in,
-    tau_out
-  );
-}
-
-fn new_bar_paint(bar: Bar*, shown: bool) -> BarPaint* {
-  var ui: MythicUi* = bar->ui;
-  var colors: MythicColors* = &mythic_theme(ui)->colors;
-  var motion: MythicMotion* = &mythic_theme(ui)->motion;
-  var on_thumb: bool = bar->response.hovered && is_on_thumb(bar);
-  var width_tau: float32 = motion->scrollbar_width_tau;
-  var paint: BarPaint* = (BarPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BarPaint));
-  paint->ax = bar->axis;
-  paint->both = bar->both;
-  paint->scroll_id = bar->node->box.id;
-  paint->alpha = mythic_anim_timed(
-    ui,
-    bar->overlay->box.id,
-    0 | MYTHIC_ANIM_COLOR,
-    if (shown) 1.0 else 0.0,
-    if (shown) motion->scrollbar_show_ms else motion->scrollbar_fade_ms,
-    MYTHIC_CURVE_LINEAR
-  );
-  paint->wide =
-      bar_share(bar, 1 | MYTHIC_ANIM_MOVE, bar->near || bar->dragged, width_tau, width_tau);
-  paint->hover = bar_share(
-    bar,
-    2 | MYTHIC_ANIM_COLOR,
-    on_thumb || bar->dragged,
-    motion->hover_in_tau,
-    motion->hover_out_tau
-  );
-  paint->press = bar_share(
-    bar,
-    3 | MYTHIC_ANIM_COLOR,
-    bar->dragged,
-    motion->press_in_tau,
-    motion->press_out_tau
-  );
-  paint->thumb = colors->scrollbar_thumb;
-  paint->thumb_hover = colors->scrollbar_thumb_hover;
-  paint->thumb_active = colors->scrollbar_thumb_active;
-  paint->track = colors->scrollbar_track;
-
-  return paint;
-}
-
-// a bar shows on scroll, hover and drag, and hides some time after the last of these
-fn show_bar(bar: Bar*) {
-  var ui: MythicUi* = bar->ui;
-  var delay_ms: float32 = mythic_theme(ui)->motion.scrollbar_hide_delay_ms;
-  var hide_us: int64 = (int64)(delay_ms * 1000.0);
-  var idle: int64 = ui->time_us - bar->state->shown_us;
-  var shown: bool = bar->state->shown_us != 0 && idle < hide_us;
-  var paint: BarPaint* = new_bar_paint(bar, shown);
-
-  if (shown && !bar->near && !bar->dragged) {
-    mythic_request_frame_in(ui, (int32)((hide_us - idle + 999) / 1000));
-  }
-
-  if (paint->alpha <= 0.0 && !shown) {
-    bar->overlay->hit_id = 0;
-  }
-
-  bar->overlay->paint = &bar_paint;
-  bar->overlay->paint_data = (rawptr)paint;
-}
-
-fn bar_update(ui: MythicUi*, node: MythicNode*, ov: MythicNode*, ax: int32, input: bool) {
-  var bar: Bar = { ui: ui, node: node, overlay: ov, axis: ax };
-  bar.state = mythic_map_get<MythicScrollState>(&ui->scrolls, node->box.id, false);
-  bar.most = scroll_max(bar.state, node, ax);
-  bar.both = scroll_max(bar.state, node, 1 - ax) > 0.5;
-
-  if (bar.most <= 0.5) {
-    return;
-  }
-
-  size_overlay(&bar);
-
-  // both overlays exist before either is updated, and mythic_interact asks for the last node
-  ui->last_node = ov;
-  bar.response = mythic_interact(ui, ov->box.id, MYTHIC_SENSE_DRAG | MYTHIC_SENSE_CLICK);
-  bar.near = is_near(&bar);
-  bar.pointer = vget(ui->in.mouse, ax);
-  bar.place = bar_geo(
-    bar.state->rect,
-    ax,
-    bar.both,
-    vget(bar.state->view, ax),
-    pget(bar.state->content, ax),
-    pget(bar.state->base, ax)
-  );
-
-  if (input && bar.response.hovered && ui->in.mouse_pressed[1]) {
-    press_bar(&bar);
-  }
-
-  drag_bar(&bar);
-
-  if (bar.near || bar.dragged) {
-    bar.state->shown_us = ui->time_us;
-  }
-
-  show_bar(&bar);
-}
+import "mythic_scroll_axis";
+import "mythic_scroll_bar";
+import "mythic_scroll_rows";
 
 // clamps the offset to the content and takes one smoothing step from the frame's start value
-fn scroll_step(ui: MythicUi*, node: MythicNode*) {
+export fn mythic_scroll_step(ui: MythicUi*, node: MythicNode*) {
   var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, node->box.id, false);
-  var mx: float64 = scroll_max(st, node, 0);
-  var my: float64 = scroll_max(st, node, 1);
-  st->target.x = clamp64(st->target.x, 0.0, mx);
-  st->target.y = clamp64(st->target.y, 0.0, my);
-  st->base.x = clamp64(st->base.x, 0.0, mx);
-  st->base.y = clamp64(st->base.y, 0.0, my);
+  var mx: float64 = mythic_scroll_max(st, node, 0);
+  var my: float64 = mythic_scroll_max(st, node, 1);
+  st->target.x = mythic_scroll_clamp64(st->target.x, 0.0, mx);
+  st->target.y = mythic_scroll_clamp64(st->target.y, 0.0, my);
+  st->base.x = mythic_scroll_clamp64(st->base.x, 0.0, mx);
+  st->base.y = mythic_scroll_clamp64(st->base.y, 0.0, my);
   var factor: float32 = 1.0;
   var tau: float32 = mythic_theme(ui)->motion.scroll_tau;
 
@@ -466,20 +53,21 @@ fn scroll_step(ui: MythicUi*, node: MythicNode*) {
   }
 
   st->off = position;
-  place_children(node, st, sc);
-}
-
-fn round64(value: float64) -> float64 {
-  return (float64)(int64)(value + 0.5);
+  mythic_scroll_place_children(node, st, sc);
 }
 
 // children move by whole device px
-fn place_children(node: MythicNode*, st: MythicScrollState*, sc: float32) {
-  node->scroll.x = (float32)(round64(st->off.x * sc) / sc - node->lead.x);
-  node->scroll.y = (float32)(round64(st->off.y * sc) / sc - node->lead.y);
+export fn mythic_scroll_place_children(node: MythicNode*, st: MythicScrollState*, sc: float32) {
+  node->scroll.x = (float32)(mythic_scroll_round64(st->off.x * sc) / sc - node->lead.x);
+  node->scroll.y = (float32)(mythic_scroll_round64(st->off.y * sc) / sc - node->lead.y);
 }
 
-fn scroll_open(ui: MythicUi*, id: uint64, box: MythicBox, list: bool) -> ScrollRun* {
+export fn mythic_scroll_open(
+  ui: MythicUi*,
+  id: uint64,
+  box: MythicBox,
+  list: bool
+) -> MythicScrollRun* {
   var outer: MythicBox = box;
   outer.id = id;
   outer.clip = true;
@@ -488,14 +76,17 @@ fn scroll_open(ui: MythicUi*, id: uint64, box: MythicBox, list: bool) -> ScrollR
     outer.scroll_y = true;
   }
 
-  var run: ScrollRun* = (ScrollRun*)mythic_arena_alloc_zero(ui->arena, sizeof(ScrollRun));
+  var run: MythicScrollRun* = (MythicScrollRun*)mythic_arena_alloc_zero(
+    ui->arena,
+    sizeof(MythicScrollRun)
+  );
   run->id = id;
   run->list = list;
   run->focus_len = ui->focus_cur->len;
   mythic_box_begin(ui, outer);
   var node: MythicNode* = ui->cur;
   node->ext = (rawptr)run;
-  node->end_cb = &scroll_close;
+  node->end_cb = &mythic_scroll_close;
   var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, true);
 
   if (st->last_frame == 0) {
@@ -527,8 +118,8 @@ fn scroll_open(ui: MythicUi*, id: uint64, box: MythicBox, list: bool) -> ScrollR
   hx->box.id = mythic_hash_u64(id, (uint64)1);
   var vy: MythicNode* = mythic_ctx_overlay_add(ui);
   vy->box.id = mythic_hash_u64(id, (uint64)2);
-  bar_update(ui, node, hx, 0, input);
-  bar_update(ui, node, vy, 1, input);
+  mythic_scroll_bar_update(ui, node, hx, 0, input);
+  mythic_scroll_bar_update(ui, node, vy, 1, input);
   ui->last_node = node;
 
   return run;
@@ -542,7 +133,7 @@ export fn mythic_ctx_scroll_to(ui: MythicUi*, id: uint64, top: float32, height: 
     return;
   }
 
-  var down: float64 = clamp64(st->target.y, (float64)top + height - st->view.y, top);
+  var down: float64 = mythic_scroll_clamp64(st->target.y, (float64)top + height - st->view.y, top);
 
   if (down == st->target.y) {
     return;
@@ -575,11 +166,11 @@ fn reveal(st: MythicScrollState*, rect: MythicRect) {
   }
 }
 
-fn scroll_close(ui: MythicUi*, node: MythicNode*) {
-  var run: ScrollRun* = (ScrollRun*)node->ext;
+export fn mythic_scroll_close(ui: MythicUi*, node: MythicNode*) {
+  var run: MythicScrollRun* = (MythicScrollRun*)node->ext;
 
   if (run->list) {
-    list_close(ui, node, run);
+    mythic_scroll_list_close(ui, node, run);
   }
 
   var fid: uint64 = ui->focus_id;
@@ -622,7 +213,7 @@ fn scroll_close(ui: MythicUi*, node: MythicNode*) {
   if (ui->focus_rect_id == fid) {
     reveal(st, ui->focus_rect);
     st->into_view = fid;
-    scroll_step(ui, node);
+    mythic_scroll_step(ui, node);
     // an outer view closes next, so aim at where the child lands after this view scrolls
     ui->focus_rect.x = ui->focus_rect.x - (float32)(st->target.x - st->laid.x);
     ui->focus_rect.y = ui->focus_rect.y - (float32)(st->target.y - st->laid.y);
@@ -639,8 +230,8 @@ fn scroll_close(ui: MythicUi*, node: MythicNode*) {
 /// Shift+wheel scrolls sideways, and a child focused by keyboard scrolls into view.
 export fn mythic_scroll_begin(ui: MythicUi*, id_label: string, box: MythicBox) {
   var id: uint64 = mythic_id(ui, id_label);
-  scroll_open(ui, id, box, false);
-  scroll_step(ui, ui->cur);
+  mythic_scroll_open(ui, id, box, false);
+  mythic_scroll_step(ui, ui->cur);
 }
 
 /// scrollbars for the open box, which keeps its own position *pos over content of that size, both
@@ -676,7 +267,7 @@ export fn mythic_scrollbars(ui: MythicUi*, pos: MythicPos*, content: MythicPos) 
   for ax: int32 in 0..2 {
     var bar: MythicNode* = mythic_ctx_overlay_add(ui);
     bar->box.id = mythic_hash_u64(id, (uint64)(ax + 1));
-    bar_update(ui, node, bar, ax, input);
+    mythic_scroll_bar_update(ui, node, bar, ax, input);
   }
 
   ui->last_node = node;
@@ -686,8 +277,8 @@ export fn mythic_scrollbars(ui: MythicUi*, pos: MythicPos*, content: MythicPos) 
     return false;
   }
 
-  pos->x = clamp64(st->target.x, 0.0, scroll_max(st, node, 0));
-  pos->y = clamp64(st->target.y, 0.0, scroll_max(st, node, 1));
+  pos->x = mythic_scroll_clamp64(st->target.x, 0.0, mythic_scroll_max(st, node, 0));
+  pos->y = mythic_scroll_clamp64(st->target.y, 0.0, mythic_scroll_max(st, node, 1));
   mythic_request_repass(ui);
 
   return true;
@@ -695,394 +286,4 @@ export fn mythic_scrollbars(ui: MythicUi*, pos: MythicPos*, content: MythicPos) 
 
 export fn mythic_scroll_end(ui: MythicUi*) {
   mythic_end(ui);
-}
-
-// the list the declaration point is in. a popup inside a row is not part of it
-fn list_run(ui: MythicUi*) -> MythicNode* {
-  var node: MythicNode* = ui->cur;
-
-  while (node != 0) {
-    if (node->end_cb == &scroll_close && ((ScrollRun*)node->ext)->list) {
-      return node;
-    }
-
-    if (node->box.floating.attach != MYTHIC_ATTACH_NONE) {
-      return (MythicNode*)0;
-    }
-
-    node = node->parent;
-  }
-
-  return node;
-}
-
-fn row_height(st: MythicScrollState*) -> float32 {
-  if (st->row_h > 0.0) {
-    return st->row_h;
-  }
-
-  return 32.0;
-}
-
-fn reveal_row(st: MythicScrollState*, node: MythicNode*, row_index: int64) {
-  var rh: float32 = row_height(st);
-  var top: float64 = (float64)row_index * rh;
-  var bot: float64 = top + rh + node->box.pad.t + node->box.pad.b;
-
-  if (top < st->target.y) {
-    st->target.y = top;
-  } else if (bot > st->target.y + st->view.y) {
-    st->target.y = bot - st->view.y;
-  }
-}
-
-/// rows are mythic_list_item calls. Arrows, Home, End and the page keys move the active row,
-/// and Enter or Space activates it. Close with mythic_end.
-export fn mythic_list_begin(ui: MythicUi*, id_label: string, box: MythicBox) {
-  var id: uint64 = mythic_id(ui, id_label);
-  var outer: MythicBox = box;
-
-  if (outer.pad.l == 0.0 && outer.pad.t == 0.0 && outer.pad.r == 0.0 && outer.pad.b == 0.0) {
-    outer.pad = mythic_pad(4.0);
-  }
-
-  outer.dir = MYTHIC_DIR_COLUMN;
-  outer.gap = 0.0;
-  scroll_open(ui, id, outer, true);
-  var node: MythicNode* = ui->cur;
-  var fl: int32 = MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_ACTIVATE_SPACE
-      | MYTHIC_FOCUS_WANTS_ARROWS;
-  mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
-  mythic_focusable(ui, id, fl);
-  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, id, false);
-
-  if (ui->focus_id == id && ui->disabled_depth == 0 && st->count > 0) {
-    var active: int64 = st->active;
-    var rh: float32 = row_height(st);
-
-    if (active < 0 || active >= st->count) {
-      active = st->sel;
-
-      if (active < 0) {
-        active = (int64)(st->off.y / rh);
-      }
-    }
-
-    var page: int64 = mythic_maxi(
-      1,
-      (int32)((st->view.y - node->box.pad.t - node->box.pad.b) / rh)
-    );
-    var moved: bool = false;
-
-    if (ui->pass == 0) {
-      while (mythic_key_consume(ui, MYTHIC_KEY_UP, -1)) {
-        active = active - 1;
-        moved = true;
-      }
-
-      while (mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1)) {
-        active = active + 1;
-        moved = true;
-      }
-
-      while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_UP, -1)) {
-        active = active - page;
-        moved = true;
-      }
-
-      while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_DOWN, -1)) {
-        active = active + page;
-        moved = true;
-      }
-
-      if (mythic_key_consume(ui, MYTHIC_KEY_HOME, -1)) {
-        active = 0;
-        moved = true;
-      }
-
-      if (mythic_key_consume(ui, MYTHIC_KEY_END, -1)) {
-        active = st->count - 1;
-        moved = true;
-      }
-    }
-
-    if (active < 0) {
-      active = 0;
-    }
-
-    if (active >= st->count) {
-      active = st->count - 1;
-    }
-
-    st->active = active;
-
-    if (moved) {
-      ui->focus_visible = true;
-    }
-
-    if (moved || ui->activate_id == id || (ui->focus_visible && st->into_view != id)) {
-      // keyboard moves jump, so the active row is built this frame and Enter can reach it
-      reveal_row(st, node, active);
-      st->base.y = st->target.y;
-      st->into_view = id;
-    }
-  }
-
-  scroll_step(ui, node);
-}
-
-export fn mythic_list_end(ui: MythicUi*) {
-  mythic_end(ui);
-}
-
-fn list_close(ui: MythicUi*, node: MythicNode*, run: ScrollRun*) {
-  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
-
-  if (run->ranged) {
-    // the scrollbar reflects the whole count
-    node->trail.y = (float64)(run->count - run->last) * run->row_h;
-    st->count = run->count;
-  } else {
-    st->count = run->next;
-  }
-
-  if (run->row_h > 0.0) {
-    st->row_h = run->row_h;
-  }
-
-  if (st->active >= st->count) {
-    st->active = st->count - 1;
-  }
-
-  // the selection as last seen: a selected row that is not built keeps it
-  if (st->sel_next >= 0 || (st->sel >= run->first && st->sel < run->next) || st->sel >= st->count) {
-    st->sel = st->sel_next;
-  }
-
-  st->sel_next = -1;
-}
-
-/// call it right after mythic_list_begin and declare only rows [*first, *last)
-export fn mythic_list_visible_range(
-  ui: MythicUi*,
-  row_h: float32,
-  count: int64,
-  first: int64*,
-  last: int64*
-) {
-  var node: MythicNode* = list_run(ui);
-  *first = 0;
-  *last = count;
-
-  if (node == 0 || count <= 0 || row_h <= 0.0) {
-    if (count < 0) {
-      *last = 0;
-    }
-
-    return;
-  }
-
-  var run: ScrollRun* = (ScrollRun*)node->ext;
-  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
-  var sc: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
-  var top: float64 = round64(st->off.y * sc) / sc - node->box.pad.t;
-  var first_row: int64 = if (top > 0.0) (int64)(top / row_h) else 0;
-  var end: float64 = (top + st->view.y) / row_h;
-  var last_row: int64 = (int64)end;
-
-  if ((float64)last_row < end) {
-    last_row = last_row + 1;
-  }
-
-  if (first_row > count) {
-    first_row = count;
-  }
-
-  if (last_row < first_row) {
-    last_row = first_row;
-  }
-
-  if (last_row > count) {
-    last_row = count;
-  }
-
-  // rows are laid out from the first one built, so their positions stay small
-  node->lead.y = (float64)first_row * row_h;
-  place_children(node, st, sc);
-  run->first = first_row;
-  run->next = first_row;
-  run->last = last_row;
-  run->count = count;
-  run->row_h = row_h;
-  run->ranged = true;
-  *first = first_row;
-  *last = last_row;
-}
-
-struct RowPaint {
-  bg: uint32;
-  ring: uint32;
-  focus: float32;
-  radius: float32;
-}
-
-fn row_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
-  var paint: RowPaint* = (RowPaint*)data;
-  var rad: MythicCorners = mythic_radius(paint->radius);
-  mythic_paint_fill(painter, rect, rad, paint->bg);
-
-  if (paint->focus > 0.0) {
-    var alpha: float32 = (float32)(paint->ring >> 24) * mythic_clampf(paint->focus, 0.0, 1.0);
-    mythic_paint_stroke(
-      painter,
-      rect,
-      rad,
-      2.0,
-      ((uint32)mythic_iround(alpha) << 24) | (paint->ring & (uint32)0x00FFFFFF)
-    );
-  }
-}
-
-export struct MythicListItemOpts {
-  text: string;  // shown as it is, also with "##" in it. "" shows the label
-  icon: int32;   // MYTHIC_ICON_*, 0 for none
-}
-
-/// text after "##" is not shown. True when clicked, or activated with Enter or Space. Push an
-/// ID per row when labels repeat.
-export fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool {
-  var options: MythicListItemOpts;
-
-  return mythic_list_item_ex(ui, label, selected, options);
-}
-
-fn row_content(ui: MythicUi*, label: string, options: MythicListItemOpts) {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var dis: bool = ui->disabled_depth > 0;
-
-  if (options.icon != 0) {
-    mythic_icon(
-      ui,
-      options.icon,
-      16.0,
-      if (dis) theme->colors.text_disabled else theme->colors.text_secondary
-    );
-
-    if (dis) {
-      ui->last_node->opacity = ui->opacity_base;
-    }
-  }
-
-  var st: MythicTextStyle = theme->type.body;
-  st.flags = MYTHIC_TEXT_ELLIPSIS;
-  var color: uint32 = if (dis) theme->colors.text_disabled else theme->colors.text_primary;
-
-  if (options.text.length > 0) {
-    mythic_text(ui, options.text, st, color);
-  } else {
-    mythic_text(ui, mythic_arena_strn(ui->arena, label, mythic_label_len(label)), st, color);
-  }
-
-  if (dis) {
-    ui->last_node->opacity = ui->opacity_base;
-  }
-}
-
-// focuses the list on a press, and makes the pressed row the active one
-fn press_row(ui: MythicUi*, run: ScrollRun*, state: MythicScrollState*, row_index: int64) {
-  if (ui->in.mouse_pressed[1] && ui->pass == 0) {
-    ui->focus_id = run->id;
-    ui->focus_visible = false;
-    ui->focus_claimed = true;
-    state->active = row_index;
-  }
-}
-
-fn row_ground(colors: MythicColors*, selected: bool, state: MythicStateAnim) -> uint32 {
-  if (selected) {
-    var lit: float32 = mythic_maxf(state.hover, state.press);
-
-    return mythic_color_lerp(colors->accent_subtle, colors->accent_subtle_hover, lit);
-  }
-
-  var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
-  var hovered: uint32 = mythic_color_lerp(clear, colors->bg_hover, state.hover);
-
-  return mythic_color_lerp(hovered, colors->bg_pressed, state.press);
-}
-
-fn add_row_paint(ui: MythicUi*, response: MythicResp, selected: bool, ringed: bool) {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var tau: float32 = theme->motion.focus_tau;
-  var target: float32 = if (ringed) 1.0 else 0.0;
-  var state: MythicStateAnim = mythic_anim_states(ui, response.id, response);
-  var paint: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
-  paint->radius = theme->radius.md;
-  paint->ring = theme->colors.focus_ring;
-  paint->focus =
-      mythic_anim_smooth(ui, response.id, 3 | MYTHIC_ANIM_COLOR, target, tau, tau);
-  paint->bg = row_ground(&theme->colors, selected, state);
-  mythic_node_paint(ui, &row_paint, (rawptr)paint);
-}
-
-fn row_box(id: uint64, height: float32) -> MythicBox {
-  var box: MythicBox = {
-    id: id,
-    dir: MYTHIC_DIR_ROW,
-    width: mythic_grow(),
-    height: mythic_fixed(if (height > 0.0) height else 32.0),
-    pad: mythic_pad_xy(8.0, 0.0),
-    align_y: MYTHIC_ALIGN_CENTER,
-    gap: 8.0
-  };
-
-  return box;
-}
-
-export fn mythic_list_item_ex(
-  ui: MythicUi*,
-  label: string,
-  selected: bool,
-  options: MythicListItemOpts
-) -> bool {
-  var id: uint64 = mythic_id(ui, label);
-  var list: MythicNode* = list_run(ui);
-  var run: ScrollRun* = if (list != 0) (ScrollRun*)list->ext else (ScrollRun*)0;
-  mythic_box_begin(ui, row_box(id, if (run != 0) run->row_h else 0.0));
-  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
-  response.id = id;
-  row_content(ui, label, options);
-  mythic_end(ui);
-  var clicked: bool = response.clicked;
-  var ringed: bool = false;
-
-  if (run != 0) {
-    var state: MythicScrollState* =
-        mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
-    var row_index: int64 = run->next;
-    run->next = run->next + 1;
-
-    if (selected) {
-      state->sel_next = row_index;
-    }
-
-    if (ui->disabled_depth == 0) {
-      if (response.hovered) {
-        press_row(ui, run, state, row_index);
-      }
-
-      var active: bool = state->active == row_index;
-      clicked = clicked || (active && ui->activate_id == run->id);
-      ringed = active && mythic_focus_ring_on(ui, run->id);
-    }
-  }
-
-  add_row_paint(ui, response, selected, ringed);
-
-  // the caller changes its selection after this returns, so run the pass again
-  if (clicked) {
-    mythic_request_repass(ui);
-  }
-
-  return clicked;
 }

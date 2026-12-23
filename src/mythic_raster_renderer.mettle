@@ -1,0 +1,61 @@
+// the state of the CPU renderer
+import "mythic_memory";
+import "mythic_types";
+import "mythic_fonts";
+import "mythic_image";
+import "mythic_raster_path";
+import "mythic_raster_shadow";
+
+export const MYTHIC_TILE: int32 = 64;
+
+export struct MythicRenderer {
+  fonts: MythicFonts*;
+  images: MythicImages*;
+  w: int32;
+  h: int32;
+  tw: int32;
+  th: int32;
+  ntiles: int32;
+  // last and this frame's tile hashes
+  hash_a: uint64*;
+  hash_b: uint64*;
+  tile_start: int32*;                     // ntiles + 1 bin offsets
+  tile_fill: int32*;
+  bins: MythicVec<int32>;
+  boxes: MythicVec<MythicRectI>;              // device box per command, x0 y0 x1 y1 in x y w h
+  dirty: MythicVec<MythicRectI>;
+  dirty_tiles: uint8*;
+  gamma: uint8*;                          // 256-entry small-text darkening LUT
+  cover: uint8*;                          // glyph coverage to blend alpha, for cover_key
+  cover_key: int32;                       // color alpha, plus 256 when darkened
+  have_prev: bool;
+  stat_tiles: int32;                      // dirty tile count of the last render
+  stat_drawn: int32;                      // commands drawn in it, counted per tile
+  shadows: MythicShadowCache;
+  acc: MythicAccum;                         // path fill accumulation
+  cov: float32*;                            // MYTHIC_TILE^2 coverage scratch for strokes
+  prof: float32*;                           // 4 * MYTHIC_TILE profile scratch for shadows
+  alpha: uint32*;                           // MYTHIC_TILE blend alphas for one shadow row
+  layer: uint32*;                           // MYTHIC_TILE^2 premultiplied layer for rounded clips
+}
+
+export fn mythic_renderer_create(fonts: MythicFonts*, im: MythicImages*) -> MythicRenderer* {
+  var renderer: MythicRenderer* = new MythicRenderer;
+  renderer->fonts = fonts;
+  renderer->images = im;
+  renderer->gamma = (uint8*)mythic_malloc(256);
+  renderer->cover = (uint8*)mythic_malloc(256);
+  renderer->cover_key = -1;
+  var T2: int64 = (int64)MYTHIC_TILE * (int64)MYTHIC_TILE;
+  renderer->cov = (float32*)mythic_malloc(T2 * 4);
+  renderer->prof = (float32*)mythic_malloc((int64)MYTHIC_TILE * 16);
+  renderer->alpha = (uint32*)mythic_malloc((int64)MYTHIC_TILE * 4);
+  renderer->layer = (uint32*)mythic_malloc(T2 * 4);
+
+  for i: int32 in 0..256 {
+    var level: float32 = mythic_powf((float32)i / 255.0, 1.0 / 1.25);
+    renderer->gamma[i] = (uint8)mythic_clampi(mythic_iround(level * 255.0), 0, 255);
+  }
+
+  return renderer;
+}

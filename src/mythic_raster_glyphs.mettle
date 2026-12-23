@@ -1,0 +1,161 @@
+// draws glyphs from the atlas
+import "mythic_types";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_glyph";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+
+fn cover_table(renderer: MythicRenderer*, ca: int32, darken: bool) -> uint8* {
+  var key: int32 = ca;
+
+  if (darken) {
+    key = key + 256;
+  }
+
+  if (key == renderer->cover_key) {
+    return renderer->cover;
+  }
+
+  renderer->cover_key = key;
+  var table: uint8* = renderer->cover;
+  var gamma: uint8* = renderer->gamma;
+
+  for i: int32 in 0..256 {
+    var level: int32 = i;
+
+    if (darken) {
+      level = (int32)gamma[i];
+    }
+
+    table[i] = (uint8)((level * ca + 127) / 255);
+  }
+
+  return table;
+}
+
+// the glyphs of one command while they are drawn
+struct GlyphRun {
+  cache: MythicGlyphCache*;
+  face: MythicTtf*;
+  font: int32;
+  size_q: int32;
+  reach: MythicRect;       // of any glyph around its place: x, y is the least and w, h the most
+  cover: uint8*;           // alpha by coverage
+  color: uint32;
+}
+
+fn glyph_run(renderer: MythicRenderer*, command: MythicCmd*) -> GlyphRun {
+  var fonts: MythicFonts* = renderer->fonts;
+  var known: bool = command->res >= 0 && command->res < fonts->count;
+  var run: GlyphRun = { cache: &fonts->glyphs, font: if (known) command->res else 0 };
+  run.face = mythic_fonts_ttf(fonts, run.font);
+  run.size_q = mythic_iround(command->a * 4.0);
+  run.color = command->color;
+  run.cover =
+      cover_table(renderer, (int32)(command->color >> (uint32)24), command->b != 0.0);
+  var scale: float32 = command->a / (float32)run.face->upem;
+  run.reach.x = (float32)run.face->x_min * scale - 1.0;
+  run.reach.w = (float32)run.face->x_max * scale + 1.0;
+  run.reach.y = (float32)run.face->y_min * scale - 1.0;
+  run.reach.h = (float32)run.face->y_max * scale + 1.0;
+
+  return run;
+}
+
+fn may_touch(run: GlyphRun*, at: MythicGlyphPos, pixels: MythicRectI) -> bool {
+  return at.x + run->reach.w >= (float32)pixels.x && at.x + run->reach.x <= (float32)pixels.w
+      && at.y - run->reach.h <= (float32)pixels.h && at.y - run->reach.y >= (float32)pixels.y;
+}
+
+// blends color through one byte of coverage per pixel
+fn blend_cover(
+  run: GlyphRun*,
+  target: uint32*,
+  stride: int32,
+  source: uint8*,
+  pixel_width: int32,
+  pixel_height: int32
+) {
+  var lanes: uint64 = mythic_px_color_lanes(run->color);
+  var solid: uint32 = run->color | (uint32)0xFF000000;
+  var lane_mask: uint64 = MYTHIC_PX_LANES;
+  var cover: uint8* = run->cover;
+  var row: uint32* = target;
+  var from: uint8* = source;
+
+  for line: int32 in 0..pixel_height {
+    for column: int64 in 0..(int64)pixel_width {
+      var level: int64 = (int64)from[column];
+
+      if (level == 0) {
+        continue;
+      }
+
+      var alpha: uint64 = (uint64)cover[level];
+
+      if (alpha == (uint64)255) {
+        row[column] = solid;
+      } else {
+        var under: uint64 = (uint64)row[column];
+        under = (under | (under << (uint64)24)) & lane_mask;
+        under = lanes * alpha + under * ((uint64)255 - alpha) + MYTHIC_PX_LANE_HALF;
+        under = ((under + ((under >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
+        row[column] = (uint32)(under | (under >> (uint64)24));
+      }
+    }
+
+    from = from + (int64)MYTHIC_ATLAS_SIZE;
+    row = row + (int64)stride;
+  }
+}
+
+fn draw_glyph(run: GlyphRun*, fb: MythicFramebuffer, pixels: MythicRectI, at: MythicGlyphPos) {
+  var column: int32 = mythic_px_ifloor(at.x);
+  var quarter: int32 = (int32)((at.x - (float32)column) * 4.0 + 0.5);
+
+  if (quarter >= 4) {
+    quarter = 0;
+    column = column + 1;
+  }
+
+  var entry: MythicGlyphEntry =
+      *mythic_glyph_get(run->cache, run->face, run->font, at.glyph, run->size_q, quarter);
+  var left: int32 = column + entry.left;
+  var top: int32 = mythic_px_ifloor(at.y + 0.5) + entry.top;
+  var x0: int32 = mythic_maxi(left, pixels.x);
+  var x1: int32 = mythic_mini(left + entry.w, pixels.w);
+  var y0: int32 = mythic_maxi(top, pixels.y);
+  var y1: int32 = mythic_mini(top + entry.h, pixels.h);
+
+  if (entry.w == 0 || x0 >= x1 || y0 >= y1) {
+    return;
+  }
+
+  var source: uint8* = run->cache->pages.data[entry.page].px
+      + (int64)(entry.y + y0 - top) * (int64)MYTHIC_ATLAS_SIZE + (int64)(entry.x + x0 - left);
+  var target: uint32* = fb.px + (int64)y0 * (int64)fb.stride + (int64)x0;
+  blend_cover(run, target, fb.stride, source, x1 - x0, y1 - y0);
+}
+
+export fn mythic_px_draw_glyphs(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*,
+  dl: MythicDrawList*
+) {
+  if (renderer->fonts == 0 || renderer->fonts->count == 0) {
+    return;
+  }
+
+  var run: GlyphRun = glyph_run(renderer, command);
+
+  for k: int32 in 0..command->count {
+    var at: MythicGlyphPos = dl->glyphs.data[(int64)(command->first + k)];
+
+    if (may_touch(&run, at, pixels)) {
+      draw_glyph(&run, fb, pixels, at);
+    }
+  }
+}

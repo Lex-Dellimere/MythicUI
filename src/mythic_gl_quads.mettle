@@ -1,0 +1,213 @@
+// the quads the shader draws, and helpers for them
+import "std/mem";
+import "std/io";
+import "glint/glint";
+import "mythic_types";
+import "mythic_dl";
+import "mythic_gl_state";
+
+// make_shape in mythic_raster: radii scaled down so opposite corners never overlap
+export fn mythic_gl_shape_of(
+  across: float32,
+  down: float32,
+  width: float32,
+  height: float32,
+  rc: MythicCorners
+) -> MythicGlShape {
+  var shape: MythicGlShape = {
+    x0: across,
+    y0: down,
+    x1: across + width,
+    y1: down + height,
+    tl: mythic_maxf(rc.tl, 0.0),
+    tr: mythic_maxf(rc.tr, 0.0),
+    br: mythic_maxf(rc.br, 0.0),
+    bl: mythic_maxf(rc.bl, 0.0)
+  };
+  var factor: float32 = 1.0;
+
+  if (shape.tl + shape.tr > width) {
+    factor = mythic_minf(factor, width / (shape.tl + shape.tr));
+  }
+
+  if (shape.bl + shape.br > width) {
+    factor = mythic_minf(factor, width / (shape.bl + shape.br));
+  }
+
+  if (shape.tl + shape.bl > height) {
+    factor = mythic_minf(factor, height / (shape.tl + shape.bl));
+  }
+
+  if (shape.tr + shape.br > height) {
+    factor = mythic_minf(factor, height / (shape.tr + shape.br));
+  }
+
+  if (factor < 1.0) {
+    shape.tl = shape.tl * factor;
+    shape.tr = shape.tr * factor;
+    shape.br = shape.br * factor;
+    shape.bl = shape.bl * factor;
+  }
+
+  return shape;
+}
+
+export fn mythic_gl_q4(value: float32) -> float32 {
+  return mythic_roundf(value * 4.0) * 0.25;
+}
+
+export fn mythic_gl_set_shape(inst: MythicGlInst*, shape: MythicGlShape) {
+  inst->a0 = shape.x0;
+  inst->a1 = shape.y0;
+  inst->a2 = shape.x1;
+  inst->a3 = shape.y1;
+  inst->b0 = shape.tl;
+  inst->b1 = shape.tr;
+  inst->b2 = shape.br;
+  inst->b3 = shape.bl;
+}
+
+export fn mythic_gl_fbits(factor: float32) -> uint64 {
+  var held: float32 = factor;
+
+  return (uint64)*(uint32*)&held;
+}
+
+export fn mythic_gl_tex_new(target: uint32) -> uint32 {
+  var texture: uint32 = 0;
+  glGenTextures(1, &texture);
+  glBindTexture(target, texture);
+  glTexParameteri(target, GL_TEXTURE_MIN_FILTER, (int32)GL_NEAREST);
+  glTexParameteri(target, GL_TEXTURE_MAG_FILTER, (int32)GL_NEAREST);
+  glTexParameteri(target, GL_TEXTURE_WRAP_S, (int32)GL_CLAMP_TO_EDGE);
+  glTexParameteri(target, GL_TEXTURE_WRAP_T, (int32)GL_CLAMP_TO_EDGE);
+  glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0);
+
+  return texture;
+}
+
+export fn mythic_gl_set_attribs(off: int64) {
+  var st: int32 = MYTHIC_GL_INST_BYTES;
+  glVertexAttribIPointer(0, 4, GL_INT, st, (rawptr)off);
+  glVertexAttribIPointer(1, 4, GL_INT, st, (rawptr)(off + 16));
+  glVertexAttribPointer(2, 4, GL_FLOAT, (uint8)0, st, (rawptr)(off + 32));
+  glVertexAttribPointer(3, 4, GL_FLOAT, (uint8)0, st, (rawptr)(off + 48));
+  glVertexAttribPointer(4, 4, GL_FLOAT, (uint8)0, st, (rawptr)(off + 64));
+  glVertexAttribPointer(5, 4, GL_FLOAT, (uint8)0, st, (rawptr)(off + 80));
+  glVertexAttribIPointer(6, 4, GL_UNSIGNED_INT, st, (rawptr)(off + 96));
+}
+
+export fn mythic_gl_clip_info(
+  renderer: MythicGLRenderer*,
+  dl: MythicDrawList*,
+  ci: int32
+) -> uint32 {
+  var ns: int32 = mythic_dl_clip_shape_count(dl, ci);
+
+  if (ns == 0) {
+    return (uint32)0;
+  }
+
+  var cf: int32* = &renderer->clip_first.data[(int64)ci];
+
+  if (*cf == 0) {
+    *cf = (int32)(renderer->shapes.len / 8) + 1;
+
+    for i: int32 in 0..ns {
+      var cl: MythicClip = mythic_dl_clip_shape(dl, ci, i);
+      var rc: MythicCorners = { tl: cl.radius, tr: cl.radius, br: cl.radius, bl: cl.radius };
+      var shape: MythicGlShape = mythic_gl_shape_of(cl.x, cl.y, cl.w, cl.h, rc);
+      mythic_vec_push<float32>(&renderer->shapes, shape.x0);
+      mythic_vec_push<float32>(&renderer->shapes, shape.y0);
+      mythic_vec_push<float32>(&renderer->shapes, shape.x1);
+      mythic_vec_push<float32>(&renderer->shapes, shape.y1);
+      mythic_vec_push<float32>(&renderer->shapes, shape.tl);
+      mythic_vec_push<float32>(&renderer->shapes, 0.0);
+      mythic_vec_push<float32>(&renderer->shapes, 0.0);
+      mythic_vec_push<float32>(&renderer->shapes, 0.0);
+    }
+  }
+
+  return ((uint32)(*cf - 1) << (uint32)8) | (uint32)mythic_mini(ns, 255);
+}
+
+fn takes_texture(batch: MythicGlBatch*, tex: uint32) -> bool {
+  return batch->big == 0 && (tex == 0 || batch->tex == 0 || batch->tex == tex);
+}
+
+export fn mythic_gl_push_inst(
+  renderer: MythicGLRenderer*,
+  pixels: MythicRectI,
+  cb: MythicRectI,
+  kind: int32,
+  color: uint32,
+  clip: uint32,
+  tex: uint32
+) -> MythicGlInst* {
+  var inst: MythicGlInst;
+  inst.bx0 = pixels.x;
+  inst.by0 = pixels.y;
+  inst.bx1 = pixels.w;
+  inst.by1 = pixels.h;
+  inst.cx0 = cb.x;
+  inst.cy0 = cb.y;
+  inst.cx1 = cb.w;
+  inst.cy1 = cb.h;
+  inst.kind = (uint32)kind;
+  inst.color = color;
+  inst.clip = clip;
+  var count: int32 = (int32)renderer->insts.len;
+
+  if (renderer->batches.len == 0
+      || !takes_texture(&renderer->batches.data[renderer->batches.len - 1], tex)) {
+    var nb: MythicGlBatch = { first: count, count: 0, tex: tex, big: 0 };
+    mythic_vec_push<MythicGlBatch>(&renderer->batches, nb);
+  }
+
+  var last: MythicGlBatch* = &renderer->batches.data[renderer->batches.len - 1];
+
+  if (tex != (uint32)0) {
+    last->tex = tex;
+  }
+
+  last->count = last->count + 1;
+
+  return mythic_vec_push<MythicGlInst>(&renderer->insts, inst);
+}
+
+// A band piece is its own batch, so its coverage uploads right before it draws.
+export fn mythic_gl_push_big(
+  renderer: MythicGLRenderer*,
+  big: MythicGlBig,
+  cb: MythicRectI,
+  color: uint32,
+  clip: uint32
+) {
+  var jb: MythicGlBig* = mythic_vec_push<MythicGlBig>(&renderer->bigs, big);
+  var nb: MythicGlBatch = {
+    first: (int32)renderer->insts.len,
+    count: 1,
+    tex: (uint32)0,
+    big: (int32)renderer->bigs.len
+  };
+  mythic_vec_push<MythicGlBatch>(&renderer->batches, nb);
+  var inst: MythicGlInst;
+  inst.bx0 = jb->x0;
+  inst.by0 = jb->y0;
+  inst.bx1 = jb->x1;
+  inst.by1 = jb->y1;
+  inst.cx0 = cb.x;
+  inst.cy0 = cb.y;
+  inst.cx1 = cb.w;
+  inst.cy1 = cb.h;
+  inst.kind = (uint32)8;
+  inst.color = color;
+  inst.clip = clip;
+  inst.a0 = (float32)(0 - jb->x0);
+  inst.a1 = (float32)(jb->slot_y - jb->y0);
+  mythic_vec_push<MythicGlInst>(&renderer->insts, inst);
+}
+
+export fn mythic_gl_overlaps(box: MythicRectI, other: MythicRectI) -> bool {
+  return box.x < other.w && box.w > other.x && box.y < other.h && box.h > other.y;
+}

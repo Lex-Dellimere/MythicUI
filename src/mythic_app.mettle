@@ -12,6 +12,7 @@ import "mythic_png";
 import "mythic_theme";
 import "mythic_ctx";
 import "mythic_layout";
+import "mythic_layout_paint";
 import "mythic_paint";
 import "mythic_render_gl";
 import "glint/glint";

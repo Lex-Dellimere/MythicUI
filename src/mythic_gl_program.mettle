@@ -1,0 +1,265 @@
+// builds the shader program and frees the renderer
+import "std/mem";
+import "std/io";
+import "glint/glint";
+import "mythic_fonts";
+import "mythic_image";
+import "mythic_gl_state";
+import "mythic_gl_quads";
+import "mythic_gl_commands";
+
+fn uniform_i(prog: uint32, name: cstring, new_value: int32) {
+  var loc: int32 = glGetUniformLocation(prog, name);
+
+  if (loc >= 0) {
+    glUniform1i(loc, new_value);
+  }
+}
+
+/// needs GL 3.3 core on ctx and waits for the shaders. readback is for headless contexts. It
+/// returns 0 when the shaders fail to mythic_gl_build, and mythic_gl_error says why.
+export fn mythic_gl_create(
+  ctx: GlintContext*,
+  fonts: MythicFonts*,
+  im: MythicImages*,
+  readback: bool
+) -> MythicGLRenderer* {
+  var renderer: MythicGLRenderer* = mythic_gl_create_async(ctx, fonts, im, readback);
+
+  if (renderer == 0) {
+    return renderer;
+  }
+
+  if (mythic_gl_poll(renderer, true) != 1) {
+    mythic_gl_destroy(renderer);
+
+    return (MythicGLRenderer*)0;
+  }
+
+  return renderer;
+}
+
+/// returns while the shaders compile. Call mythic_gl_poll until it returns 1 before rendering.
+export fn mythic_gl_create_async(
+  ctx: GlintContext*,
+  fonts: MythicFonts*,
+  im: MythicImages*,
+  readback: bool
+) -> MythicGLRenderer* {
+  if (glint_gl_version(ctx) < 33) {
+    g_mythic_gl_why = "GL 3.3 not available";
+
+    return (MythicGLRenderer*)0;
+  }
+
+  var vs: string = g_mythic_gl_vs;
+  var fs: string = g_mythic_gl_fs;
+  var prog: uint32 = glint_program_start(vs, fs);
+
+  if (prog == (uint32)0) {
+    g_mythic_gl_why = glint_error();
+
+    return (MythicGLRenderer*)0;
+  }
+
+  var renderer: MythicGLRenderer* = new MythicGLRenderer;
+  renderer->ctx = ctx;
+  g_mythic_gl_cur = ctx;
+  renderer->fonts = fonts;
+  renderer->images = im;
+  renderer->readback = readback;
+  renderer->dmg = mythic_renderer_create(fonts, im);
+  renderer->prog = prog;
+  glGenVertexArrays(1, &renderer->vao);
+  glBindVertexArray(renderer->vao);
+  glGenBuffers(1, &renderer->vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, renderer->vbo);
+
+  for i: int32 in 0..7 {
+    glEnableVertexAttribArray((uint32)i);
+    glVertexAttribDivisor((uint32)i, (uint32)1);
+  }
+
+  renderer->tex_clips = mythic_gl_tex_new(GL_TEXTURE_2D);
+  renderer->tex_paths = mythic_gl_tex_new(GL_TEXTURE_2D);
+  glTexImage2D(
+    GL_TEXTURE_2D,
+    0,
+    (int32)GL_R32F,
+    MYTHIC_GL_PATH_ATLAS,
+    MYTHIC_GL_PATH_ATLAS,
+    0,
+    GL_RED,
+    GL_FLOAT,
+    (rawptr)0
+  );
+  renderer->glyph_gen = -1;
+  var mt: int32 = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mt);
+  renderer->max_tex = mythic_maxi(mt, MYTHIC_GL_PATH_ATLAS);      // GL 3.3 guarantees 1024
+
+  if (glGetError() != GL_NO_ERROR) {
+    g_mythic_gl_why = "GL error while setting up the renderer";
+    mythic_gl_destroy(renderer);
+
+    return (MythicGLRenderer*)0;
+  }
+
+  return renderer;
+}
+
+fn prog_setup(renderer: MythicGLRenderer*) -> bool {
+  var prog: uint32 = renderer->prog;
+  glUseProgram(prog);
+  renderer->u_size = glGetUniformLocation(prog, "u_size");
+  uniform_i(prog, "u_glyphs", 0);
+  uniform_i(prog, "u_paths", 1);
+  uniform_i(prog, "u_image", 2);
+  uniform_i(prog, "u_clips", 3);
+  var lut: float32[256];
+
+  for i: int32 in 0..256 {
+    var level: float32 = mythic_powf((float32)i / 255.0, 1.0 / 1.25);
+    lut[i] = (float32)mythic_clampi(mythic_iround(level * 255.0), 0, 255);
+  }
+
+  var lg: int32 = glGetUniformLocation(prog, "u_gamma");
+
+  if (lg >= 0) {
+    glUniform4fv(lg, 64, &lut[0]);
+  }
+
+  return glGetError() == GL_NO_ERROR;
+}
+
+/// 1 ready, 0 still compiling, -1 failed (destroy the renderer). With block it waits instead of 0.
+export fn mythic_gl_poll(renderer: MythicGLRenderer*, block: bool) -> int32 {
+  if (renderer == 0) {
+    return -1;
+  }
+
+  if (renderer->prog_state != 0) {
+    return renderer->prog_state;
+  }
+
+  if (renderer->test_wait > 0) {
+    renderer->test_wait = renderer->test_wait - 1;
+
+    return 0;
+  }
+
+  mythic_gl_use_ctx(renderer);
+
+  if (renderer->test_fail) {
+    glDeleteProgram(renderer->prog);
+    renderer->prog = (uint32)0;
+    g_mythic_gl_why = "the shader program failed to mythic_gl_build (test hook)";
+    renderer->prog_state = -1;
+
+    return -1;
+  }
+
+  if (block) {
+    var ok: int32 = 0;
+    // the driver waits for its compile threads here
+    glGetProgramiv(renderer->prog, GL_LINK_STATUS, &ok);
+  }
+
+  var st: int32 = glint_program_poll(renderer->prog);
+
+  if (st == 0) {
+    return 0;
+  }
+
+  if (st < 0) {
+    renderer->prog = (uint32)0;                              // Glint deleted it
+    g_mythic_gl_why = glint_error();
+    renderer->prog_state = -1;
+
+    return -1;
+  }
+
+  if (!prog_setup(renderer)) {
+    g_mythic_gl_why = "GL error while setting up the shader program";
+    renderer->prog_state = -1;
+
+    return -1;
+  }
+
+  renderer->prog_state = 1;
+
+  return 1;
+}
+
+/// the context stays
+export fn mythic_gl_destroy(renderer: MythicGLRenderer*) {
+  if (renderer == 0) {
+    return;
+  }
+
+  // a lost context took the GL objects with it, and with a dead X server even making it
+  // current can fail, so only the CPU side is freed
+  if (!renderer->ctx->lost) {
+    gl_free(renderer);
+  }
+
+  mythic_renderer_destroy(renderer->dmg);
+  mythic_vec_free<MythicGlInst>(&renderer->insts);
+  mythic_vec_free<MythicGlBatch>(&renderer->batches);
+  mythic_vec_free<int32>(&renderer->clip_first);
+  mythic_vec_free<float32>(&renderer->shapes);
+  mythic_vec_free<int32>(&renderer->glyph_dirty);
+  mythic_vec_free<MythicAtlasShelf>(&renderer->path_shelves);
+  mythic_map_free<MythicGlPathEnt>(&renderer->path_map);
+  mythic_vec_free<MythicGlImg>(&renderer->imgs);
+  mythic_vec_free<MythicGlBig>(&renderer->bigs);
+
+  if (renderer->path_buf != 0) {
+    free((rawptr)renderer->path_buf);
+  }
+
+  if (renderer->acc_base != 0) {
+    free((rawptr)renderer->acc_base);
+  }
+
+  free((rawptr)renderer);
+  g_mythic_gl_cur = (GlintContext*)0;
+}
+
+fn gl_free(renderer: MythicGLRenderer*) {
+  mythic_gl_use_ctx(renderer);
+
+  if (renderer->prog != (uint32)0) {
+    glDeleteProgram(renderer->prog);
+  }
+
+  if (renderer->vbo != (uint32)0) {
+    glDeleteBuffers(1, &renderer->vbo);
+  }
+
+  if (renderer->vao != (uint32)0) {
+    glDeleteVertexArrays(1, &renderer->vao);
+  }
+
+  if (renderer->tex_glyphs != (uint32)0) {
+    glDeleteTextures(1, &renderer->tex_glyphs);
+  }
+
+  if (renderer->tex_paths != (uint32)0) {
+    glDeleteTextures(1, &renderer->tex_paths);
+  }
+
+  if (renderer->tex_clips != (uint32)0) {
+    glDeleteTextures(1, &renderer->tex_clips);
+  }
+
+  if (renderer->tex_big != (uint32)0) {
+    glDeleteTextures(1, &renderer->tex_big);
+  }
+
+  for i: int64 in 0..renderer->imgs.len {
+    if (renderer->imgs.data[i].tex != (uint32)0) {
+      glDeleteTextures(1, &renderer->imgs.data[i].tex);
+    }
+  }
+}

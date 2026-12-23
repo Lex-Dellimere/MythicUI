@@ -1,0 +1,21 @@
+// scroll positions and sizes along one axis
+import "mythic_layout";
+
+// an open scroll view or list, kept on its node until mythic_end
+export struct MythicScrollRun {
+  id: uint64;
+  focus_len: int64;              // focus order length at begin: entries after it are inside
+  list: bool;
+  // list: first row built, index of the next list_item
+  first: int64;
+  next: int64;
+  row_h: float32;
+  // set by mythic_list_visible_range
+  count: int64;
+  last: int64;
+  ranged: bool;
+}
+
+export fn mythic_scroll_round64(value: float64) -> float64 {
+  return (float64)(int64)(value + 0.5);
+}

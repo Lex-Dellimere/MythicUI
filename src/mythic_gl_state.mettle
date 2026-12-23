@@ -1,0 +1,160 @@
+// the state of the OpenGL renderer
+import "std/mem";
+import "std/io";
+import "glint/glint";
+import "mythic_fonts";
+import "mythic_glyph";
+import "mythic_image";
+import "mythic_raster_path";
+
+export var g_mythic_gl_vs: string = import_str "../assets/shaders/mythic_ui.vert";
+export var g_mythic_gl_fs: string = import_str "../assets/shaders/mythic_ui.frag";
+export var g_mythic_gl_why: cstring = "";
+export var g_mythic_gl_cur: GlintContext* = 0;     // the context made current last
+
+export const MYTHIC_GL_PATH_ATLAS = 1024;
+// largest cached sprite area, a quarter of the atlas
+export const MYTHIC_GL_PATH_SPRITE_AREA = 262144;
+export const MYTHIC_GL_BIG_BAND = 128;             // rows per band of an oversized path
+export const MYTHIC_GL_BIG_SLOTS = 4;              // band slots in the band texture, used in turn
+// widest band piece, also capped by GL_MAX_TEXTURE_SIZE
+export const MYTHIC_GL_BIG_MAX_W = 4096;
+export const MYTHIC_GL_CLIP_ROW = 1024;            // texels per row of the clip shape texture
+export const MYTHIC_GL_INST_BYTES = 112;
+
+// one quad, whose slots a..d depend on the kind as mythic_ui.frag lists
+export struct MythicGlInst {
+  bx0: int32;
+  by0: int32;
+  bx1: int32;
+  by1: int32;
+  cx0: int32;
+  cy0: int32;
+  cx1: int32;
+  cy1: int32;
+  a0: float32;
+  a1: float32;
+  a2: float32;
+  a3: float32;
+  b0: float32;
+  b1: float32;
+  b2: float32;
+  b3: float32;
+  c0: float32;
+  c1: float32;
+  c2: float32;
+  c3: float32;
+  d0: float32;
+  d1: float32;
+  d2: float32;
+  d3: float32;
+  kind: uint32;
+  color: uint32;
+  color2: uint32;
+  clip: uint32;
+}
+
+// big: band job index + 1
+export struct MythicGlBatch {
+  first: int32;
+  count: int32;
+  tex: uint32;
+  big: int32;
+}
+
+// band piece of an oversized path: command ci over device rect x0 y0 x1 y1, uploaded to
+// rows slot_y and on of the band texture right before its batch draws.
+export struct MythicGlBig {
+  ci: int32;
+  x0: int32;
+  y0: int32;
+  x1: int32;
+  y1: int32;
+  slot_y: int32;
+}
+
+export struct MythicGlImg {
+  tex: uint32;
+  gen: int32;
+}
+
+export struct MythicGlPathEnt {
+  x: int32;
+  y: int32;
+}
+
+export struct MythicGlShape {
+  x0: float32;
+  y0: float32;
+  x1: float32;
+  y1: float32;
+  tl: float32;
+  tr: float32;
+  br: float32;
+  bl: float32;
+}
+
+export struct MythicGLRenderer {
+  ctx: GlintContext*;
+  fonts: MythicFonts*;
+  images: MythicImages*;
+  dmg: MythicRenderer*;               // tracks tile damage and command boxes and draws nothing
+  readback: bool;                     // headless: dirty rects are copied into a CPU framebuffer
+  prog: uint32;
+  vao: uint32;
+  vbo: uint32;
+  vbo_cap: int64;
+  u_size: int32;
+  w: int32;
+  h: int32;
+  frames: int64;
+  hist: int32[16];                    // dirty bounding boxes of the last 4 frames (x0 y0 x1 y1)
+  hist_n: int32;
+  insts: MythicVec<MythicGlInst>;
+  batches: MythicVec<MythicGlBatch>;
+  clip_first: MythicVec<int32>;       // per clip index: first shape + 1 (0 = not built this frame)
+  shapes: MythicVec<float32>;         // 8 floats per rounded clip shape
+  tex_clips: uint32;
+  tex_glyphs: uint32;
+  glyph_layers: int32;
+  glyph_gen: int32;
+  glyph_count: int64;
+  glyph_all: bool;
+  glyph_dirty: MythicVec<int32>;      // per page: first row, end row (end 0 = clean)
+  tex_paths: uint32;
+  path_map: MythicMap<MythicGlPathEnt>;
+  path_shelves: MythicVec<MythicAtlasShelf>;
+  path_next_y: int32;
+  path_full: bool;
+  path_buf: float32*;
+  path_cap: int64;
+  // acc.acc = acc_base + 4 (see mythic_gl_path_cov)
+  acc: MythicAccum;
+  acc_base: float32*;
+  imgs: MythicVec<MythicGlImg>;
+  path_uploads: int64;                // for tests
+  // oversized paths stream bands through tex_big (big_w x MYTHIC_GL_BIG_BAND * MYTHIC_GL_BIG_SLOTS)
+  tex_big: uint32;
+  big_w: int32;
+  bigs: MythicVec<MythicGlBig>;
+  big_slot: int32;
+  max_tex: int32;                     // GL_MAX_TEXTURE_SIZE
+  prog_state: int32;                  // 1 linked and set up, 0 still compiling, -1 failed
+  lost: bool;                         // a frame found the context lost
+  test_wait: int32;                   // test hook: polls that still say "compiling"
+  test_lost: int32;                   // test hook: frames left until a reported loss
+  test_fail: bool;                    // test hook: the program fails to mythic_gl_build
+  warm: bool;                         // set by mythic_gl_warm: draw without showing
+}
+
+export fn mythic_gl_use_ctx(renderer: MythicGLRenderer*) {
+  if (g_mythic_gl_cur != renderer->ctx) {
+    glint_make_current(renderer->ctx);
+    g_mythic_gl_cur = renderer->ctx;
+  }
+}
+
+/// why the last mythic_gl_create (or the offscreen helper) failed
+export fn mythic_gl_error() -> cstring {
+  return g_mythic_gl_why;
+}

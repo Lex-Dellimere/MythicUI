@@ -1,0 +1,127 @@
+// brings the picture to the window
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_w32_api";
+import "mythic_w32_state";
+
+fn blit(window: MythicW32*, hdc: int64, rx: int32, ry: int32, rw: int32, rh: int32) {
+  // one DIB per rect, starting at row ry, avoids the top-down ySrc ambiguity
+  var bmi: MythicW32Bmi;
+  bmi.size = 40;
+  bmi.width = window->fb_w;
+  bmi.height = 0 - rh;
+  bmi.planes = (uint16)1;
+  bmi.bit_count = (uint16)32;
+  var rows: uint32* = window->px + (int64)ry * (int64)window->fb_w;
+  mythic_w32_SetDIBitsToDevice(
+    hdc,
+    rx,
+    ry,
+    (uint32)rw,
+    (uint32)rh,
+    rx,
+    0,
+    0,
+    (uint32)rh,
+    (rawptr)rows,
+    &bmi,
+    0
+  );
+}
+
+export fn mythic_w32_present_rects(
+  window: MythicW32*,
+  hdc_in: int64,
+  rects: MythicRectI*,
+  rect_count: int32
+) {
+  if (window->px == 0 || window->hwnd == 0) {
+    return;
+  }
+
+  var hdc: int64 = hdc_in;
+
+  if (hdc == 0) {
+    hdc = mythic_w32_GetDC(window->hwnd);
+  }
+
+  var full: MythicRectI = { x: 0, y: 0, w: window->fb_w, h: window->fb_h };
+  var list: MythicRectI* = rects;
+  var cnt: int32 = rect_count;
+
+  if (cnt <= 0 || list == 0) {
+    list = &full;
+    cnt = 1;
+  }
+
+  for i: int32 in 0..cnt {
+    var pixels: MythicRectI = list[i];
+
+    if (pixels.x < 0) {
+      pixels.w = pixels.w + pixels.x;
+      pixels.x = 0;
+    }
+
+    if (pixels.y < 0) {
+      pixels.h = pixels.h + pixels.y;
+      pixels.y = 0;
+    }
+
+    if (pixels.x + pixels.w > window->fb_w) {
+      pixels.w = window->fb_w - pixels.x;
+    }
+
+    if (pixels.y + pixels.h > window->fb_h) {
+      pixels.h = window->fb_h - pixels.y;
+    }
+
+    if (pixels.w > 0 && pixels.h > 0) {
+      blit(window, hdc, pixels.x, pixels.y, pixels.w, pixels.h);
+    }
+  }
+
+  if (hdc_in == 0) {
+    mythic_w32_ReleaseDC(window->hwnd, hdc);
+  }
+
+  window->fb_valid = true;
+}
+
+export fn mythic_w32_framebuffer(self: rawptr) -> MythicFramebuffer {
+  var window: MythicW32* = (MythicW32*)self;
+  var fw: int32 = window->win_w;
+  var fh: int32 = window->win_h;
+
+  if (fw < 1) {
+    fw = 1;
+  }
+
+  if (fh < 1) {
+    fh = 1;
+  }
+
+  if (window->px == 0 || window->fb_w != fw || window->fb_h != fh) {
+    if (window->px != 0) {
+      free(window->px);
+    }
+
+    window->px = (uint32*)mythic_malloc((int64)fw * (int64)fh * 4);
+    window->fb_w = fw;
+    window->fb_h = fh;
+    window->fb_valid = false;
+  }
+
+  var fb: MythicFramebuffer;
+  fb.px = window->px;
+  fb.w = window->fb_w;
+  fb.h = window->fb_h;
+  fb.stride = window->fb_w;
+
+  return fb;
+}
+
+export fn mythic_w32_present(self: rawptr, rects: MythicRectI*, rect_count: int32) {
+  var window: MythicW32* = (MythicW32*)self;
+  mythic_w32_present_rects(window, 0, rects, rect_count);
+}

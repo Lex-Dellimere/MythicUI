@@ -1,0 +1,101 @@
+// pixels per logical pixel
+import "std/mem";
+import "std/io";
+import "mythic_types";
+import "mythic_w32_api";
+import "mythic_w32_state";
+
+export fn mythic_w32_outer_size(window: MythicW32*, cw: int32, ch: int32, ow: int32*, oh: int32*) {
+  var rect: MythicW32Rect = { left: 0, top: 0, right: cw, bottom: ch };
+  mythic_w32_AdjustWindowRectEx(&rect, window->style, 0, 0);
+  *ow = rect.right - rect.left;
+  *oh = rect.bottom - rect.top;
+}
+
+export fn mythic_w32_use_scale(window: MythicW32*, scale: float32) {
+  var changed: bool = window->scale != scale;
+  window->scale = scale;
+  window->min_w = (int32)((float32)window->min_lw * scale + 0.5);
+  window->min_h = (int32)((float32)window->min_lh * scale + 0.5);
+
+  if (!changed || window->creating) {
+    return;
+  }
+
+  var ev: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: scale };
+  mythic_w32_push_ev(window, ev);
+}
+
+export fn mythic_w32_set_scale(self: rawptr, scale: float32) {
+  var window: MythicW32* = (MythicW32*)self;
+  window->asked_scale = scale;
+
+  if (scale > 0.0) {
+    mythic_w32_use_scale(window, scale);
+  } else if (window->env_scale > 0.0) {
+    mythic_w32_use_scale(window, window->env_scale);
+  } else {
+    mythic_w32_use_scale(window, (float32)window->dpi / 96.0);
+  }
+}
+
+export fn mythic_w32_system_dpi() -> int32 {
+  var user32: int64 = mythic_w32_LoadLibraryA("user32.dll");
+  var address: int64 = mythic_w32_GetProcAddress(user32, "GetDpiForSystem");
+
+  if (address != 0) {
+    var read_dpi: fn() -> uint32 = (fn() -> uint32)address;
+    var dpi: int32 = (int32)read_dpi();
+
+    if (dpi > 0) {
+      return dpi;
+    }
+  }
+
+  var hdc: int64 = mythic_w32_GetDC(0);
+  var d2: int32 = mythic_w32_GetDeviceCaps(hdc, 88);   // LOGPIXELSX
+  mythic_w32_ReleaseDC(0, hdc);
+
+  if (d2 <= 0) {
+    d2 = 96;
+  }
+
+  return d2;
+}
+
+export fn mythic_w32_env_scale(out: float32*) -> bool {
+  var buf: uint8[32];
+  var count: uint32 = mythic_w32_GetEnvironmentVariableA("MYTHIC_SCALE", &buf[0], (uint32)32);
+
+  if (count == (uint32)0 || count >= (uint32)32) {
+    return false;
+  }
+
+  var value: float32 = 0.0;
+  var k: int32 = 0;
+  var nn: int32 = (int32)count;
+
+  while (k < nn && buf[k] >= (uint8)48 && buf[k] <= (uint8)57) {
+    value = value * 10.0 + (float32)((int32)buf[k] - 48);
+    k = k + 1;
+  }
+
+  if (k < nn && buf[k] == (uint8)46) {
+    k = k + 1;
+    var factor: float32 = 0.1;
+
+    while (k < nn && buf[k] >= (uint8)48 && buf[k] <= (uint8)57) {
+      value = value + factor * (float32)((int32)buf[k] - 48);
+      factor = factor * 0.1;
+      k = k + 1;
+    }
+  }
+
+  if (value <= 0.0) {
+    return false;
+  }
+
+  *out = value;
+
+  return true;
+}

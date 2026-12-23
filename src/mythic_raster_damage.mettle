@@ -1,0 +1,374 @@
+// finds the tiles that changed and the commands in each
+import "mythic_types";
+import "mythic_dl";
+import "mythic_image";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+
+fn resize(renderer: MythicRenderer*, pixel_width: int32, pixel_height: int32) {
+  if (renderer->hash_a != 0) {
+    free((rawptr)renderer->hash_a);
+    free((rawptr)renderer->hash_b);
+    free((rawptr)renderer->tile_start);
+    free((rawptr)renderer->tile_fill);
+    free((rawptr)renderer->dirty_tiles);
+  }
+
+  renderer->w = pixel_width;
+  renderer->h = pixel_height;
+  renderer->tw = (pixel_width + MYTHIC_TILE - 1) / MYTHIC_TILE;
+  renderer->th = (pixel_height + MYTHIC_TILE - 1) / MYTHIC_TILE;
+  renderer->ntiles = renderer->tw * renderer->th;
+  var count: int64 = (int64)renderer->ntiles + 1;
+  renderer->hash_a = (uint64*)calloc(count, 8);
+  renderer->hash_b = (uint64*)calloc(count, 8);
+  renderer->tile_start = (int32*)calloc(count, 4);
+  renderer->tile_fill = (int32*)calloc(count, 4);
+  renderer->dirty_tiles = (uint8*)calloc(count, 1);
+  renderer->have_prev = false;
+}
+
+fn hmix(hash: uint64, added_bits: uint64) -> uint64 {
+  var mixed: uint64 = (hash ^ added_bits) * (uint64)0x9E3779B97F4A7C15;
+
+  return mixed ^ (mixed >> (uint64)29);
+}
+
+fn clip_hash(dl: MythicDrawList*, ci: int32) -> uint64 {
+  var hash: uint64 = 0x243F6A8885A308D3;
+  var ns: int32 = mythic_dl_clip_shape_count(dl, ci);
+  var cl: uint32* = (uint32*)&dl->clips.data[(int64)(ci - ns)];
+
+  for i: int32 in 0..5 * (ns + 1) {
+    hash = hmix(hash, (uint64)cl[i]);
+  }
+
+  return hash;
+}
+
+// seed is the clip's hash. clip and first are places in a list, which move when something is added
+// before them, so they stay out
+fn cmd_hash(
+  renderer: MythicRenderer*,
+  dl: MythicDrawList*,
+  command: MythicCmd*,
+  seed: uint64
+) -> uint64 {
+  var counts: uint64 = (uint64)(uint32)command->kind
+      | ((uint64)(uint32)command->count << (uint64)32);
+  var hash: uint64 = hmix(seed, counts);
+  var words: uint64* = (uint64*)command;
+
+  for i: int32 in 1..9 {
+    hash = (hash ^ words[i]) * (uint64)0x9E3779B97F4A7C15;
+    hash = hash ^ (hash >> (uint64)29);
+  }
+
+  if (command->kind == MYTHIC_CMD_IMAGE) {
+    var im: MythicImage* = mythic_images_get(renderer->images, command->res);
+
+    if (im != 0) {
+      hash = hmix(hash, (uint64)im->gen * (uint64)0x100000001 + (uint64)(int64)command->res);
+    }
+  }
+
+  if (command->kind == MYTHIC_CMD_GLYPHS && command->count > 0) {
+    var gw: uint32* = (uint32*)&dl->glyphs.data[(int64)command->first];
+    var count: int32 = command->count * 3;
+    var i: int32 = 0;
+
+    while (i + 1 < count) {
+      hash = (hash ^ *(uint64*)(gw + (int64)i)) * (uint64)0x9E3779B97F4A7C15;
+      hash = hash ^ (hash >> (uint64)29);
+      i = i + 2;
+    }
+
+    if (i < count) {
+      hash = hmix(hash, (uint64)gw[i]);
+    }
+  }
+
+  if ((command->kind == MYTHIC_CMD_PATH_FILL || command->kind == MYTHIC_CMD_PATH_STROKE)
+      && command->count > 0) {
+    var pw: uint64* = (uint64*)&dl->points.data[(int64)command->first];
+
+    for i: int32 in 0..command->count {
+      hash = hmix(hash, pw[i]);
+    }
+  }
+
+  return hash;
+}
+
+// a clip's device box cut to the screen, as x0 y0 x1 y1 in x y w h
+fn clip_box(renderer: MythicRenderer*, cl: MythicClip) -> MythicRectI {
+  var pixels: MythicRectI = {
+    x: mythic_maxi(mythic_iround(cl.x), 0),
+    y: mythic_maxi(mythic_iround(cl.y), 0),
+    w: mythic_mini(mythic_iround(cl.x + cl.w), renderer->w),
+    h: mythic_mini(mythic_iround(cl.y + cl.h), renderer->h)
+  };
+
+  return pixels;
+}
+
+// device box of a command inside clip box cb, as x0 y0 x1 y1 in x y w h, empty when x0 >= x1
+fn cmd_box(command: MythicCmd*, cb: MythicRectI) -> MythicRectI {
+  var x0: float32 = command->x;
+  var y0: float32 = command->y;
+  var x1: float32 = command->x + command->w;
+  var y1: float32 = command->y + command->h;
+
+  if (command->kind == MYTHIC_CMD_SHADOW) {
+    var reach: float32 = command->d + 1.5 * command->c + 1.0;     // signed spread, 3 sigma and AA
+    x0 = x0 + command->a - reach;
+    x1 = x1 + command->a + reach;
+    y0 = y0 + command->b - reach;
+    y1 = y1 + command->b + reach;
+  } else if (command->kind == MYTHIC_CMD_PATH_FILL || command->kind == MYTHIC_CMD_PATH_STROKE) {
+    x0 = x0 - 1.0;
+    y0 = y0 - 1.0;
+    x1 = x1 + 1.0;
+    y1 = y1 + 1.0;
+  }
+
+  var pixels: MythicRectI = {
+    x: mythic_maxi(mythic_px_ifloor(x0), cb.x),
+    y: mythic_maxi(mythic_px_ifloor(y0), cb.y),
+    w: mythic_mini(mythic_px_iceil(x1), cb.w),
+    h: mythic_mini(mythic_px_iceil(y1), cb.h)
+  };
+
+  return pixels;
+}
+
+const HASH_START: uint64 = 0x9E3779B97F4A7C15;
+
+// tiles a box touches, all inclusive
+fn tiles_of(pixels: MythicRectI) -> MythicRectI {
+  var tiles: MythicRectI = {
+    x: pixels.x / MYTHIC_TILE,
+    y: pixels.y / MYTHIC_TILE,
+    w: (pixels.w - 1) / MYTHIC_TILE,
+    h: (pixels.h - 1) / MYTHIC_TILE
+  };
+
+  return tiles;
+}
+
+// mixes the hash of a command into each tile it touches
+fn hash_tiles(renderer: MythicRenderer*, pixels: MythicRectI, hash: uint64) {
+  var tiles: MythicRectI = tiles_of(pixels);
+
+  for tile_row: int32 in tiles.y..tiles.h + 1 {
+    var row: uint64* = renderer->hash_b + (int64)(tile_row * renderer->tw);
+
+    for tile_column: int32 in tiles.x..tiles.w + 1 {
+      var mixed: uint64 = (row[tile_column] ^ hash) * HASH_START;
+      row[tile_column] = mixed ^ (mixed >> (uint64)29);
+    }
+  }
+}
+
+// notes the box of each command and hashes what lies in each tile
+fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
+  var clip: int32 = -1;
+  var clip_pixels: MythicRectI;
+  var seed: uint64 = 0;
+  mythic_vec_clear<MythicRectI>(&renderer->boxes);
+
+  for i: int32 in 0..renderer->ntiles {
+    renderer->hash_b[i] = HASH_START;
+  }
+
+  for i: int64 in 0..dl->cmds.len {
+    var command: MythicCmd* = &dl->cmds.data[i];
+
+    if (command->clip != clip) {
+      clip = command->clip;
+      clip_pixels = clip_box(renderer, dl->clips.data[(int64)clip]);
+      seed = clip_hash(dl, clip);
+    }
+
+    var pixels: MythicRectI = cmd_box(command, clip_pixels);
+    mythic_vec_push<MythicRectI>(&renderer->boxes, pixels);
+
+    if (pixels.x < pixels.w && pixels.y < pixels.h) {
+      hash_tiles(renderer, pixels, cmd_hash(renderer, dl, command, seed));
+    }
+  }
+}
+
+// marks the tiles that differ from the last frame and returns how many do
+export fn mythic_px_damage_pass(
+  renderer: MythicRenderer*,
+  dl: MythicDrawList*,
+  fw: int32,
+  fh: int32,
+  force_full: bool
+) -> int32 {
+  var force: bool = force_full || !renderer->have_prev;
+
+  if (fw != renderer->w || fh != renderer->h || renderer->hash_a == 0) {
+    resize(renderer, fw, fh);
+    force = true;
+  }
+
+  hash_commands(renderer, dl);
+  var dirty_count: int32 = 0;
+
+  for i: int32 in 0..renderer->ntiles {
+    var changed: bool = force || renderer->hash_b[i] != renderer->hash_a[i];
+    renderer->dirty_tiles[i] = (uint8)changed;
+
+    if (changed) {
+      dirty_count = dirty_count + 1;
+    }
+  }
+
+  return dirty_count;
+}
+
+// grows a dirty rect of the rows before by this one, or adds it
+fn add_dirty(renderer: MythicRenderer*, added: MythicRectI, first: int64, end: int64) {
+  for i: int64 in first..end {
+    var rect: MythicRectI* = &renderer->dirty.data[i];
+
+    if (rect->x == added.x && rect->w == added.w && rect->y + rect->h == added.y) {
+      rect->h = rect->h + added.h;
+
+      return;
+    }
+  }
+
+  mythic_vec_push<MythicRectI>(&renderer->dirty, added);
+}
+
+// adds each run of dirty tiles in a row of tiles. rects from first on may still grow
+fn add_dirty_row(renderer: MythicRenderer*, tile_row: int32, first: int64) {
+  var tiles: uint8* = renderer->dirty_tiles + (int64)(tile_row * renderer->tw);
+  var before: int64 = renderer->dirty.len;
+  var top: int32 = tile_row * MYTHIC_TILE;
+  var column: int32 = 0;
+
+  while (column < renderer->tw) {
+    if (tiles[column] == (uint8)0) {
+      column = column + 1;
+      continue;
+    }
+
+    var start: int32 = column;
+
+    while (column < renderer->tw && tiles[column] != (uint8)0) {
+      column = column + 1;
+    }
+
+    var run: MythicRectI = {
+      x: start * MYTHIC_TILE,
+      y: top,
+      w: mythic_mini(column * MYTHIC_TILE, renderer->w) - start * MYTHIC_TILE,
+      h: mythic_mini(top + MYTHIC_TILE, renderer->h) - top
+    };
+    add_dirty(renderer, run, first, before);
+  }
+}
+
+// joins the dirty tiles into rects and returns how many there are
+export fn mythic_px_damage_finish(renderer: MythicRenderer*, ndirty: int32) -> int32 {
+  var hashes: uint64* = renderer->hash_b;
+  renderer->hash_b = renderer->hash_a;
+  renderer->hash_a = hashes;
+  renderer->stat_tiles = ndirty;
+  renderer->have_prev = true;
+  mythic_vec_clear<MythicRectI>(&renderer->dirty);
+
+  if (ndirty == 0) {
+    return 0;
+  }
+
+  var first: int64 = 0;
+
+  for tile_row: int32 in 0..renderer->th {
+    add_dirty_row(renderer, tile_row, first);
+
+    // rects that grew in this row stay candidates, and rects that ended before cannot grow again
+    while (first < renderer->dirty.len
+        && renderer->dirty.data[first].y + renderer->dirty.data[first].h
+            < ry_end(tile_row, MYTHIC_TILE)) {
+      first = first + 1;
+    }
+  }
+
+  return (int32)renderer->dirty.len;
+}
+
+// bounds of the dirty tiles, all inclusive
+fn dirty_bounds(renderer: MythicRenderer*) -> MythicRectI {
+  var bounds: MythicRectI = { x: renderer->tw, y: renderer->th, w: -1, h: -1 };
+
+  for i: int32 in 0..renderer->ntiles {
+    if (renderer->dirty_tiles[i] != (uint8)0) {
+      bounds.x = mythic_mini(bounds.x, i % renderer->tw);
+      bounds.w = mythic_maxi(bounds.w, i % renderer->tw);
+      bounds.y = mythic_mini(bounds.y, i / renderer->tw);
+      bounds.h = i / renderer->tw;
+    }
+  }
+
+  return bounds;
+}
+
+// counts the commands of each dirty tile in tile_fill, and lists them there when bins is not 0
+fn bin_commands(renderer: MythicRenderer*, ncmd: int32, bounds: MythicRectI, bins: int32*) {
+  var fill: int32* = renderer->tile_fill;
+
+  for command_index: int32 in 0..ncmd {
+    var pixels: MythicRectI = renderer->boxes.data[(int64)command_index];
+
+    if (pixels.x >= pixels.w || pixels.y >= pixels.h) {
+      continue;
+    }
+
+    var tiles: MythicRectI = tiles_of(pixels);
+    var from: int32 = mythic_maxi(tiles.x, bounds.x);
+    var to: int32 = mythic_mini(tiles.w, bounds.w);
+
+    for tile_row: int32 in mythic_maxi(tiles.y, bounds.y)..mythic_mini(tiles.h, bounds.h) + 1 {
+      for tile: int32 in tile_row * renderer->tw + from..tile_row * renderer->tw + to + 1 {
+        if (renderer->dirty_tiles[tile] == (uint8)0) {
+          continue;
+        }
+
+        if (bins != 0) {
+          bins[fill[tile]] = command_index;
+        }
+
+        fill[tile] += 1;
+      }
+    }
+  }
+}
+
+// lists the commands of each dirty tile in bins, from tile_start on
+export fn mythic_px_bin_dirty(renderer: MythicRenderer*, ncmd: int32) {
+  var bounds: MythicRectI = dirty_bounds(renderer);
+  var fill: int32* = renderer->tile_fill;
+  memset((rawptr)fill, 0, (int64)renderer->ntiles * 4);
+  bin_commands(renderer, ncmd, bounds, (int32*)0);
+  var sum: int32 = 0;
+
+  for i: int32 in 0..renderer->ntiles {
+    renderer->tile_start[i] = sum;
+    sum = sum + fill[i];
+    fill[i] = renderer->tile_start[i];
+  }
+
+  renderer->tile_start[renderer->ntiles] = sum;
+  mythic_vec_reserve<int32>(&renderer->bins, (int64)sum + 1);
+  renderer->bins.len = (int64)sum;
+  bin_commands(renderer, ncmd, bounds, renderer->bins.data);
+}
+
+fn ry_end(ty: int32, tile_size: int32) -> int32 {
+  return (ty + 1) * tile_size;
+}
