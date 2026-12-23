@@ -1,0 +1,23 @@
+// where the windows of a dock are on the screen
+import "mythic_types";
+import "mythic_ui";
+import "mythic_windows";
+import "mythic_dock_types";
+import "mythic_dock_tree";
+
+/// notes the corners of all open windows, for the saved arrangement and for opening them again
+export fn mythic_dock_note_corners(ui: MythicUi*, dock: MythicDock*) {
+  for i: int64 in 0..dock->windows.len {
+    var window: MythicDockWindow* = &dock->windows.data[i];
+    var state: MythicWindow* = mythic_ctx_window_find(ui, window->id);
+    var corner: MythicVec2;
+
+    if (window->id == (uint64)0 || state == 0 || state->plat == 0) {
+      continue;
+    }
+
+    if (mythic_ctx_window_corner(ui, state->slot, &corner)) {
+      mythic_dock_tree_note_corner(dock, window->root, corner);
+    }
+  }
+}

@@ -188,6 +188,7 @@ fn add_window(ui: MythicUi*, run: MythicDockRun*, window_index: int32) {
   part->window = window_index;
   part->id = mythic_hash_u64(run->id ^ (uint64)0x77696E, (uint64)window->key);
   part->root = window->root;
+  window->id = part->id;
   follow_size(ui, run->d, window, part->id);
   part->rect = window->rect;
   var state: MythicWindow* = mythic_ctx_window_find(ui, part->id);

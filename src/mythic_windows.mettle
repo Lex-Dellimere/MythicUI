@@ -85,20 +85,21 @@ export fn mythic_ctx_window_rect(ui: MythicUi*, window_slot: int32) -> MythicRec
   return rect;
 }
 
-/// of what a window shows, in px of the screen. 0 where the platform does not know it
-export fn mythic_ctx_window_corner(ui: MythicUi*, window_slot: int32) -> MythicVec2 {
+/// of what a window shows, in px of the screen. false where the platform does not know it
+export fn mythic_ctx_window_corner(ui: MythicUi*, window_slot: int32, corner: MythicVec2*) -> bool {
   var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
   var plat: MythicPlatform* = if (window != 0) window->plat else ui->plat;
   var across: int32 = 0;
   var down: int32 = 0;
 
-  if (plat != 0 && plat->position != 0) {
-    plat->position(plat->self, &across, &down);
+  if (plat == 0 || plat->position == 0 || !plat->position(plat->self, &across, &down)) {
+    return false;
   }
 
-  var corner: MythicVec2 = { x: (float32)across, y: (float32)down };
+  corner->x = (float32)across;
+  corner->y = (float32)down;
 
-  return corner;
+  return true;
 }
 
 /// the slot of the window a node is in

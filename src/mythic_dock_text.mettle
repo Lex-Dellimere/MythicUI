@@ -5,6 +5,7 @@ import "mythic_types";
 import "mythic_ui";
 import "mythic_dock_types";
 import "mythic_dock_tree";
+import "mythic_dock_corners";
 
 // dock1 (r 0 (t 240 *"files" -"outline") (m 0 *f"main.ves")): r row, c column, t tabs, m tabs that
 // stay, * in front, + open, - closed, f a file. @x,y,w,h and a pane for each window beside the main
@@ -140,6 +141,7 @@ export fn mythic_dock_text(ui: MythicUi*, dock: MythicDock*) -> string {
     mythic_dock_tree_drop_lost_files(dock);
   }
 
+  mythic_dock_note_corners(ui, dock);
   var writer: Writer = { d: dock };
   put_all(&writer);
   writer.out = (uint8*)mythic_arena_alloc(ui->arena, writer.n + 1);

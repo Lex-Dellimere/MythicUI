@@ -55,6 +55,7 @@ export struct MythicDockPane {
 /// a window beside the main one, with a tree of panes of its own
 export struct MythicDockWindow {
   key: int32;         // tells it from the others
+  id: uint64;         // of its window on the screen, 0 before it had one
   root: int32;
   placed: bool;       // rect.x and rect.y count
   rect: MythicRect;   // x and y in px of the screen, w and h logical px

@@ -12,6 +12,7 @@ import "mythic_w_window";
 import "mythic_dock_types";
 import "mythic_dock";
 import "mythic_dock_tree";
+import "mythic_dock_corners";
 import "mythic_dock_drop";
 import "mythic_dock_run";
 import "mythic_dock_marks";
@@ -376,7 +377,8 @@ fn window_at_pointer(ui: MythicUi*, run: MythicDockRun*) -> MythicDockWindow {
   var from: MythicDockPlace = mythic_dock_tree_find(run->d, run->held);
   var had: MythicRect = mythic_dock_tree_pane_at(run->d, from.pane)->rect;
   var origin: MythicRect = mythic_ctx_window_rect(ui, ui->pointer_window);
-  var corner: MythicVec2 = mythic_ctx_window_corner(ui, ui->pointer_window);
+  var corner: MythicVec2;
+  mythic_ctx_window_corner(ui, ui->pointer_window, &corner);
   var window: MythicDockWindow = { placed: true };
   window.rect.x = corner.x + (ui->in.mouse.x - origin.x - TAB_ACROSS) * ui->scale;
   window.rect.y = corner.y + (ui->in.mouse.y - TAB_DOWN) * ui->scale;
@@ -439,26 +441,11 @@ fn close_window(run: MythicDockRun*, key: int32) {
   }
 }
 
-// where the windows are now, for the saved arrangement and for opening them again
-fn note_corners(ui: MythicUi*, run: MythicDockRun*) {
-  for i: int32 in 1..run->part_count {
-    var state: MythicWindow* = mythic_ctx_window_find(ui, run->parts[i].id);
-
-    if (state != 0 && state->plat != 0) {
-      mythic_dock_tree_note_corner(
-        run->d,
-        run->parts[i].root,
-        mythic_ctx_window_corner(ui, state->slot)
-      );
-    }
-  }
-}
-
 fn apply(ui: MythicUi*, run: MythicDockRun*) {
   var dock: MythicDock* = run->d;
 
   if (run->left != 0) {
-    note_corners(ui, run);
+    mythic_dock_note_corners(ui, run->d);
     close_window(run, run->left);
   }
 
@@ -478,7 +465,7 @@ fn apply(ui: MythicUi*, run: MythicDockRun*) {
     return;
   }
 
-  note_corners(ui, run);
+  mythic_dock_note_corners(ui, run->d);
   run->ev.changed = true;
   dock->told = dock->changes;
   mythic_request_repass(ui);
