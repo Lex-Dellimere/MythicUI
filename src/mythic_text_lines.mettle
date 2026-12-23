@@ -1,0 +1,136 @@
+// where the lines of a text begin
+import "mythic_types";
+import "mythic_base";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_text_breaks";
+import "mythic_text_types";
+import "mythic_text_items";
+
+export struct MythicTextLines {
+  first: int32*;       // item each line starts with, and the item count behind the last
+  count: int32;
+  cut: bool;           // max_lines left some out
+}
+
+const TAB: uint32 = 9;
+const SPACE: uint32 = 32;
+const ROUNDING: float32 = 0.001;
+
+var g_first: MythicVec<int32>;
+
+struct Breaker {
+  items: MythicTextItems*;
+  lines: MythicTextLines;
+  start: int32;         // first item of the open line
+  break_at: int32;      // first item after its last chance to break, -1 for none
+  pen: float32;
+}
+
+fn space_width(fonts: MythicFonts*, spec: MythicTextSpec) -> float32 {
+  var face: MythicTtf* = mythic_fonts_ttf(fonts, spec.font);
+  var advance: int32 = mythic_ttf_advance(face, mythic_ttf_glyph_index(face, SPACE));
+
+  return (float32)advance * spec.size_px / (float32)face->upem;
+}
+
+// from pen to the next tab stop, at least one px on
+fn tab_advance(pen: float32, stop: float32) -> float32 {
+  var stops: float32 = mythic_floorf((pen + 1.0) / stop) + 1.0;
+
+  return stops * stop - pen;
+}
+
+fn begin_line(breaker: Breaker*, item_index: int32) {
+  breaker->start = item_index;
+  breaker->break_at = -1;
+  breaker->pen = 0.0;
+  breaker->lines.first[breaker->lines.count] = item_index;
+  breaker->lines.count = breaker->lines.count + 1;
+}
+
+// places an item and returns the item to go on with, an earlier one when its word moves down
+fn place(breaker: Breaker*, item_index: int32, spec: MythicTextSpec*, stop: float32) -> int32 {
+  var item: MythicTextItem* = &breaker->items->list[item_index];
+  var leads: bool = item_index == breaker->start;
+
+  if (item->glyph < 0) {
+    item->across = if (leads) 0.0 else breaker->pen - spec->tracking_px;
+    begin_line(breaker, item_index + 1);
+
+    return item_index + 1;
+  }
+
+  var across: float32 = if (leads) breaker->pen else breaker->pen + item->kern;
+
+  if (item->code == TAB) {
+    item->advance = tab_advance(across, stop);
+  }
+
+  var wraps: bool = (spec->flags & MYTHIC_TEXT_WRAP) != 0 && spec->max_width > 0.0;
+  var over: bool = across + item->advance > spec->max_width + ROUNDING;
+
+  if (wraps && over && !leads && !mythic_break_is_space(item->code)) {
+    begin_line(breaker, if (breaker->break_at > breaker->start) breaker->break_at else item_index);
+
+    return breaker->start;
+  }
+
+  item->across = across;
+  breaker->pen = across + item->advance + spec->tracking_px;
+  var last: bool = item_index + 1 == breaker->items->count;
+
+  if (mythic_break_may_end_between(item->code, if (last) SPACE else (item + 1)->code)) {
+    breaker->break_at = item_index + 1;
+  }
+
+  return item_index + 1;
+}
+
+/// breaks items into lines and sets their places. first is valid until the next call
+export fn mythic_text_lines(
+  fonts: MythicFonts*,
+  spec: MythicTextSpec,
+  items: MythicTextItems*
+) -> MythicTextLines {
+  mythic_vec_reserve<int32>(&g_first, (int64)items->count + 2);
+  var breaker: Breaker = { items: items };
+  breaker.lines.first = g_first.data;
+  begin_line(&breaker, 0);
+  var tab: float32 = if (spec.tab > 0) (float32)spec.tab else 4.0;
+  var stop: float32 = mythic_maxf(1.0, tab * space_width(fonts, spec));
+  var at: int32 = 0;
+
+  while (at < items->count) {
+    at = place(&breaker, at, &spec, stop);
+  }
+
+  var lines: MythicTextLines = breaker.lines;
+  lines.first[lines.count] = items->count;
+
+  if (spec.max_lines > 0 && lines.count > spec.max_lines) {
+    lines.count = spec.max_lines;
+    lines.cut = true;
+  }
+
+  return lines;
+}
+
+/// right edge of items [first_item, end_item) without a line feed. hang leaves spaces at the end
+/// out too
+export fn mythic_text_right_edge(
+  items: MythicTextItem*,
+  first_item: int32,
+  end_item: int32,
+  hang: bool
+) -> float32 {
+  for k: int32 in 0..end_item - first_item {
+    var item: MythicTextItem* = &items[end_item - 1 - k];
+
+    if (item->glyph >= 0 && !(hang && mythic_break_is_space(item->code))) {
+      return item->across + item->advance;
+    }
+  }
+
+  return 0.0;
+}

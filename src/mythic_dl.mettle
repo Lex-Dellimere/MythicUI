@@ -361,7 +361,7 @@ export fn mythic_dl_path_stroke(
   }
 }
 
-///  writes segment_count + 1 arc points into out, angles in radians with y down. Returns
+/// writes segment_count + 1 arc points into out, angles in radians with y down. Returns
 /// segment_count + 1.
 export fn mythic_path_arc(
   out: MythicVec2*,

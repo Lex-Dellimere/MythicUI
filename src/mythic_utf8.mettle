@@ -3,8 +3,8 @@ import "mythic_types";
 
 export const MYTHIC_UTF8_REPLACEMENT: uint32 = 0xFFFD;
 
-///  stores the code point at byte_index in *cp and returns the next index, or byte_index (and 0)
-/// when  byte_index >= len
+/// stores the code point at byte_index in *cp and returns the next index, or byte_index (and 0)
+/// when byte_index >= len
 export fn mythic_utf8_decode(bytes: uint8*, len: int64, byte_index: int64, cp: uint32*) -> int64 {
   if (byte_index >= len) {
     *cp = 0;

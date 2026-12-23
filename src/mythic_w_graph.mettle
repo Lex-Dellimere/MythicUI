@@ -179,7 +179,7 @@ fn spot_near(graph: MythicGraph*, across: float64) -> Best {
   return best;
 }
 
-//  across of the next sample of any line after across, or before it with dir -1. across itself at
+// across of the next sample of any line after across, or before it with dir -1. across itself at
 // the ends
 fn next_x(graph: MythicGraph*, across: float64, dir: int64) -> float64 {
   var best: float64 = across;

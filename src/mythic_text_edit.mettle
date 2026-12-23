@@ -1,0 +1,455 @@
+// caret, selection, undo and keys of the field that is edited
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_utf8";
+import "mythic_text_buf";
+
+// edits of one kind in a row are one undo step
+export const MYTHIC_RUN_NONE: int32 = 0;
+export const MYTHIC_RUN_TYPE: int32 = 1;
+const RUN_BACK: int32 = 2;
+const RUN_DEL: int32 = 3;
+const RUN_GAP_US: int64 = 1000000;   // a pause this long starts a new step
+
+fn snap_take(buf: MythicTextBuf*, edit: MythicEditState*) -> MythicEditSnap {
+  var snap: MythicEditSnap;
+  snap.cursor = edit->cursor;
+  snap.anchor = edit->anchor;
+
+  if (buf->len > 0) {
+    snap.data = (uint8*)mythic_malloc(buf->len);
+
+    if (snap.data != 0) {
+      memcpy((rawptr)snap.data, (rawptr)buf->data, buf->len);
+      snap.len = buf->len;
+    }
+  }
+
+  return snap;
+}
+
+fn snap_free(snap: MythicEditSnap*) {
+  if (snap->data != 0) {
+    free((rawptr)snap->data);
+  }
+
+  snap->data = (uint8*)0;
+  snap->len = 0;
+}
+
+fn undo_slot(edit: MythicEditState*, step_index: int32) -> MythicEditSnap* {
+  return &edit->undo[(edit->undo_first + step_index) % 32];
+}
+
+fn undo_push(edit: MythicEditState*, buf: MythicTextBuf*) {
+  for i: int32 in edit->undo_pos..edit->undo_count {
+    snap_free(undo_slot(edit, i));
+  }
+
+  edit->undo_count = edit->undo_pos;
+
+  if (edit->undo_count == 32) {
+    snap_free(undo_slot(edit, 0));
+    edit->undo_first = (edit->undo_first + 1) % 32;
+    edit->undo_count = 31;
+  }
+
+  *undo_slot(edit, edit->undo_count) = snap_take(buf, edit);
+  edit->undo_count = edit->undo_count + 1;
+  edit->undo_pos = edit->undo_count;
+}
+
+// undo and redo swap the live text with one slot, so one ring serves both directions
+fn undo_swap(edit: MythicEditState*, buf: MythicTextBuf*, step_index: int32) {
+  var cur: MythicEditSnap = snap_take(buf, edit);
+  var snap: MythicEditSnap* = undo_slot(edit, step_index);
+  mythic_textbuf_assign(buf, snap->data, snap->len);
+  edit->cursor = snap->cursor;
+  edit->anchor = snap->anchor;
+  snap_free(snap);
+  *snap = cur;
+}
+
+// an edit joins the last step while its kind repeats, the caret has not moved and less than
+// a second has passed. fresh forces a new step.
+fn edit_begin(ui: MythicUi*, buf: MythicTextBuf*, kind: int32, fresh: bool) {
+  var edit: MythicEditState* = &ui->edit;
+  var join: bool = !fresh && kind != MYTHIC_RUN_NONE && kind == edit->run_kind && ui->time_us
+      - edit->run_us < RUN_GAP_US;
+
+  if (!join) {
+    undo_push(edit, buf);
+  }
+
+  edit->run_kind = kind;
+  edit->run_us = ui->time_us;
+}
+
+export fn mythic_edit_touch(ui: MythicUi*) {
+  ui->edit.blink_t0 = ui->time_us;
+  ui->edit.last_input_us = ui->time_us;
+}
+
+export fn mythic_edit_low(edit: MythicEditState*) -> int64 {
+  if (edit->cursor < edit->anchor) {
+    return edit->cursor;
+  }
+
+  return edit->anchor;
+}
+
+export fn mythic_edit_high(edit: MythicEditState*) -> int64 {
+  if (edit->cursor > edit->anchor) {
+    return edit->cursor;
+  }
+
+  return edit->anchor;
+}
+
+// valid UTF-8 without control characters (newlines and tabs are dropped), in the arena
+fn clean_text(ui: MythicUi*, text: string) -> string {
+  var count: int64 = (int64)text.length;
+  var bytes: uint8* = (uint8*)mythic_arena_alloc(ui->arena, count * 3 + 1);
+  var written: int64 = 0;
+  var i: int64 = 0;
+  var cp: uint32 = 0;
+
+  while (i < count) {
+    i = mythic_utf8_decode((uint8*)text.chars, count, i, &cp);
+
+    if (cp < (uint32)32 || cp == (uint32)127) {
+      continue;
+    }
+
+    written = written + (int64)mythic_utf8_encode(cp, bytes + written);
+  }
+
+  bytes[written] = (uint8)0;
+  var out: string;
+  out.chars = (cstring)bytes;
+  out.length = (int64)written;
+
+  return out;
+}
+
+export fn mythic_edit_insert(
+  ui: MythicUi*,
+  buf: MythicTextBuf*,
+  text: string,
+  kind: int32
+) -> bool {
+  var edit: MythicEditState* = &ui->edit;
+  var clean: string = clean_text(ui, text);
+  var lo: int64 = mythic_edit_low(edit);
+  var hi: int64 = mythic_edit_high(edit);
+  var count: int64 = (int64)clean.length;
+
+  if (buf->max_len > 0) {
+    var room: int64 = buf->max_len - (buf->len - (hi - lo));
+
+    if (room < 0) {
+      room = 0;
+    }
+
+    count = mythic_textbuf_fit((uint8*)clean.chars, count, room);
+  }
+
+  if (count == 0 && lo == hi) {
+    return false;
+  }
+
+  // typing starts a new step at each word start, so undo removes a word at a time
+  var fresh: bool = lo != hi;
+
+  if (kind == MYTHIC_RUN_TYPE && count > 0 && lo > 0 && mythic_textbuf_class_before(buf, lo) == 0
+      && mythic_textbuf_char_class((uint32)clean.chars[0]) != 0) {
+    fresh = true;
+  }
+
+  edit_begin(ui, buf, kind, fresh);
+
+  if (!mythic_textbuf_replace(buf, lo, hi, (uint8*)clean.chars, count)) {
+    return false;
+  }
+
+  edit->cursor = lo + count;
+  edit->anchor = edit->cursor;
+
+  return true;
+}
+
+fn edit_delete(ui: MythicUi*, buf: MythicTextBuf*, lo: int64, hi: int64, kind: int32) -> bool {
+  if (hi <= lo) {
+    return false;
+  }
+
+  edit_begin(ui, buf, kind, false);
+  mythic_textbuf_replace(buf, lo, hi, (uint8*)0, 0);
+  ui->edit.cursor = lo;
+  ui->edit.anchor = lo;
+
+  return true;
+}
+
+export fn mythic_edit_chosen(buf: MythicTextBuf*, edit: MythicEditState*) -> string {
+  var text: string = "";
+
+  if (mythic_edit_high(edit) <= mythic_edit_low(edit)) {
+    return text;
+  }
+
+  text.chars = (cstring)(buf->data + mythic_edit_low(edit));
+  text.length = mythic_edit_high(edit) - mythic_edit_low(edit);
+
+  return text;
+}
+
+fn copy_sel(ui: MythicUi*, buf: MythicTextBuf*) {
+  var text: string = mythic_edit_chosen(buf, &ui->edit);
+
+  if (text.length > 0) {
+    mythic_clipboard_set(ui, text);
+  }
+}
+
+export fn mythic_edit_move_to(edit: MythicEditState*, pos: int64, extend: bool) {
+  edit->cursor = pos;
+
+  if (!extend) {
+    edit->anchor = pos;
+  }
+
+  edit->run_kind = MYTHIC_RUN_NONE;
+}
+
+fn plain_mods(press: MythicKeyEvent) -> bool {
+  return (press.mods & (MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) == 0;
+}
+
+// moves the caret for an arrow, Home or End. false for another key
+fn take_caret_key(edit: MythicEditState*, buf: MythicTextBuf*, press: MythicKeyEvent) -> bool {
+  var whole_words: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
+  var extend: bool = (press.mods & MYTHIC_MOD_SHIFT) != 0;
+  var leaves: bool = !extend && edit->cursor != edit->anchor;
+  var at: int64 = edit->cursor;
+  var to: int64 = 0;
+
+  if (press.key == MYTHIC_KEY_LEFT) {
+    to = if (whole_words) mythic_textbuf_word_left(buf, at) else mythic_utf8_prev(
+      buf->data,
+      buf->len,
+      at
+    );
+    to = if (leaves) mythic_edit_low(edit) else to;
+  } else if (press.key == MYTHIC_KEY_RIGHT) {
+    to = if (whole_words) mythic_textbuf_word_right(buf, at) else mythic_utf8_next(
+      buf->data,
+      buf->len,
+      at
+    );
+    to = if (leaves) mythic_edit_high(edit) else to;
+  } else if (press.key == MYTHIC_KEY_END) {
+    to = buf->len;
+  } else if (press.key != MYTHIC_KEY_HOME) {
+    return false;
+  }
+
+  mythic_edit_move_to(edit, to, extend);
+
+  return true;
+}
+
+// deletes the selection, or the character or word beside the caret. true when the text changed
+fn erase(ui: MythicUi*, buf: MythicTextBuf*, press: MythicKeyEvent) -> bool {
+  var lo: int64 = mythic_edit_low(&ui->edit);
+  var hi: int64 = mythic_edit_high(&ui->edit);
+  var whole_words: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
+
+  if (lo != hi) {
+    return edit_delete(ui, buf, lo, hi, MYTHIC_RUN_NONE);
+  }
+
+  if (press.key == MYTHIC_KEY_BACKSPACE) {
+    if (whole_words) {
+      return edit_delete(ui, buf, mythic_textbuf_word_left(buf, lo), lo, MYTHIC_RUN_NONE);
+    }
+
+    return edit_delete(ui, buf, mythic_utf8_prev(buf->data, buf->len, lo), lo, RUN_BACK);
+  }
+
+  if (whole_words) {
+    return edit_delete(ui, buf, hi, mythic_textbuf_word_right(buf, hi), MYTHIC_RUN_NONE);
+  }
+
+  return edit_delete(ui, buf, hi, mythic_utf8_next(buf->data, buf->len, hi), RUN_DEL);
+}
+
+fn undo(edit: MythicEditState*, buf: MythicTextBuf*) -> bool {
+  edit->run_kind = MYTHIC_RUN_NONE;
+
+  if (edit->undo_pos == 0) {
+    return false;
+  }
+
+  edit->undo_pos = edit->undo_pos - 1;
+  undo_swap(edit, buf, edit->undo_pos);
+
+  return true;
+}
+
+fn redo(edit: MythicEditState*, buf: MythicTextBuf*) -> bool {
+  edit->run_kind = MYTHIC_RUN_NONE;
+
+  if (edit->undo_pos >= edit->undo_count) {
+    return false;
+  }
+
+  undo_swap(edit, buf, edit->undo_pos);
+  edit->undo_pos = edit->undo_pos + 1;
+
+  return true;
+}
+
+fn paste(ui: MythicUi*, buf: MythicTextBuf*) -> bool {
+  var changed: bool = mythic_edit_insert(ui, buf, mythic_clipboard_get(ui), MYTHIC_RUN_NONE);
+  ui->edit.run_kind = MYTHIC_RUN_NONE;
+
+  return changed;
+}
+
+const KEY_A: int32 = 65;
+const KEY_C: int32 = 67;
+const KEY_V: int32 = 86;
+const KEY_X: int32 = 88;
+const KEY_Y: int32 = 89;
+const KEY_Z: int32 = 90;
+
+// Ctrl with a letter. false for a letter without a meaning here
+fn take_command(
+  ui: MythicUi*,
+  buf: MythicTextBuf*,
+  press: MythicKeyEvent,
+  read_only: bool,
+  changed: bool*
+) -> bool {
+  var edit: MythicEditState* = &ui->edit;
+  var redoes: bool =
+      press.key == KEY_Y || (press.key == KEY_Z && (press.mods & MYTHIC_MOD_SHIFT) != 0);
+  var edits: bool = press.key == KEY_X || press.key == KEY_V || press.key == KEY_Z || redoes;
+
+  if (press.key == KEY_A) {
+    edit->anchor = 0;
+    mythic_edit_move_to(edit, buf->len, true);
+  } else if (press.key == KEY_C || press.key == KEY_X) {
+    copy_sel(ui, buf);
+  } else if (!edits) {
+    return false;
+  }
+
+  if (!edits || read_only) {
+    return true;
+  }
+
+  if (press.key == KEY_X) {
+    *changed = edit_delete(ui, buf, mythic_edit_low(edit), mythic_edit_high(edit), MYTHIC_RUN_NONE)
+        || *changed;
+  } else if (press.key == KEY_V) {
+    *changed = paste(ui, buf) || *changed;
+  } else if (redoes) {
+    *changed = redo(edit, buf) || *changed;
+  } else {
+    *changed = undo(edit, buf) || *changed;
+  }
+
+  return true;
+}
+
+/// applies a key to the field being edited. false when the key means nothing to it
+export fn mythic_edit_key(
+  ui: MythicUi*,
+  buf: MythicTextBuf*,
+  press: MythicKeyEvent,
+  read_only: bool,
+  changed: bool*,
+  submitted: bool*
+) -> bool {
+  if (!plain_mods(press)) {
+    return false;
+  }
+
+  if (press.key == MYTHIC_KEY_BACKSPACE || press.key == MYTHIC_KEY_DELETE) {
+    if (read_only) {
+      return true;
+    }
+
+    *changed = erase(ui, buf, press) || *changed;
+  } else if (press.key == MYTHIC_KEY_ENTER) {
+    *submitted = true;
+  } else if (press.key == MYTHIC_KEY_ESCAPE) {
+    ui->focus_id = 0;
+  } else if (!take_caret_key(&ui->edit, buf, press)) {
+    var command: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
+
+    if (!command || !take_command(ui, buf, press, read_only, changed)) {
+      return false;
+    }
+  }
+
+  mythic_edit_touch(ui);
+
+  return true;
+}
+
+// how much of the caret shows after time ms of blinking, and in *wait the ms until that changes
+fn blink(motion: MythicMotion*, time: float32, wait: float32*) -> float32 {
+  if (time < motion->caret_solid_ms) {
+    *wait = motion->caret_solid_ms - time;
+
+    return 1.0;
+  }
+
+  var on: float32 = motion->caret_on_ms;
+  var fade: float32 = motion->caret_fade_ms;
+  var period: float32 = on * 2.0;
+  var running: float32 = time - motion->caret_solid_ms;
+  var phase: float32 = running - period * mythic_floorf(running / period);
+
+  if (phase < on - fade) {
+    *wait = on - fade - phase;
+
+    return 1.0;
+  }
+
+  if (phase >= on && phase < period - fade) {
+    *wait = period - fade - phase;
+
+    return 0.0;
+  }
+
+  *wait = 16.0;
+
+  return if (phase < on) (on - phase) / fade else (phase - (period - fade)) / fade;
+}
+
+/// opacity of the caret, which asks for the frame of the next blink. it stays solid once nothing
+/// was typed for caret_idle_ms
+export fn mythic_edit_caret_alpha(ui: MythicUi*) -> float32 {
+  var motion: MythicMotion* = &mythic_theme(ui)->motion;
+  var edit: MythicEditState* = &ui->edit;
+  var idle: float32 = (float32)(ui->time_us - edit->last_input_us) / 1000.0;
+
+  if (mythic_reduced_motion(ui) || idle >= motion->caret_idle_ms) {
+    return 1.0;
+  }
+
+  var wait: float32 = 0.0;
+  var alpha: float32 = blink(motion, (float32)(ui->time_us - edit->blink_t0) / 1000.0, &wait);
+  wait = mythic_minf(wait, motion->caret_idle_ms - idle);
+  mythic_request_frame_in(ui, mythic_maxi(1, (int32)mythic_ceilf(wait)));
+
+  return mythic_clampf(alpha, 0.0, 1.0);
+}

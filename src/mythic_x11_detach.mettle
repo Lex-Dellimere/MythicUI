@@ -154,8 +154,8 @@ fn become(program: int64, name: string, first_file: int64, second_file: int64) {
   syscall(322, up, here.chars, &args[0], &env, 0x1000);
 }
 
-///  starts entry with only the handles first_file and second_file, as 3 and 4. entry is a naked
-/// function that finds the  arguments on the stack. false when the system does not allow it
+/// starts entry with only the handles first_file and second_file, as 3 and 4. entry is a naked
+/// function that finds the arguments on the stack. false when the system does not allow it
 export fn mythic_x11_detach_start(
   entry: rawptr,
   name: string,

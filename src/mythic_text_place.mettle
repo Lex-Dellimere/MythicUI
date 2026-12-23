@@ -1,0 +1,227 @@
+// a layout from items and lines: ellipsis, alignment and the block that holds it
+import "std/mem";
+import "mythic_types";
+import "mythic_base";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_text_breaks";
+import "mythic_text_types";
+import "mythic_text_items";
+import "mythic_text_lines";
+
+const ELLIPSIS: uint32 = 0x2026;
+const ROUNDING: float32 = 0.001;
+
+var g_widths: MythicVec<float32>;
+
+struct Placer {
+  spec: MythicTextSpec;
+  items: MythicTextItems*;
+  lines: MythicTextLines;
+  layout: MythicTextLayout*;
+  ellipsis: int32;            // glyph
+  ellipsis_width: float32;
+  text_end: int32;            // bytes in the text
+}
+
+// one line while it is placed
+struct Line {
+  first: int32;
+  kept: int32;                // end of the items that are shown
+  width: float32;
+  cut: bool;                  // an ellipsis ends it
+}
+
+fn wraps(spec: MythicTextSpec*) -> bool {
+  return (spec->flags & MYTHIC_TEXT_WRAP) != 0 && spec->max_width > 0.0;
+}
+
+// baseline of the first line, not rounded, and the height of each in *height
+fn first_baseline(face: MythicTtf*, spec: MythicTextSpec*, height: float32*) -> float32 {
+  var scale: float32 = spec->size_px / (float32)face->upem;
+  var ascent: float32 = (float32)face->ascent * scale;
+  var natural: float32 = ascent - (float32)face->descent * scale;
+  *height = if (spec->line_height_px > 0.0) spec->line_height_px else natural;
+
+  return (*height - natural) * 0.5 + ascent;
+}
+
+// one block with the arrays behind the struct, each with room for an ellipsis per line and the end
+fn new_layout(item_count: int32, line_count: int32, mixed: bool) -> MythicTextLayout* {
+  var room: int64 = (int64)item_count + (int64)line_count + 1;
+  var lines_at: int64 = 64 + room * 16;
+  var fonts_at: int64 = lines_at + ((int64)line_count + 1) * 8;
+  var block: uint8* = (uint8*)mythic_malloc(fonts_at + room * 4 + 32);
+  var layout: MythicTextLayout* = (MythicTextLayout*)block;
+  layout->glyphs = (MythicGlyphPos*)(block + 64);
+  layout->offsets = (int32*)(block + 64 + room * 12);
+  layout->line_first = (int32*)(block + lines_at);
+  layout->line_baseline = (float32*)(block + lines_at + ((int64)line_count + 1) * 4);
+  layout->fonts = if (mixed) (int32*)(block + fonts_at) else (int32*)0;
+  layout->line_count = line_count;
+  layout->glyph_count = 0;
+  layout->width = 0.0;
+
+  return layout;
+}
+
+fn ends_with_feed(placer: Placer*, first: int32, end: int32) -> bool {
+  return end > first && placer->items->list[end - 1].glyph < 0;
+}
+
+// keeps as many items as fit before an ellipsis
+fn cut_line(placer: Placer*, line: Line*) {
+  var items: MythicTextItem* = placer->items->list;
+  var tracking: float32 = placer->spec.tracking_px;
+  var room: float32 = placer->spec.max_width + ROUNDING - tracking - placer->ellipsis_width;
+
+  if (ends_with_feed(placer, line->first, line->kept)) {
+    line->kept = line->kept - 1;
+  }
+
+  while (line->kept > line->first
+      && mythic_text_right_edge(items, line->first, line->kept, true) > room) {
+    line->kept = line->kept - 1;
+  }
+
+  while (line->kept > line->first && mythic_break_is_space(items[line->kept - 1].code)) {
+    line->kept = line->kept - 1;
+  }
+
+  line->cut = true;
+  line->width = placer->ellipsis_width;
+
+  if (line->kept > line->first) {
+    line->width = line->width + tracking
+        + mythic_text_right_edge(items, line->first, line->kept, true);
+  }
+}
+
+fn line_of(placer: Placer*, line_index: int32) -> Line {
+  var spec: MythicTextSpec* = &placer->spec;
+  var first: int32 = placer->lines.first[line_index];
+  var end: int32 = placer->lines.first[line_index + 1];
+  var last: bool = line_index + 1 == placer->lines.count;
+  var soft: bool = !last && !ends_with_feed(placer, first, end);
+  var line: Line = { first: first, kept: end };
+  line.width = mythic_text_right_edge(placer->items->list, first, end, soft || wraps(spec));
+  var over: bool = !wraps(spec) && line.width > spec->max_width + ROUNDING;
+  var may_cut: bool = (spec->flags & MYTHIC_TEXT_ELLIPSIS) != 0 && spec->max_width > 0.0;
+
+  if (may_cut && (over || (last && placer->lines.cut))) {
+    cut_line(placer, &line);
+  }
+
+  return line;
+}
+
+fn add_glyph(layout: MythicTextLayout*, glyph: MythicGlyphPos, offset: int32, font: int32) {
+  var at: int32 = layout->glyph_count;
+  layout->glyphs[at] = glyph;
+  layout->offsets[at] = offset;
+
+  if (layout->fonts != 0) {
+    layout->fonts[at] = font;
+  }
+
+  layout->glyph_count = at + 1;
+}
+
+// returns where the line ends, with the spaces at its end
+fn add_line(placer: Placer*, line: Line*, baseline: float32) -> float32 {
+  var items: MythicTextItem* = placer->items->list;
+
+  for i: int32 in line->first..line->kept {
+    var item: MythicTextItem* = &items[i];
+    var across: float32 = if (item->glyph < 0) line->width else item->across + item->inset;
+    var glyph: MythicGlyphPos = { glyph: item->glyph, x: across, y: baseline };
+    add_glyph(placer->layout, glyph, item->offset, item->font);
+  }
+
+  if (!line->cut) {
+    return mythic_text_right_edge(items, line->first, line->kept, false);
+  }
+
+  var across: float32 = line->width - placer->ellipsis_width;
+  var glyph: MythicGlyphPos = { glyph: placer->ellipsis, x: across, y: baseline };
+  var all: bool = line->kept == placer->items->count;
+  var offset: int32 = if (all) placer->text_end else items[line->kept].offset;
+  add_glyph(placer->layout, glyph, offset, placer->spec.font);
+
+  return line->width;
+}
+
+// the caret can stand behind the last glyph
+fn add_end(placer: Placer*, across: float32) {
+  var layout: MythicTextLayout* = placer->layout;
+  var last_baseline: float32 = layout->line_baseline[layout->line_count - 1];
+  layout->glyphs[layout->glyph_count] = { glyph: -1, x: across, y: last_baseline };
+  layout->offsets[layout->glyph_count] = placer->text_end;
+  layout->line_first[layout->line_count] = layout->glyph_count;
+}
+
+// 1 centers and 2 sets right. shifts are whole quarter px, as glyphs are cached
+fn align_lines(placer: Placer*, widths: float32*) {
+  var layout: MythicTextLayout* = placer->layout;
+  var spec: MythicTextSpec* = &placer->spec;
+  var room: float32 = if (spec->max_width > 0.0) spec->max_width else layout->width;
+
+  for i: int32 in 0..layout->line_count {
+    var free_width: float32 = room - widths[i];
+    var shift: float32 = if (spec->align == 1) free_width * 0.5 else free_width;
+    shift = mythic_roundf(mythic_maxf(0.0, shift) * 4.0) * 0.25;
+    var last: bool = i + 1 == layout->line_count;
+    var end: int32 = if (last) layout->glyph_count + 1 else layout->line_first[i + 1];
+
+    for j: int32 in layout->line_first[i]..end {
+      layout->glyphs[j].x = layout->glyphs[j].x + shift;
+    }
+  }
+}
+
+fn place_lines(placer: Placer*, height: float32, baseline: float32) {
+  var layout: MythicTextLayout* = placer->layout;
+  mythic_vec_reserve<float32>(&g_widths, (int64)layout->line_count + 1);
+  var end: float32 = 0.0;
+
+  for i: int32 in 0..layout->line_count {
+    var line: Line = line_of(placer, i);
+    layout->line_first[i] = layout->glyph_count;
+    layout->line_baseline[i] = mythic_roundf((float32)i * height + baseline);
+    end = add_line(placer, &line, layout->line_baseline[i]);
+    layout->width = mythic_maxf(layout->width, line.width);
+    g_widths.data[i] = line.width;
+  }
+
+  add_end(placer, end);
+
+  if (placer->spec.align != 0) {
+    align_lines(placer, g_widths.data);
+  }
+}
+
+/// one malloc'd block, for the caller to free
+export fn mythic_text_make_layout(
+  fonts: MythicFonts*,
+  spec: MythicTextSpec,
+  text: uint8*,
+  byte_count: int64,
+  runs: MythicTextRun*,
+  run_count: int32
+) -> MythicTextLayout* {
+  var items: MythicTextItems = mythic_text_items(fonts, spec, text, byte_count, runs, run_count);
+  var face: MythicTtf* = mythic_fonts_ttf(fonts, spec.font);
+  var placer: Placer = { spec: spec, items: &items, text_end: (int32)byte_count };
+  placer.lines = mythic_text_lines(fonts, spec, &items);
+  placer.ellipsis = mythic_ttf_glyph_index(face, ELLIPSIS);
+  placer.ellipsis_width =
+      (float32)mythic_ttf_advance(face, placer.ellipsis) * spec.size_px / (float32)face->upem;
+  placer.layout = new_layout(items.count, placer.lines.count, items.mixed);
+  var height: float32 = 0.0;
+  var baseline: float32 = first_baseline(face, &spec, &height);
+  place_lines(&placer, height, baseline);
+  placer.layout->min_width = items.min_width;
+  placer.layout->height = (float32)placer.lines.count * height;
+
+  return placer.layout;
+}

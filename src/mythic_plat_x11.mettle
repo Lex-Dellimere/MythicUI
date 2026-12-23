@@ -976,7 +976,7 @@ export fn mythic_plat_gl_handle(platform: MythicPlatform*) -> int64 {
   return x11->win;
 }
 
-///  true while unmapped, or fully covered with no compositor. False when platform is not this
+/// true while unmapped, or fully covered with no compositor. False when platform is not this
 /// platform.
 export fn mythic_plat_hidden(platform: MythicPlatform*) -> bool {
   if (platform == 0 || platform->open != &x11_open) {

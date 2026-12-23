@@ -1,0 +1,270 @@
+// the text a field edits, and the words in it
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_utf8";
+
+fn buf_reserve(buf: MythicTextBuf*, item_count: int64) -> bool {
+  if (item_count + 1 <= buf->cap) {
+    return true;
+  }
+
+  var capacity: int64 = buf->cap * 2;
+
+  if (capacity < 32) {
+    capacity = 32;
+  }
+
+  while (capacity < item_count + 1) {
+    capacity = capacity * 2;
+  }
+
+  var bytes: uint8* = (uint8*)mythic_malloc(capacity);
+
+  if (bytes == 0) {
+    return false;
+  }
+
+  if (buf->data != 0) {
+    if (buf->len > 0) {
+      memcpy((rawptr)bytes, (rawptr)buf->data, buf->len);
+    }
+
+    free((rawptr)buf->data);
+  }
+
+  buf->data = bytes;
+  buf->cap = capacity;
+
+  return true;
+}
+
+export fn mythic_textbuf_assign(buf: MythicTextBuf*, bytes: uint8*, byte_count: int64) {
+  if (!buf_reserve(buf, byte_count)) {
+    return;
+  }
+
+  if (byte_count > 0) {
+    memcpy((rawptr)buf->data, (rawptr)bytes, byte_count);
+  }
+
+  buf->len = byte_count;
+  buf->data[byte_count] = (uint8)0;
+}
+
+export fn mythic_textbuf_replace(
+  buf: MythicTextBuf*,
+  lo: int64,
+  hi: int64,
+  bytes: uint8*,
+  byte_count: int64
+) -> bool {
+  var nl: int64 = buf->len - (hi - lo) + byte_count;
+
+  if (!buf_reserve(buf, nl)) {
+    return false;
+  }
+
+  memmove((rawptr)(buf->data + lo + byte_count), (rawptr)(buf->data + hi), buf->len - hi);
+
+  if (byte_count > 0) {
+    memcpy((rawptr)(buf->data + lo), (rawptr)bytes, byte_count);
+  }
+
+  buf->len = nl;
+  buf->data[nl] = (uint8)0;
+
+  return true;
+}
+
+export fn mythic_textbuf_str(buf: MythicTextBuf*) -> string {
+  var text: string = "";
+
+  if (buf->data != 0 && buf->len > 0) {
+    text.chars = (cstring)buf->data;
+    text.length = (int64)buf->len;
+  }
+
+  return text;
+}
+
+// longest prefix of bytes[0..n) that fits in `room` bytes without splitting a code point
+export fn mythic_textbuf_fit(bytes: uint8*, byte_count: int64, room: int64) -> int64 {
+  if (byte_count <= room) {
+    return byte_count;
+  }
+
+  var j: int64 = 0;
+
+  while (j < byte_count) {
+    var nx: int64 = mythic_utf8_next(bytes, byte_count, j);
+
+    if (nx > room) {
+      break;
+    }
+
+    j = nx;
+  }
+
+  return j;
+}
+
+/// copies text, cut to max_len at a code point boundary
+export fn mythic_textbuf_set(buf: MythicTextBuf*, text: string) {
+  var count: int64 = (int64)text.length;
+
+  if (buf->max_len > 0) {
+    count = mythic_textbuf_fit((uint8*)text.chars, count, buf->max_len);
+  }
+
+  mythic_textbuf_assign(buf, (uint8*)text.chars, count);
+}
+
+/// the buffer stays usable and keeps max_len
+export fn mythic_textbuf_free(buf: MythicTextBuf*) {
+  if (buf->data != 0) {
+    free((rawptr)buf->data);
+  }
+
+  buf->data = (uint8*)0;
+  buf->len = 0;
+  buf->cap = 0;
+}
+
+export fn mythic_textbuf_snap(buf: MythicTextBuf*, byte_index: int64) -> int64 {
+  if (byte_index <= 0) {
+    return 0;
+  }
+
+  if (byte_index >= buf->len) {
+    return buf->len;
+  }
+
+  // byte_index is inside a code point only if a lead byte up to 3 back decodes past it
+  var k: int64 = 1;
+
+  while (k <= 3 && byte_index - k >= 0) {
+    var byte: uint8 = buf->data[byte_index - k];
+
+    if ((byte & (uint8)0xC0) != (uint8)0x80) {
+      if (mythic_utf8_next(buf->data, buf->len, byte_index - k) > byte_index) {
+        return byte_index - k;
+      }
+
+      return byte_index;
+    }
+
+    k = k + 1;
+  }
+
+  return byte_index;
+}
+
+// 0 space, 1 word, 2 punctuation
+export fn mythic_textbuf_char_class(cp: uint32) -> int32 {
+  if (cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0 || cp == (uint32)0x3000) {
+    return 0;
+  }
+
+  if ((cp >= (uint32)48 && cp <= (uint32)57) || (cp >= (uint32)65 && cp <= (uint32)90)
+      || (cp >= (uint32)97 && cp <= (uint32)122)) {
+    return 1;
+  }
+
+  if (cp == (uint32)95 || cp >= (uint32)0x80) {
+    return 1;
+  }
+
+  return 2;
+}
+
+fn class_at(buf: MythicTextBuf*, byte_index: int64) -> int32 {
+  var cp: uint32 = 0;
+  mythic_utf8_decode(buf->data, buf->len, byte_index, &cp);
+
+  return mythic_textbuf_char_class(cp);
+}
+
+export fn mythic_textbuf_class_before(buf: MythicTextBuf*, byte_index: int64) -> int32 {
+  return class_at(buf, mythic_utf8_prev(buf->data, buf->len, byte_index));
+}
+
+// Ctrl+Left: start of the previous word (spaces before it are skipped)
+export fn mythic_textbuf_word_left(buf: MythicTextBuf*, byte_index: int64) -> int64 {
+  var j: int64 = byte_index;
+
+  while (j > 0 && mythic_textbuf_class_before(buf, j) == 0) {
+    j = mythic_utf8_prev(buf->data, buf->len, j);
+  }
+
+  if (j == 0) {
+    return 0;
+  }
+
+  var class: int32 = mythic_textbuf_class_before(buf, j);
+
+  while (j > 0 && mythic_textbuf_class_before(buf, j) == class) {
+    j = mythic_utf8_prev(buf->data, buf->len, j);
+  }
+
+  return j;
+}
+
+// Ctrl+Right: end of the next word
+export fn mythic_textbuf_word_right(buf: MythicTextBuf*, byte_index: int64) -> int64 {
+  var j: int64 = byte_index;
+
+  while (j < buf->len && class_at(buf, j) == 0) {
+    j = mythic_utf8_next(buf->data, buf->len, j);
+  }
+
+  if (j >= buf->len) {
+    return buf->len;
+  }
+
+  var class: int32 = class_at(buf, j);
+
+  while (j < buf->len && class_at(buf, j) == class) {
+    j = mythic_utf8_next(buf->data, buf->len, j);
+  }
+
+  return j;
+}
+
+export fn mythic_textbuf_word_at(
+  buf: MythicTextBuf*,
+  byte_index: int64,
+  out_first: int64*,
+  out_last: int64*
+) {
+  *out_first = byte_index;
+  *out_last = byte_index;
+
+  if (buf->len == 0) {
+    return;
+  }
+
+  var class: int32 = 0;
+
+  if (byte_index < buf->len) {
+    class = class_at(buf, byte_index);
+  } else {
+    class = mythic_textbuf_class_before(buf, byte_index);
+  }
+
+  var j: int64 = byte_index;
+
+  while (j > 0 && mythic_textbuf_class_before(buf, j) == class) {
+    j = mythic_utf8_prev(buf->data, buf->len, j);
+  }
+
+  var k: int64 = byte_index;
+
+  while (k < buf->len && class_at(buf, k) == class) {
+    k = mythic_utf8_next(buf->data, buf->len, k);
+  }
+
+  *out_first = j;
+  *out_last = k;
+}

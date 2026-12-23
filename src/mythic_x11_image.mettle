@@ -18,8 +18,8 @@ fn round_up(raw_value: int32, step: int32) -> int32 {
   return (raw_value + step - 1) / step * step;
 }
 
-///  the segment for a pixel_width by pixel_height window: the one it has while that is big enough
-/// and not four times  too big
+/// the segment for a pixel_width by pixel_height window: the one it has while that is big enough
+/// and not four times too big
 export fn mythic_x11_image_room_for(
   have: MythicX11Room,
   pixel_width: int32,

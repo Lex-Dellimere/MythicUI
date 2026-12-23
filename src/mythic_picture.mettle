@@ -13,8 +13,8 @@ import "mythic_jpeg_read";
 
 const FILE_MAX: int64 = 268435456;
 
-///  RGBA bytes, out_width * out_height * 4, of a PNG or JPEG picture, for the caller to free. 0
-/// when it is neither or  damaged. does not touch the window, so another thread may call it
+/// RGBA bytes, out_width * out_height * 4, of a PNG or JPEG picture, for the caller to free. 0
+/// when it is neither or damaged. does not touch the window, so another thread may call it
 export fn mythic_picture_read(
   data: uint8*,
   len: int64,

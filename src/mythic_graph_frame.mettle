@@ -345,8 +345,8 @@ fn numbers_width(ui: MythicUi*, graph: MythicGraph*) -> float32 {
   return mythic_minf(mythic_ceilf(width) + MYTHIC_GRAPH_GAP, graph->box.w * 0.5);
 }
 
-///  fills graph for this frame. A wider or narrower column of numbers moves the plot, which then
-/// reads  its samples again
+/// fills graph for this frame. A wider or narrower column of numbers moves the plot, which then
+/// reads its samples again
 export fn mythic_graph_lay_out(
   ui: MythicUi*,
   painter: MythicPainter*,

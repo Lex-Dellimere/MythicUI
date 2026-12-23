@@ -1,0 +1,182 @@
+// the characters of a text with their glyphs and widths, before lines are made
+import "mythic_types";
+import "mythic_base";
+import "mythic_utf8";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_text_breaks";
+import "mythic_text_types";
+
+export struct MythicTextItem {
+  glyph: int32;        // -1 for a line feed
+  font: int32;
+  code: uint32;
+  offset: int32;       // byte in the text
+  kern: float32;       // before the glyph, left out at the start of a line
+  advance: float32;
+  inset: float32;      // centers a digit in the width of all digits
+  across: float32;     // from the start of its line
+}
+
+export struct MythicTextItems {
+  list: MythicTextItem*;
+  count: int32;
+  mixed: bool;         // more than the spec's font is in use
+  min_width: float32;  // of the widest word
+}
+
+const LINE_FEED: uint32 = 10;
+const TAB: uint32 = 9;
+
+var g_items: MythicVec<MythicTextItem>;
+
+// the font of the next character and what was read so far
+struct Shaper {
+  fonts: MythicFonts*;
+  spec: MythicTextSpec;
+  runs: MythicTextRun*;
+  run_count: int32;
+  run_at: int32;
+  face: MythicTtf*;
+  font: int32;
+  scale: float32;
+  digit_width: float32;
+  previous: int32;     // glyph, -1 at a start
+  pen: float32;        // as if the text were one line
+  word_left: float32;  // where the open word starts, below 0 for none
+  widest: float32;
+}
+
+// the font the runs ask for at a byte
+fn wanted_font(shaper: Shaper*, offset: int64) -> int32 {
+  while (shaper->run_at < shaper->run_count && offset >= shaper->runs[shaper->run_at].end) {
+    shaper->run_at = shaper->run_at + 1;
+  }
+
+  if (shaper->run_at >= shaper->run_count) {
+    return shaper->spec.font;
+  }
+
+  var run: MythicTextRun* = &shaper->runs[shaper->run_at];
+
+  return if (offset < run->start || run->font < 0) shaper->spec.font else run->font;
+}
+
+fn use_font(shaper: Shaper*, font: int32) {
+  shaper->font = font;
+  shaper->face = mythic_fonts_ttf(shaper->fonts, font);
+  shaper->scale = shaper->spec.size_px / (float32)shaper->face->upem;
+  shaper->digit_width = (float32)mythic_fonts_tnum(shaper->fonts, font) * shaper->scale;
+  shaper->previous = -1;
+}
+
+fn end_word(shaper: Shaper*) {
+  if (shaper->word_left >= 0.0) {
+    var width: float32 = shaper->pen - shaper->spec.tracking_px - shaper->word_left;
+    shaper->widest = mythic_maxf(shaper->widest, width);
+    shaper->word_left = -1.0;
+  }
+}
+
+// words are kept apart by spaces, and some scripts break between any two characters
+fn follow_words(shaper: Shaper*, item: MythicTextItem*) {
+  var alone: bool = mythic_break_is_unspaced(item->code);
+
+  if (alone || mythic_break_is_space(item->code)) {
+    end_word(shaper);
+  } else if (shaper->word_left < 0.0) {
+    shaper->word_left = shaper->pen;
+  }
+
+  if (alone) {
+    shaper->widest = mythic_maxf(shaper->widest, item->advance);
+  }
+}
+
+fn shape_line_feed(shaper: Shaper*, item: MythicTextItem*) {
+  item->glyph = -1;
+  end_word(shaper);
+  shaper->previous = -1;
+  shaper->pen = 0.0;
+}
+
+fn shape_glyph(shaper: Shaper*, item: MythicTextItem*, unseen: bool) {
+  var blank: bool = item->code == TAB || unseen;
+  item->glyph = mythic_ttf_glyph_index(shaper->face, if (blank) (uint32)32 else item->code);
+
+  if (shaper->previous >= 0) {
+    var kern: int32 = mythic_ttf_kern(shaper->face, shaper->previous, item->glyph);
+    item->kern = (float32)kern * shaper->scale;
+  }
+
+  if (!unseen) {
+    item->advance = (float32)mythic_ttf_advance(shaper->face, item->glyph) * shaper->scale;
+  }
+
+  var digit: bool = item->code >= (uint32)48 && item->code <= (uint32)57;
+
+  if (digit && (shaper->spec.flags & MYTHIC_TEXT_TABULAR) != 0) {
+    item->inset = (shaper->digit_width - item->advance) * 0.5;
+    item->advance = shaper->digit_width;
+  }
+
+  shaper->pen = shaper->pen + item->kern;
+  follow_words(shaper, item);
+  shaper->pen = shaper->pen + item->advance + shaper->spec.tracking_px;
+  shaper->previous = item->glyph;
+}
+
+fn shape_character(shaper: Shaper*, code: uint32, offset: int64) -> MythicTextItem {
+  var unseen: bool = mythic_break_is_unseen(code);
+  var font: int32 = wanted_font(shaper, offset);
+
+  if (code != LINE_FEED && code != TAB && !unseen) {
+    font = mythic_fonts_pick(shaper->fonts, font, code);
+  }
+
+  if (font != shaper->font) {
+    use_font(shaper, font);
+  }
+
+  var item: MythicTextItem = { font: font, code: code, offset: (int32)offset };
+
+  if (code == LINE_FEED) {
+    shape_line_feed(shaper, &item);
+  } else {
+    shape_glyph(shaper, &item, unseen);
+  }
+
+  return item;
+}
+
+/// the list is valid until the next call
+export fn mythic_text_items(
+  fonts: MythicFonts*,
+  spec: MythicTextSpec,
+  text: uint8*,
+  byte_count: int64,
+  runs: MythicTextRun*,
+  run_count: int32
+) -> MythicTextItems {
+  var shaper: Shaper = { fonts: fonts, spec: spec, runs: runs, run_count: run_count };
+  shaper.word_left = -1.0;
+  use_font(&shaper, spec.font);
+  mythic_vec_reserve<MythicTextItem>(&g_items, (int64)mythic_utf8_count(text, byte_count) + 1);
+  var items: MythicTextItems = { list: g_items.data };
+  var next: int64 = 0;
+  var code: uint32 = 0;
+
+  while (next < byte_count) {
+    var offset: int64 = next;
+    next = mythic_utf8_decode(text, byte_count, next, &code);
+    var item: MythicTextItem = shape_character(&shaper, code, offset);
+    items.mixed = items.mixed || item.font != spec.font;
+    items.list[items.count] = item;
+    items.count = items.count + 1;
+  }
+
+  end_word(&shaper);
+  items.min_width = shaper.widest;
+
+  return items;
+}

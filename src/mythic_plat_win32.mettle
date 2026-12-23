@@ -667,346 +667,369 @@ fn outer_size(window: MythicW32*, cw: int32, ch: int32, ow: int32*, oh: int32*) 
   *oh = rect.bottom - rect.top;
 }
 
+const WM_DESTROY: uint32 = 2;
+const WM_SIZE: uint32 = 5;
+const WM_SETFOCUS: uint32 = 7;
+const WM_KILLFOCUS: uint32 = 8;
+const WM_PAINT: uint32 = 15;
+const WM_CLOSE: uint32 = 16;
+const WM_ERASEBKGND: uint32 = 20;
+const WM_SETCURSOR: uint32 = 32;
+const WM_GETMINMAXINFO: uint32 = 36;
+const WM_KEYDOWN: uint32 = 256;
+const WM_KEYUP: uint32 = 257;
+const WM_CHAR: uint32 = 258;
+const WM_SYSKEYDOWN: uint32 = 260;
+const WM_SYSKEYUP: uint32 = 261;
+const WM_MOUSEMOVE: uint32 = 512;
+const WM_LBUTTONDOWN: uint32 = 513;
+const WM_LBUTTONUP: uint32 = 514;
+const WM_RBUTTONDOWN: uint32 = 516;
+const WM_RBUTTONUP: uint32 = 517;
+const WM_MBUTTONDOWN: uint32 = 519;
+const WM_MBUTTONUP: uint32 = 520;
+const WM_MOUSEWHEEL: uint32 = 522;
+const WM_MOUSEHWHEEL: uint32 = 526;
+const WM_ENTERSIZEMOVE: uint32 = 561;
+const WM_EXITSIZEMOVE: uint32 = 562;
+const WM_DROPFILES: uint32 = 563;
+const WM_MOUSELEAVE: uint32 = 675;
+const WM_DPICHANGED: uint32 = 736;
+
+fn push_plain(window: MythicW32*, kind: int32) {
+  var event: MythicEvent = { kind: kind };
+  push_ev(window, event);
+}
+
+// Windows runs a loop of its own during a resize, so the app draws from inside it
+fn draw_while_sizing(window: MythicW32*) {
+  if (window->in_sizemove && window->plat.refresh != 0) {
+    var refresh: fn(rawptr) -> void = window->plat.refresh;
+    refresh(window->plat.refresh_ud);
+  }
+}
+
+fn take_size(window: MythicW32*, width: int32, height: int32) {
+  if (width <= 0 || height <= 0 || (width == window->win_w && height == window->win_h)) {
+    return;
+  }
+
+  window->win_w = width;
+  window->win_h = height;
+  window->fb_valid = false;
+  var event: MythicEvent = { kind: MYTHIC_EV_RESIZE, width: width, height: height };
+  push_ev(window, event);
+  draw_while_sizing(window);
+}
+
+fn paint_window(window: MythicW32*) {
+  var paint: W32Paint;
+  var context: int64 = mythic_w32_BeginPaint(window->hwnd, &paint);
+  draw_while_sizing(window);
+  var fits: bool = window->fb_w == window->win_w && window->fb_h == window->win_h;
+
+  if (!window->gl_active && window->fb_valid && fits) {
+    present_rects(window, context, (MythicRectI*)0, 0);
+  }
+
+  mythic_w32_EndPaint(window->hwnd, &paint);
+  push_plain(window, MYTHIC_EV_EXPOSE);
+}
+
+fn mouse_moved(window: MythicW32*, lparam: int64) {
+  if (!window->tracking) {
+    var mouse: W32TrackMouse = { cb_size: 24, flags: 2, hwnd: window->hwnd, hover_time: 0 };
+    mythic_w32_TrackMouseEvent(&mouse);
+    window->tracking = true;
+  }
+
+  mouse_ev(window, MYTHIC_EV_MOUSE_MOVE, 0, lparam);
+}
+
+fn wheel_turned(window: MythicW32*, sideways: bool, wparam: int64, lparam: int64) {
+  var point: W32Point;
+  point.x = slo16(lparam);
+  point.y = shi16(lparam);
+  mythic_w32_ScreenToClient(window->hwnd, &point);
+  var event: MythicEvent = { kind: MYTHIC_EV_WHEEL, mods: cur_mods() };
+  event.x = (float32)point.x;
+  event.y = (float32)point.y;
+  var turn: float32 = (float32)shi16(wparam) / 120.0;
+
+  // touchpads and smooth wheels send parts of a notch
+  event.precise = shi16(wparam) % 120 != 0;
+
+  if (event.precise) {
+    turn = turn * MYTHIC_WHEEL_NOTCH * window->scale;
+  }
+
+  if (sideways) {
+    event.wheel_x = turn;
+  } else {
+    event.wheel_y = turn;
+  }
+
+  push_ev(window, event);
+}
+
+// bit 30 of lparam is set while a key is held
+fn is_repeat(lparam: int64) -> bool {
+  return ((lparam >> 30) & 1) != 0;
+}
+
+fn key_pressed(window: MythicW32*, wparam: int64, lparam: int64) {
+  modifier_key(window, wparam);
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_KEY_DOWN,
+    key: vk_to_key(wparam),
+    codepoint: letter_of(wparam, lparam),
+    pad: on_pad(wparam, lparam),
+    mods: cur_mods(),
+    repeat: is_repeat(lparam)
+  };
+
+  if (event.key != 0 || event.codepoint != 0) {
+    push_ev(window, event);
+  }
+}
+
+// true when Windows must not see the release. it would open the system menu and take the next keys
+fn key_released(window: MythicW32*, wparam: int64, lparam: int64) -> bool {
+  modifier_key(window, wparam);
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_KEY_UP,
+    key: vk_to_key(wparam),
+    pad: on_pad(wparam, lparam),
+    mods: cur_mods()
+  };
+
+  if (event.key != 0) {
+    push_ev(window, event);
+  }
+
+  return event.key == MYTHIC_KEY_ALT || event.key == MYTHIC_KEY_F1 + 9;
+}
+
+// the character a UTF-16 unit completes, 0 for the first half of a pair and for a lone second half
+fn joined_unit(window: MythicW32*, unit: uint32) -> uint32 {
+  if (unit >= (uint32)0xD800 && unit < (uint32)0xDC00) {
+    window->hi_surrogate = unit;
+
+    return 0;
+  }
+
+  var first: uint32 = window->hi_surrogate;
+  window->hi_surrogate = (uint32)0;
+
+  if (unit < (uint32)0xDC00 || unit >= (uint32)0xE000) {
+    return unit;
+  }
+
+  if (first == (uint32)0) {
+    return 0;
+  }
+
+  return (uint32)0x10000 + ((first - (uint32)0xD800) << 10) + (unit - (uint32)0xDC00);
+}
+
+fn unit_typed(window: MythicW32*, wparam: int64, lparam: int64) {
+  var character: uint32 = joined_unit(window, (uint32)(wparam & 0xFFFF));
+  var mods: int32 = cur_mods();
+
+  // Ctrl combos are shortcuts and never text, though Ctrl+Space yields ' '. Ctrl+Alt is AltGr.
+  var shortcut: bool = (mods & MYTHIC_MOD_CTRL) != 0 && (mods & MYTHIC_MOD_ALT) == 0;
+
+  if (character < (uint32)32 || character == (uint32)127 || shortcut) {
+    return;
+  }
+
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_TEXT,
+    codepoint: character,
+    mods: mods,
+    repeat: is_repeat(lparam)
+  };
+  push_ev(window, event);
+}
+
+// ptMinTrackSize is at byte 24 of MINMAXINFO
+fn tell_least_size(window: MythicW32*, info: int32*) {
+  if (window->min_w > 0 || window->min_h > 0) {
+    outer_size(window, window->min_w, window->min_h, &info[6], &info[7]);
+  }
+}
+
+// reports the new scale first, then applies the suggested rect
+fn take_dpi(window: MythicW32*, dots: int32, rect: W32Rect*) {
+  if (dots <= 0) {
+    return;
+  }
+
+  window->dpi = dots;
+
+  // a scale from MYTHIC_SCALE or the program keeps the size too
+  if (window->env_scale > 0.0 || window->asked_scale > 0.0) {
+    return;
+  }
+
+  use_scale(window, (float32)dots / 96.0);
+  mythic_w32_SetWindowPos(
+    window->hwnd,
+    0,
+    rect->left,
+    rect->top,
+    rect->right - rect->left,
+    rect->bottom - rect->top,
+    0x14
+  );
+}
+
+// true when the message is about the mouse
+fn take_mouse_message(window: MythicW32*, msg: uint32, wparam: int64, lparam: int64) -> bool {
+  switch (msg) {
+    case WM_MOUSEMOVE: {
+      mouse_moved(window, lparam);
+    }
+
+    case WM_MOUSELEAVE: {
+      window->tracking = false;
+      push_plain(window, MYTHIC_EV_MOUSE_LEAVE);
+    }
+
+    case WM_LBUTTONDOWN: {
+      button_down(window, window->hwnd, 1, lparam);
+    }
+
+    case WM_LBUTTONUP: {
+      button_up(window, 1, lparam);
+    }
+
+    case WM_RBUTTONDOWN: {
+      button_down(window, window->hwnd, 3, lparam);
+    }
+
+    case WM_RBUTTONUP: {
+      button_up(window, 3, lparam);
+    }
+
+    case WM_MBUTTONDOWN: {
+      button_down(window, window->hwnd, 2, lparam);
+    }
+
+    case WM_MBUTTONUP: {
+      button_up(window, 2, lparam);
+    }
+
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: {
+      wheel_turned(window, msg == WM_MOUSEHWHEEL, wparam, lparam);
+    }
+
+    default: {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// true when the message is about the window and Windows need not see it
+fn take_window_message(window: MythicW32*, msg: uint32, wparam: int64, lparam: int64) -> bool {
+  switch (msg) {
+    case WM_SIZE: {
+      // 1 is a minimized window
+      if (wparam != 1) {
+        take_size(window, lo16(lparam), hi16(lparam));
+      }
+    }
+
+    case WM_PAINT: {
+      paint_window(window);
+    }
+
+    case WM_CLOSE: {
+      push_plain(window, MYTHIC_EV_CLOSE);
+    }
+
+    case WM_DESTROY: { }
+
+    case WM_SETFOCUS: {
+      push_plain(window, MYTHIC_EV_FOCUS_IN);
+    }
+
+    case WM_KILLFOCUS: {
+      push_plain(window, MYTHIC_EV_FOCUS_OUT);
+    }
+
+    case WM_DROPFILES: {
+      take_files(window, wparam);
+    }
+
+    case WM_GETMINMAXINFO: {
+      tell_least_size(window, (int32*)lparam);
+    }
+
+    case WM_DPICHANGED: {
+      take_dpi(window, lo16(wparam), (W32Rect*)lparam);
+    }
+
+    case WM_ENTERSIZEMOVE: {
+      window->in_sizemove = true;
+    }
+
+    case WM_EXITSIZEMOVE: {
+      window->in_sizemove = false;
+    }
+
+    default: {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64 {
   var window: MythicW32* = g_mythic_w32;
+
+  // the first messages come before CreateWindowExW returned the handle
+  if (window != 0 && window->hwnd == 0) {
+    window->hwnd = hwnd;
+  }
 
   if (window == 0) {
     return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);
   }
 
-  switch ((int32)msg) {
-    case 5: {    // WM_SIZE
-      if (wparam != 1) {
-        var nw: int32 = lo16(lparam);
-        var nh: int32 = hi16(lparam);
-
-        if (nw > 0 && nh > 0 && (nw != window->win_w || nh != window->win_h)) {
-          window->win_w = nw;
-          window->win_h = nh;
-          window->fb_valid = false;
-          var ev: MythicEvent;
-          ev.kind = MYTHIC_EV_RESIZE;
-          ev.width = nw;
-          ev.height = nh;
-          push_ev(window, ev);
-
-          if (window->in_sizemove && window->plat.refresh != 0) {
-            var rf: fn(rawptr) -> void = window->plat.refresh;
-            rf(window->plat.refresh_ud);
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    case 15: {   // WM_PAINT
-      var ps: W32Paint;
-      var hdc: int64 = mythic_w32_BeginPaint(hwnd, &ps);
-
-      if (window->in_sizemove && window->plat.refresh != 0) {
-        var rf: fn(rawptr) -> void = window->plat.refresh;
-        rf(window->plat.refresh_ud);
-      }
-
-      if (!window->gl_active && window->fb_valid && window->fb_w == window->win_w
-          && window->fb_h == window->win_h) {
-        present_rects(window, hdc, (MythicRectI*)0, 0);
-      }
-
-      mythic_w32_EndPaint(hwnd, &ps);
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_EXPOSE;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 20: {  // WM_ERASEBKGND
-      return 1;
-    }
-
-    case 16: {   // WM_CLOSE
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_CLOSE;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 2: {  // WM_DESTROY
-      return 0;
-    }
-
-    case 7: {
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_FOCUS_IN;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 8: {
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_FOCUS_OUT;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 512: {  // WM_MOUSEMOVE
-      if (!window->tracking) {
-        var mouse: W32TrackMouse = { cb_size: 24, flags: 2, hwnd: hwnd, hover_time: 0 };
-        mythic_w32_TrackMouseEvent(&mouse);
-        window->tracking = true;
-      }
-
-      mouse_ev(window, MYTHIC_EV_MOUSE_MOVE, 0, lparam);
-
-      return 0;
-    }
-
-    case 675: {  // WM_MOUSELEAVE
-      window->tracking = false;
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_MOUSE_LEAVE;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 513: {
-      button_down(window, hwnd, 1, lparam);
-
-      return 0;
-    }
-
-    case 514: {
-      button_up(window, 1, lparam);
-
-      return 0;
-    }
-
-    case 516: {
-      button_down(window, hwnd, 3, lparam);
-
-      return 0;
-    }
-
-    case 517: {
-      button_up(window, 3, lparam);
-
-      return 0;
-    }
-
-    case 519: {
-      button_down(window, hwnd, 2, lparam);
-
-      return 0;
-    }
-
-    case 520: {
-      button_up(window, 2, lparam);
-
-      return 0;
-    }
-
-    case 522:
-    case 526: {  // WM_MOUSEWHEEL / WM_MOUSEHWHEEL (lparam in screen coordinates)
-      var pt: W32Point;
-      pt.x = slo16(lparam);
-      pt.y = shi16(lparam);
-      mythic_w32_ScreenToClient(hwnd, &pt);
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_WHEEL;
-      ev.mods = cur_mods();
-      ev.x = (float32)pt.x;
-      ev.y = (float32)pt.y;
-      var turn: float32 = (float32)shi16(wparam) / 120.0;
-      // touchpads and smooth wheels send parts of a notch
-      ev.precise = shi16(wparam) % 120 != 0;
-
-      if (ev.precise) {
-        turn = turn * MYTHIC_WHEEL_NOTCH * window->scale;
-      }
-
-      if (msg == (uint32)522) {
-        ev.wheel_y = turn;
-      } else {
-        ev.wheel_x = turn;
-      }
-
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 563: {  // WM_DROPFILES
-      take_files(window, wparam);
-
-      return 0;
-    }
-
-    case 256:
-    case 260: {  // WM_KEYDOWN / WM_SYSKEYDOWN
-      modifier_key(window, wparam);
-      var key: int32 = vk_to_key(wparam);
-      var letter: uint32 = letter_of(wparam, lparam);
-
-      if (key != 0 || letter != 0) {
-        var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_KEY_DOWN;
-        ev.key = key;
-        ev.codepoint = letter;
-        ev.pad = on_pad(wparam, lparam);
-        ev.mods = cur_mods();
-        ev.repeat = ((lparam >> 30) & 1) != 0;
-        push_ev(window, ev);
-      }
-
-      if (msg == (uint32)260) {
-        return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);
-      }
-
-      return 0;
-    }
-
-    case 257:
-    case 261: {  // WM_KEYUP / WM_SYSKEYUP
-      modifier_key(window, wparam);
-      var key: int32 = vk_to_key(wparam);
-
-      if (key != 0) {
-        var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_KEY_UP;
-        ev.key = key;
-        ev.pad = on_pad(wparam, lparam);
-        ev.mods = cur_mods();
-        push_ev(window, ev);
-      }
-
-      // DefWindowProc would open the system menu on these and take the next keys
-      if (key == MYTHIC_KEY_ALT || key == MYTHIC_KEY_F1 + 9) {
-        return 0;
-      }
-
-      if (msg == (uint32)261) {
-        return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);
-      }
-
-      return 0;
-    }
-
-    case 258: {  // WM_CHAR carries one UTF-16 unit, so pair surrogates
-      var unit: uint32 = (uint32)(wparam & 0xFFFF);
-
-      if (unit >= (uint32)0xD800 && unit < (uint32)0xDC00) {
-        window->hi_surrogate = unit;
-
-        return 0;
-      }
-
-      var cp: uint32 = unit;
-
-      if (unit >= (uint32)0xDC00 && unit < (uint32)0xE000) {
-        if (window->hi_surrogate == (uint32)0) {
-          return 0;
-        }
-
-        cp = (uint32)0x10000 + ((window->hi_surrogate - (uint32)0xD800) << 10)
-            + (unit - (uint32)0xDC00);
-      }
-
-      window->hi_surrogate = (uint32)0;
-
-      if (cp < (uint32)32 || cp == (uint32)127) {
-        return 0;
-      }
-
-      var mods: int32 = cur_mods();
-
-      // Ctrl combos are shortcuts and never text, though Ctrl+Space yields ' '. Ctrl+Alt is AltGr.
-      if ((mods & MYTHIC_MOD_CTRL) != 0 && (mods & MYTHIC_MOD_ALT) == 0) {
-        return 0;
-      }
-
-      var ev: MythicEvent;
-      ev.kind = MYTHIC_EV_TEXT;
-      ev.codepoint = cp;
-      ev.mods = mods;
-      ev.repeat = ((lparam >> 30) & 1) != 0;
-      push_ev(window, ev);
-
-      return 0;
-    }
-
-    case 32: {   // WM_SETCURSOR
-      if ((lparam & 0xFFFF) == 1) {
-        mythic_w32_SetCursor(window->cursors[window->cursor_shape]);
-
-        return 1;
-      }
-
-      return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-
-    case 36: {   // WM_GETMINMAXINFO: ptMinTrackSize at byte 24
-      if (window->min_w > 0 || window->min_h > 0) {
-        var ow: int32 = 0;
-        var oh: int32 = 0;
-        outer_size(window, window->min_w, window->min_h, &ow, &oh);
-        var mm: int32* = (int32*)lparam;
-        mm[6] = ow;
-        mm[7] = oh;
-      }
-
-      return 0;
-    }
-
-    case 736: {  // WM_DPICHANGED: report the new scale first, then apply the suggested rect
-      var ndpi: int32 = lo16(wparam);
-
-      if (ndpi <= 0) {
-        return 0;
-      }
-
-      window->dpi = ndpi;
-
-      // a scale from MYTHIC_SCALE or the program keeps the size too
-      if (window->env_scale > 0.0 || window->asked_scale > 0.0) {
-        return 0;
-      }
-
-      use_scale(window, (float32)ndpi / 96.0);
-      var rect: W32Rect* = (W32Rect*)lparam;
-      mythic_w32_SetWindowPos(
-        hwnd,
-        0,
-        rect->left,
-        rect->top,
-        rect->right - rect->left,
-        rect->bottom - rect->top,
-        0x14
-      );
-
-      return 0;
-    }
-
-    // WM_ENTERSIZEMOVE
-    case 561: {
-      window->in_sizemove = true;
-
-      return 0;
-    }
-
-    // WM_EXITSIZEMOVE
-    case 562: {
-      window->in_sizemove = false;
-
-      return 0;
-    }
-
-    default: { }
+  if (take_mouse_message(window, msg, wparam, lparam)
+      || take_window_message(window, msg, wparam, lparam)) {
+    return 0;
+  }
+
+  if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+    key_pressed(window, wparam, lparam);
+  }
+
+  if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && key_released(window, wparam, lparam)) {
+    return 0;
+  }
+
+  if (msg == WM_CHAR) {
+    unit_typed(window, wparam, lparam);
+  }
+
+  if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR) {
+    return 0;
+  }
+
+  if (msg == WM_ERASEBKGND) {
+    return 1;
+  }
+
+  if (msg == WM_SETCURSOR && (lparam & 0xFFFF) == 1) {
+    mythic_w32_SetCursor(window->cursors[window->cursor_shape]);
+
+    return 1;
   }
 
   return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);

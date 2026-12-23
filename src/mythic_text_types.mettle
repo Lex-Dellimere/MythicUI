@@ -1,0 +1,41 @@
+// what text is laid out from, and the result
+import "mythic_types";
+
+export struct MythicTextSpec {
+  font: int32;
+  size_px: float32;
+  line_height_px: float32;
+  tracking_px: float32;
+  flags: int32;
+  max_width: float32;  // 0 = none
+  max_lines: int32;
+  align: int32;
+  tab: int32;          // spaces per tab stop, 0 for 4
+}
+
+export struct MythicTextLayout {
+  width: float32;
+  height: float32;
+  min_width: float32;
+  line_count: int32;
+  glyph_count: int32;
+  glyphs: MythicGlyphPos*;  // relative to the layout origin
+  offsets: int32*;          // byte offset per glyph
+  line_first: int32*;
+  line_baseline: float32*;
+  fonts: int32*;            // font per glyph, 0 when all are the spec's
+}
+
+export const MYTHIC_DECO_UNDERLINE: int32 = 1;
+export const MYTHIC_DECO_WAVY: int32 = 2;
+export const MYTHIC_DECO_STRIKE: int32 = 4;
+
+/// styles bytes [start, end). runs are sorted and do not overlap
+export struct MythicTextRun {
+  start: int64;
+  end: int64;
+  color: uint32;
+  font: int32;         // -1 for the style's font
+  deco: int32;
+  deco_color: uint32;  // 0 for the run's color
+}

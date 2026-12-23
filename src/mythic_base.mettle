@@ -92,7 +92,7 @@ export fn mythic_str_view(bytes: uint8*, len: int64) -> string {
   return text;
 }
 
-///  len is clamped to text. Taking a prefix this way avoids a view of a string parameter
+/// len is clamped to text. Taking a prefix this way avoids a view of a string parameter
 /// (Mettle#88).
 export fn mythic_arena_strn(arena: MythicArena*, text: string, len: int64) -> string {
   var count: int64 = len;
@@ -790,7 +790,7 @@ export fn mythic_atan2f(down: float32, across: float32) -> float32 {
     slope = aax / aay;
   }
 
-  //  reduce slope in [0,1] further: atan(slope) = pi/4 + atan((slope-1)/(slope+1)) for slope >
+  // reduce slope in [0,1] further: atan(slope) = pi/4 + atan((slope-1)/(slope+1)) for slope >
   // tan(pi/8)
   var off: float64 = 0.0;
 

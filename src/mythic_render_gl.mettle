@@ -706,8 +706,8 @@ fn seg_cov(
   }
 }
 
-//  coverage of path command over the pixel_width x pixel_height device rect at x0, y0. Returns rows
-// of *stride floats,  valid until the next call.
+// coverage of path command over the pixel_width x pixel_height device rect at x0, y0. Returns rows
+// of *stride floats, valid until the next call.
 fn path_cov(
   renderer: MythicGLRenderer*,
   dl: MythicDrawList*,

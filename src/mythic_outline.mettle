@@ -55,8 +55,8 @@ fn cubic_slope(points: MythicVec2*, share: float32) -> MythicVec2 {
   return point;
 }
 
-///  adds the curve points[0] to points[3], with two control points, as one to four quadratic ones.
-/// points[0] is the  last point of outline
+/// adds the curve points[0] to points[3], with two control points, as one to four quadratic ones.
+/// points[0] is the last point of outline
 export fn mythic_outline_cubic(outline: MythicOutline*, points: MythicVec2*) {
   var ex: float32 = mythic_absf(points[3].x - 3.0 * points[2].x + 3.0 * points[1].x - points[0].x);
   var ey: float32 = mythic_absf(points[3].y - 3.0 * points[2].y + 3.0 * points[1].y - points[0].y);

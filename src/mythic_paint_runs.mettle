@@ -41,7 +41,7 @@ fn paint_span(painter: MythicPainter*, text: RunText*, from: int32, to: int32, c
   }
 }
 
-//  where the glyph after glyph_index starts, or where glyph_index ends when it is the last of its
+// where the glyph after glyph_index starts, or where glyph_index ends when it is the last of its
 // line
 fn glyph_right(
   painter: MythicPainter*,

@@ -480,7 +480,92 @@ fn near_corners(shape: RShape*, x0: int32, x1: int32) -> RShape {
   return near;
 }
 
-// fills `outer` minus `inner` (when has_in) clipped to [bx0,bx1) x [by0,by1)
+// one row of a rounded rect, less the rect that is cut out of it
+struct RingRow {
+  outer: RowCov;
+  inner: RowCov;
+  hollow: bool;        // the inner rect reaches this row
+  cover: float32;      // of the columns between the arcs
+  from: int32;         // those columns
+  to: int32;
+  plain: bool;         // each arc keeps to its own side of them
+}
+
+// rows from *from up to *to are whole and miss every corner, so they all look the same
+fn same_rows(outer: RShape*, inner: RShape*, has_in: bool, from: int32*, to: int32*) {
+  *from = iceil(outer->y0 + mythic_maxf(outer->tl, outer->tr));
+  *to = ifloor(outer->y1 - mythic_maxf(outer->bl, outer->br));
+
+  if (has_in) {
+    *from = mythic_maxi(*from, iceil(inner->y0 + mythic_maxf(inner->tl, inner->tr)));
+    *to = mythic_mini(*to, ifloor(inner->y1 - mythic_maxf(inner->bl, inner->br)));
+  }
+}
+
+// whether only left arcs may reach left of from, and only right arcs right of to
+fn arcs_keep_apart(arcs: RowCov*, from: int32, to: int32) -> bool {
+  var right_reaches: bool = arcs->r.dir != 0.0 && (float32)from > arcs->r.cx;
+  var left_reaches: bool = arcs->l.dir != 0.0 && (float32)to < arcs->l.cx;
+
+  return !arcs->both && !right_reaches && !left_reaches;
+}
+
+fn ring_row(outer: RShape*, inner: RShape*, has_in: bool, line: int32) -> RingRow {
+  var row: RingRow;
+  row_cov(outer, line, &row.outer);
+  row.cover = row.outer.cvy;
+  row.from = row.outer.s0;
+  row.to = row.outer.s1;
+
+  if (has_in) {
+    row_cov(inner, line, &row.inner);
+    row.hollow = row.inner.cvy > 0.0;
+  }
+
+  if (row.hollow) {
+    row.cover = row.cover - row.inner.cvy;
+    row.from = mythic_maxi(row.from, row.inner.s0);
+    row.to = mythic_mini(row.to, row.inner.s1);
+  }
+
+  row.plain = row.from <= row.to && arcs_keep_apart(&row.outer, row.from, row.to)
+      && (!row.hollow || arcs_keep_apart(&row.inner, row.from, row.to));
+
+  return row;
+}
+
+// columns [from, to) that only the left or only the right arcs reach, over rows equal rows
+fn draw_arc_columns(
+  target: uint32*,
+  stride: int32,
+  row: RingRow*,
+  right: bool,
+  from: int32,
+  to: int32,
+  rows: int32,
+  color: uint32
+) {
+  var outer: Arc* = if (right) &row->outer.r else &row->outer.l;
+  var inner: Arc* = if (right) &row->inner.r else &row->inner.l;
+  var strength: float32 = (float32)(color >> (uint32)24);
+
+  for column: int32 in from..to {
+    var cover: float32 = arc_cov(&row->outer, outer, column);
+
+    if (row->hollow) {
+      cover = cover - arc_cov(&row->inner, inner, column);
+    }
+
+    if (cover > 0.0 && rows == 1) {
+      put_cov(target + (int64)column, cover, strength, color);
+    } else if (cover > 0.0) {
+      var alpha: uint32 = (uint32)(int32)(strength * cover + 0.5);
+      span_box(target + (int64)column, stride, 1, rows, color, alpha);
+    }
+  }
+}
+
+// outer without inner when has_in, inside columns [bx0, bx1) and rows [by0, by1)
 fn draw_rrect(
   fb: MythicFramebuffer,
   bx0: int32,
@@ -492,141 +577,53 @@ fn draw_rrect(
   has_in: bool,
   color: uint32
 ) {
-  var near_o: RShape = near_corners(outer, bx0, bx1);
-  var near_i: RShape = near_corners(inner, bx0, bx1);
-  var shape: RShape* = &near_o;
-  var in: RShape* = &near_i;
-  var ca: float32 = (float32)(color >> (uint32)24);
-  var ry0: int32 = mythic_maxi(ifloor(shape->y0), by0);
-  var ry1: int32 = mythic_mini(iceil(shape->y1), by1);
-  var rx0: int32 = mythic_maxi(ifloor(shape->x0), bx0);
-  var rx1: int32 = mythic_mini(iceil(shape->x1), bx1);
+  var near_outer: RShape = near_corners(outer, bx0, bx1);
+  var near_inner: RShape = near_corners(inner, bx0, bx1);
+  var strength: float32 = (float32)(color >> (uint32)24);
+  var left: int32 = mythic_maxi(ifloor(near_outer.x0), bx0);
+  var right: int32 = mythic_mini(iceil(near_outer.x1), bx1);
+  var line: int32 = mythic_maxi(ifloor(near_outer.y0), by0);
+  var bottom: int32 = mythic_mini(iceil(near_outer.y1), by1);
+  var same_from: int32 = 0;
+  var same_to: int32 = 0;
+  same_rows(&near_outer, &near_inner, has_in, &same_from, &same_to);
 
-  if (rx0 >= rx1) {
+  if (left >= right) {
     return;
   }
 
-  // rows [my0, my1) are whole and miss every corner, so they all look the same
-  var my0: int32 = iceil(shape->y0 + mythic_maxf(shape->tl, shape->tr));
-  var my1: int32 = ifloor(shape->y1 - mythic_maxf(shape->bl, shape->br));
+  while (line < bottom) {
+    var same: bool = line >= same_from && line < same_to;
+    var rows: int32 = if (same) mythic_mini(same_to, bottom) - line else 1;
+    var target: uint32* = fb.px + (int64)line * (int64)fb.stride;
+    var row: RingRow = ring_row(&near_outer, &near_inner, has_in, line);
 
-  if (has_in) {
-    my0 = mythic_maxi(my0, iceil(in->y0 + mythic_maxf(in->tl, in->tr)));
-    my1 = mythic_mini(my1, ifloor(in->y1 - mythic_maxf(in->bl, in->br)));
-  }
+    if (!row.plain) {
+      for column: int32 in left..right {
+        var cover: float32 = rr_cov(&near_outer, column, line);
 
-  var oc: RowCov;
-  var ic: RowCov;
-  var py: int32 = ry0;
-
-  while (py < ry1) {
-    var rows: int32 = 1;
-
-    if (py >= my0 && py < my1) {
-      rows = mythic_mini(my1, ry1) - py;
-    }
-
-    var row: uint32* = fb.px + (int64)py * (int64)fb.stride;
-    row_cov(shape, py, &oc);
-    var covy: float32 = oc.cvy;
-    var s0: int32 = oc.s0;
-    var s1: int32 = oc.s1;
-    var row_in: bool = false;
-    var plain: bool = !oc.both;
-
-    if (has_in) {
-      row_cov(in, py, &ic);
-
-      if (ic.cvy > 0.0) {
-        row_in = true;
-        covy = covy - ic.cvy;
-        s0 = mythic_maxi(s0, ic.s0);
-        s1 = mythic_mini(s1, ic.s1);
-        plain = plain && !ic.both;
-      }
-    }
-
-    // left of s0 only left arcs may reach, right of s1 only right arcs
-    if (s0 > s1) {
-      plain = false;
-    }
-
-    if (oc.r.dir != 0.0 && (float32)s0 > oc.r.cx) {
-      plain = false;
-    }
-
-    if (oc.l.dir != 0.0 && (float32)s1 < oc.l.cx) {
-      plain = false;
-    }
-
-    if (row_in) {
-      if (ic.r.dir != 0.0 && (float32)s0 > ic.r.cx) {
-        plain = false;
-      }
-
-      if (ic.l.dir != 0.0 && (float32)s1 < ic.l.cx) {
-        plain = false;
-      }
-    }
-
-    if (!plain) {
-      for column: int32 in rx0..rx1 {
-        var cov: float32 = rr_cov(shape, column, py);
-
-        if (row_in) {
-          cov = cov - rr_cov(in, column, py);
+        if (row.hollow) {
+          cover = cover - rr_cov(&near_inner, column, line);
         }
 
-        put_cov(row + (int64)column, cov, ca, color);
+        put_cov(target + (int64)column, cover, strength, color);
       }
 
-      py = py + 1;
+      line = line + 1;
       continue;
     }
 
-    var x0: int32 = mythic_mini(mythic_maxi(s0, rx0), rx1);
-    var x1: int32 = mythic_maxi(mythic_mini(s1, rx1), x0);
+    var from: int32 = mythic_mini(mythic_maxi(row.from, left), right);
+    var to: int32 = mythic_maxi(mythic_mini(row.to, right), from);
 
-    if (covy > 0.0) {
-      var alpha: uint32 = (uint32)(int32)(ca * covy + 0.5);
-      span_box(row + (int64)x0, fb.stride, x1 - x0, rows, color, alpha);
+    if (row.cover > 0.0) {
+      var alpha: uint32 = (uint32)(int32)(strength * row.cover + 0.5);
+      span_box(target + (int64)from, fb.stride, to - from, rows, color, alpha);
     }
 
-    var side: int32 = 0;
-    var column: int32 = rx0;
-    var xe: int32 = x0;
-    var oa: Arc* = &oc.l;
-    var ia: Arc* = &ic.l;
-
-    while (side < 2) {
-      while (column < xe) {
-        var cov2: float32 = arc_cov(&oc, oa, column);
-
-        if (row_in) {
-          cov2 = cov2 - arc_cov(&ic, ia, column);
-        }
-
-        if (cov2 > 0.0) {
-          var a2: uint32 = (uint32)(int32)(ca * cov2 + 0.5);
-
-          if (rows == 1) {
-            put_cov(row + (int64)column, cov2, ca, color);
-          } else {
-            span_box(row + (int64)column, fb.stride, 1, rows, color, a2);
-          }
-        }
-
-        column = column + 1;
-      }
-
-      column = x1;
-      xe = rx1;
-      oa = &oc.r;
-      ia = &ic.r;
-      side = side + 1;
-    }
-
-    py = py + rows;
+    draw_arc_columns(target, fb.stride, &row, false, left, from, rows, color);
+    draw_arc_columns(target, fb.stride, &row, true, to, right, rows, color);
+    line = line + rows;
   }
 }
 
@@ -657,7 +654,7 @@ fn draw_stroke(fb: MythicFramebuffer, pixels: MythicRectI, command: MythicCmd*) 
   draw_rrect(fb, pixels.x, pixels.y, pixels.w, pixels.h, &shape, &in, true, command->color);
 }
 
-//  source-over of premultiplied over_pixel scaled by cover_level (0..256) onto premultiplied
+// source-over of premultiplied over_pixel scaled by cover_level (0..256) onto premultiplied
 // under_pixel
 fn blend_pm(under_pixel: uint32, over_pixel: uint32, cover_level: uint32) -> uint32 {
   var mask: uint32 = (uint32)0x00FF00FF;
@@ -888,53 +885,57 @@ struct Occl {
   xb: int32;
 }
 
+fn same_box(first: MythicCmd*, second: MythicCmd*) -> bool {
+  var place: bool = first->x == second->x && first->y == second->y && first->w == second->w;
+  var radii: bool = first->radii.tl == second->radii.tl && first->radii.tr == second->radii.tr
+      && first->radii.br == second->radii.br && first->radii.bl == second->radii.bl;
+
+  return place && first->h == second->h && first->clip == second->clip && radii;
+}
+
+// what an opaque fill of a shape hides
+fn cover_of(shape: RShape*) -> Occl {
+  var cover: Occl = {
+    y0: iceil(shape->y0 + mythic_maxf(shape->tl, shape->tr)),
+    y1: ifloor(shape->y1 - mythic_maxf(shape->bl, shape->br)),
+    x0: iceil(shape->x0),
+    x1: ifloor(shape->x1),
+    ya: iceil(shape->y0),
+    yb: ifloor(shape->y1),
+    xa: iceil(shape->x0 + mythic_maxf(shape->tl, shape->bl)),
+    xb: ifloor(shape->x1 - mythic_maxf(shape->tr, shape->br))
+  };
+
+  return cover;
+}
+
+// a shadow is usually followed by an opaque fill of its shape. false when command ci is not
 fn shadow_occluder(dl: MythicDrawList*, ci: int32, occl: Occl*) -> bool {
   var command: MythicCmd* = &dl->cmds.data[(int64)ci];
   var k: int64 = (int64)ci + 1;
 
-  while (k < dl->cmds.len) {
-    var next: MythicCmd* = &dl->cmds.data[k];
-    var same: bool = next->x == command->x && next->y == command->y && next->w == command->w
-        && next->h == command->h
-        && next->clip == command->clip
-                     && next->radii.tl == command->radii.tl && next->radii.tr == command->radii.tr
-                         && next->radii.br == command->radii.br
-                             && next->radii.bl == command->radii.bl;
-
-    if (!same) {
-      return false;
-    }
-
-    if (next->kind == MYTHIC_CMD_SHADOW) {
-      k = k + 1;
-      continue;
-    }
-
-    if (next->kind != MYTHIC_CMD_FILL || (next->color >> (uint32)24) != (uint32)255) {
-      return false;
-    }
-
-    var sh: RShape = make_shape(next->x, next->y, next->w, next->h, next->radii);
-    var rt: float32 = mythic_maxf(sh.tl, sh.tr);
-    var rb: float32 = mythic_maxf(sh.bl, sh.br);
-    var rl: float32 = mythic_maxf(sh.tl, sh.bl);
-    var rr: float32 = mythic_maxf(sh.tr, sh.br);
-    occl->y0 = iceil(sh.y0 + rt);
-    occl->y1 = ifloor(sh.y1 - rb);
-    occl->x0 = iceil(sh.x0);
-    occl->x1 = ifloor(sh.x1);
-    occl->ya = iceil(sh.y0);
-    occl->yb = ifloor(sh.y1);
-    occl->xa = iceil(sh.x0 + rl);
-    occl->xb = ifloor(sh.x1 - rr);
-
-    return true;
+  while (k < dl->cmds.len && same_box(&dl->cmds.data[k], command)
+      && dl->cmds.data[k].kind == MYTHIC_CMD_SHADOW) {
+    k = k + 1;
   }
 
-  return false;
+  if (k >= dl->cmds.len || !same_box(&dl->cmds.data[k], command)) {
+    return false;
+  }
+
+  var next: MythicCmd* = &dl->cmds.data[k];
+
+  if (next->kind != MYTHIC_CMD_FILL || (next->color >> (uint32)24) != (uint32)255) {
+    return false;
+  }
+
+  var shape: RShape = make_shape(next->x, next->y, next->w, next->h, next->radii);
+  *occl = cover_of(&shape);
+
+  return true;
 }
 
-//  blends color over pixel_count pixels with alpha ca * across_profile[i] * down_profile[i] *
+// blends color over pixel_count pixels with alpha ca * across_profile[i] * down_profile[i] *
 // factor. al is scratch for pixel_count alphas.
 fn shadow_run(
   row: uint32*,
@@ -962,322 +963,495 @@ fn shadow_run(
   }
 }
 
+// one shadow while it is drawn. the corners are tables, and between them the alpha is the product
+// of a profile across and one down
+struct Shadow {
+  color: uint32;
+  alpha: float32;             // of the color, 0 to 255
+  shape: MythicSShape;
+  sigma_q: int32;             // sigma in 1/8 px
+  left: int32;                // device px the tables reach to
+  right: int32;
+  top: int32;
+  bottom: int32;
+  corners: MythicShadowTab[4];    // top left, top right, bottom right, bottom left
+  side: int32[4];             // px a corner tile is wide and high
+  edges: MythicShadowTab[4];  // profiles of the left, top, right and bottom edge
+  middle_from: int32;         // columns with one alpha per row
+  middle_to: int32;
+  left_cover: float32*;       // of the left and right edge, by device column
+  right_cover: float32*;
+}
+
+// where a row reads its alpha from
+struct ShadowRow {
+  tile_left: float32*;        // corner tiles by device column, or the profiles
+  tile_right: float32*;
+  left_strength: float32;
+  right_strength: float32;
+  strength: float32;          // between the corners
+  from: int32;                // columns between the corners
+  to: int32;
+  hidden_from: int32;         // columns under the opaque fill that follows
+  hidden_to: int32;
+}
+
+const TOP_LEFT: int32 = 0;
+const TOP_RIGHT: int32 = 1;
+const BOTTOM_RIGHT: int32 = 2;
+const BOTTOM_LEFT: int32 = 3;
+const EDGE_LEFT: int32 = 0;
+const EDGE_TOP: int32 = 1;
+const EDGE_RIGHT: int32 = 2;
+const EDGE_BOTTOM: int32 = 3;
+
+fn spread_radius(radius: float32, spread: float32) -> float32 {
+  return if (radius > 0.0) mythic_maxf(radius + spread, 0.0) else radius;
+}
+
+// the shape that throws the shadow, on a grid of 1/4 px
+fn shadow_shape(command: MythicCmd*) -> MythicSShape {
+  var spread: float32 = command->d;
+  var left: float32 = q4(command->x + command->a - spread);
+  var top: float32 = q4(command->y + command->b - spread);
+  var right: float32 = q4(command->x + command->a + command->w + spread);
+  var bottom: float32 = q4(command->y + command->b + command->h + spread);
+  var radii: MythicCorners = {
+    tl: spread_radius(command->radii.tl, spread),
+    tr: spread_radius(command->radii.tr, spread),
+    br: spread_radius(command->radii.br, spread),
+    bl: spread_radius(command->radii.bl, spread)
+  };
+  var fitted: RShape = make_shape(left, top, right - left, bottom - top, radii);
+  var shape: MythicSShape = {
+    x0: left,
+    y0: top,
+    x1: right,
+    y1: bottom,
+    tl: fitted.tl,
+    tr: fitted.tr,
+    br: fitted.br,
+    bl: fitted.bl
+  };
+
+  return shape;
+}
+
+fn draw_sharp_shadow(fb: MythicFramebuffer, pixels: MythicRectI, shadow: Shadow*) {
+  var shape: MythicSShape* = &shadow->shape;
+  var radii: MythicCorners = { tl: shape->tl, tr: shape->tr, br: shape->br, bl: shape->bl };
+  var width: float32 = shape->x1 - shape->x0;
+  var height: float32 = shape->y1 - shape->y0;
+  var plain: RShape = make_shape(shape->x0, shape->y0, width, height, radii);
+  draw_rrect(
+    fb,
+    pixels.x,
+    pixels.y,
+    pixels.w,
+    pixels.h,
+    &plain,
+    &plain,
+    false,
+    shadow->color
+  );
+}
+
+// a shadow whose corners meet has one table for all of it
+fn draw_small_shadow(
+  cache: MythicShadowCache*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  shadow: Shadow*
+) {
+  var table: MythicShadowTab = mythic_shadow_small(cache, &shadow->shape, shadow->sigma_q);
+  var from: int32 = mythic_maxi(pixels.x, shadow->left);
+  var to: int32 = mythic_mini(pixels.w, shadow->left + table.w);
+  var bottom: int32 = mythic_mini(pixels.h, shadow->top + table.h);
+
+  for line: int32 in mythic_maxi(pixels.y, shadow->top)..bottom {
+    var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
+    var cover: float32* =
+        table.a + (int64)(line - shadow->top) * (int64)table.w - (int64)shadow->left;
+
+    for column: int32 in from..to {
+      var alpha: uint32 = (uint32)(int32)(shadow->alpha * cover[column] + 0.5);
+
+      if (alpha > (uint32)0) {
+        row[column] = blend1(row[column], shadow->color, alpha);
+      }
+    }
+  }
+}
+
+fn shadow_bounds(shadow: Shadow*) {
+  var margin: int32 = mythic_shadow_margin((float32)shadow->sigma_q * 0.125);
+  shadow->left = ifloor(shadow->shape.x0) - margin;
+  shadow->right = iceil(shadow->shape.x1) + margin - 1;
+  shadow->top = ifloor(shadow->shape.y0) - margin;
+  shadow->bottom = iceil(shadow->shape.y1) + margin - 1;
+}
+
+// radii of the corners in 1/4 px
+fn corner_radii(shape: MythicSShape*, radii: int32*) {
+  radii[TOP_LEFT] = mythic_iround(shape->tl * 4.0);
+  radii[TOP_RIGHT] = mythic_iround(shape->tr * 4.0);
+  radii[BOTTOM_RIGHT] = mythic_iround(shape->br * 4.0);
+  radii[BOTTOM_LEFT] = mythic_iround(shape->bl * 4.0);
+}
+
+fn set_corner_sides(shadow: Shadow*, radii: int32*) {
+  var sigma: float32 = (float32)shadow->sigma_q * 0.125;
+
+  for i: int32 in 0..4 {
+    shadow->side[i] =
+        mythic_shadow_margin(sigma) + mythic_shadow_inner((float32)radii[i] * 0.25, sigma);
+  }
+}
+
+fn corners_fit(shadow: Shadow*) -> bool {
+  var side: int32* = &shadow->side[0];
+  var width: int32 = shadow->right + 1 - shadow->left;
+  var height: int32 = shadow->bottom + 1 - shadow->top;
+
+  return side[TOP_LEFT] + side[TOP_RIGHT] <= width
+      && side[BOTTOM_LEFT] + side[BOTTOM_RIGHT] <= width
+      && side[TOP_LEFT] + side[BOTTOM_LEFT] <= height
+      && side[TOP_RIGHT] + side[BOTTOM_RIGHT] <= height;
+}
+
+fn load_tables(cache: MythicShadowCache*, shadow: Shadow*, radii: int32*) {
+  var shape: MythicSShape* = &shadow->shape;
+  var sigma: int32 = shadow->sigma_q;
+
+  // each edge lies in a quarter of its pixel, counted from outside
+  var phase: int32[4] =
+      [fq(shape->x0), fq(shape->y0), (4 - fq(shape->x1)) & 3, (4 - fq(shape->y1)) & 3];
+
+  for i: int32 in 0..4 {
+    shadow->edges[i] = mythic_shadow_profile(cache, sigma, phase[i]);
+    var across: int32 =
+        if (i == TOP_LEFT || i == BOTTOM_LEFT) phase[EDGE_LEFT] else phase[EDGE_RIGHT];
+    var down: int32 = if (i <= TOP_RIGHT) phase[EDGE_TOP] else phase[EDGE_BOTTOM];
+    shadow->corners[i] = mythic_shadow_corner(cache, radii[i], sigma, across, down);
+  }
+}
+
+// columns past every corner tile and edge profile have one alpha per row
+fn find_middle(shadow: Shadow*, pixels: MythicRectI) {
+  var side: int32* = &shadow->side[0];
+  var from: int32 = shadow->left + mythic_maxi(side[TOP_LEFT], side[BOTTOM_LEFT]);
+  var to: int32 = shadow->right + 1 - mythic_maxi(side[TOP_RIGHT], side[BOTTOM_RIGHT]);
+  shadow->middle_from = mythic_maxi(from, pixels.x);
+  shadow->middle_to = mythic_mini(to, pixels.w);
+
+  if (shadow->middle_to <= shadow->middle_from) {
+    shadow->middle_from = pixels.w;
+    shadow->middle_to = pixels.w;
+  }
+}
+
+// spreads the profiles of the left and right edge over the columns of the tile
+fn spread_profiles(shadow: Shadow*, pixels: MythicRectI, scratch: float32*) {
+  shadow->left_cover = scratch - (int64)pixels.x;
+  shadow->right_cover = shadow->left_cover + (int64)MYTHIC_TILE;
+
+  for column: int32 in pixels.x..pixels.w {
+    if (column >= shadow->middle_from && column < shadow->middle_to) {
+      continue;
+    }
+
+    shadow->left_cover[column] = prof_at(shadow->edges[EDGE_LEFT], column - shadow->left);
+    shadow->right_cover[column] = prof_at(shadow->edges[EDGE_RIGHT], shadow->right - column);
+  }
+}
+
+fn hide_columns(row: ShadowRow*, line: int32, pixels: MythicRectI, cover: Occl*) {
+  row->hidden_from = pixels.w;
+  row->hidden_to = pixels.w;
+
+  if (cover == 0) {
+    return;
+  }
+
+  if (line >= cover->y0 && line < cover->y1 && cover->x1 > cover->x0) {
+    row->hidden_from = cover->x0;
+    row->hidden_to = cover->x1;
+  } else if (line >= cover->ya && line < cover->yb && cover->xb > cover->xa
+      && !(line >= cover->y0 && line < cover->y1)) {
+    row->hidden_from = cover->xa;
+    row->hidden_to = cover->xb;
+  }
+}
+
+// rows of a tile past its side are mirrored, for the right corners
+fn corner_row(shadow: Shadow*, corner: int32, tile_line: int32, left: int32) -> float32* {
+  var side: int32 = shadow->side[corner];
+  var mirrored: bool = corner == TOP_RIGHT || corner == BOTTOM_RIGHT;
+  var line: int32 = if (mirrored) side + tile_line else tile_line;
+
+  return shadow->corners[corner].a + (int64)line * (int64)side - (int64)left;
+}
+
+fn row_of(shadow: Shadow*, line: int32) -> ShadowRow {
+  var from_top: int32 = line - shadow->top;
+  var from_bottom: int32 = shadow->bottom - line;
+  var side: int32* = &shadow->side[0];
+  var top: float32 = prof_at(shadow->edges[EDGE_TOP], from_top);
+  var bottom: float32 = prof_at(shadow->edges[EDGE_BOTTOM], from_bottom);
+  var row: ShadowRow = { strength: top * bottom, from: shadow->left, to: shadow->right + 1 };
+  row.tile_left = shadow->left_cover;
+  row.tile_right = shadow->right_cover;
+
+  if (from_top < side[TOP_LEFT]) {
+    row.from = shadow->left + side[TOP_LEFT];
+    row.tile_left = corner_row(shadow, TOP_LEFT, from_top, shadow->left);
+    row.left_strength = bottom;
+  } else if (from_bottom < side[BOTTOM_LEFT]) {
+    row.from = shadow->left + side[BOTTOM_LEFT];
+    row.tile_left = corner_row(shadow, BOTTOM_LEFT, from_bottom, shadow->left);
+    row.left_strength = top;
+  }
+
+  if (from_top < side[TOP_RIGHT]) {
+    row.to = shadow->right + 1 - side[TOP_RIGHT];
+    row.tile_right = corner_row(shadow, TOP_RIGHT, from_top, row.to);
+    row.right_strength = bottom;
+  } else if (from_bottom < side[BOTTOM_RIGHT]) {
+    row.to = shadow->right + 1 - side[BOTTOM_RIGHT];
+    row.tile_right = corner_row(shadow, BOTTOM_RIGHT, from_bottom, row.to);
+    row.right_strength = top;
+  }
+
+  if (row.to < row.from) {
+    if (from_top < side[TOP_LEFT]) {
+      row.to = row.from;
+    } else {
+      row.from = row.to;
+    }
+  }
+
+  return row;
+}
+
+fn draw_shadow_middle(shadow: Shadow*, row: ShadowRow*, target: uint32*) {
+  var from: int32 = shadow->middle_from;
+  var to: int32 = shadow->middle_to;
+  var alpha: uint32 = (uint32)(int32)(shadow->alpha * row->strength + 0.5);
+
+  if (to <= from) {
+    return;
+  }
+
+  if (row->hidden_to <= from || row->hidden_from >= to) {
+    span_box(target + (int64)from, 0, to - from, 1, shadow->color, alpha);
+
+    return;
+  }
+
+  var after: int32 = mythic_mini(row->hidden_to, to);
+  var before: int32 = mythic_maxi(row->hidden_from, from) - from;
+  span_box(target + (int64)from, 0, before, 1, shadow->color, alpha);
+  span_box(target + (int64)after, 0, to - after, 1, shadow->color, alpha);
+}
+
+// draws columns from column up to a place where the source of the alpha changes, and returns it
+fn draw_shadow_part(
+  renderer: MythicRenderer*,
+  shadow: Shadow*,
+  row: ShadowRow*,
+  target: uint32*,
+  from_column: int32,
+  end_column: int32
+) -> int32 {
+  var stop: int32 = end_column;
+  var across: float32* = shadow->left_cover;
+  var other: float32* = shadow->right_cover;
+  var strength: float32 = row->strength;
+
+  if (from_column < shadow->middle_from) {
+    stop = mythic_mini(stop, shadow->middle_from);
+  }
+
+  if (from_column < row->hidden_from) {
+    stop = mythic_mini(stop, row->hidden_from);
+  }
+
+  if (from_column < row->from) {
+    stop = mythic_mini(stop, row->from);
+    across = row->tile_left;
+    strength = row->left_strength;
+  } else if (from_column >= row->to) {
+    across = row->tile_right;
+    other = shadow->left_cover;
+    strength = row->right_strength;
+  } else {
+    stop = mythic_mini(stop, row->to);
+  }
+
+  shadow_run(
+    target + (int64)from_column,
+    renderer->alpha,
+    across + (int64)from_column,
+    other + (int64)from_column,
+    stop - from_column,
+    strength,
+    shadow->alpha,
+    color_lanes(shadow->color)
+  );
+
+  return stop;
+}
+
+fn draw_shadow_row(
+  renderer: MythicRenderer*,
+  shadow: Shadow*,
+  row: ShadowRow*,
+  target: uint32*,
+  pixels: MythicRectI
+) {
+  draw_shadow_middle(shadow, row, target);
+  var column: int32 = mythic_maxi(pixels.x, shadow->left);
+  var end: int32 = mythic_mini(pixels.w, shadow->right + 1);
+
+  while (column < end) {
+    if (column >= shadow->middle_from && column < shadow->middle_to) {
+      column = shadow->middle_to;
+    } else if (column >= row->hidden_from && column < row->hidden_to) {
+      column = row->hidden_to;
+    } else {
+      column = draw_shadow_part(renderer, shadow, row, target, column, end);
+    }
+  }
+}
+
+fn is_covered(pixels: MythicRectI, cover: Occl*) -> bool {
+  return cover != 0 && pixels.y >= cover->y0 && pixels.h <= cover->y1 && pixels.x >= cover->x0
+      && pixels.w <= cover->x1;
+}
+
+// cover is an opaque fill drawn right after, 0 for none
 fn draw_shadow(
   renderer: MythicRenderer*,
   fb: MythicFramebuffer,
   pixels: MythicRectI,
   command: MythicCmd*,
-  has_oc: bool,
-  oc: Occl*
+  cover: Occl*
 ) {
-  if (has_oc && pixels.y >= oc->y0 && pixels.h <= oc->y1 && pixels.x >= oc->x0
-      && pixels.w <= oc->x1) {
+  var shadow: Shadow = { color: command->color, shape: shadow_shape(command) };
+  var empty: bool = shadow.shape.x1 <= shadow.shape.x0 || shadow.shape.y1 <= shadow.shape.y0;
+
+  if (empty || is_covered(pixels, cover)) {
     return;
   }
 
-  var spread: float32 = command->d;
-  var sx0: float32 = q4(command->x + command->a - spread);
-  var sy0: float32 = q4(command->y + command->b - spread);
-  var sx1: float32 = q4(command->x + command->a + command->w + spread);
-  var sy1: float32 = q4(command->y + command->b + command->h + spread);
-
-  if (sx1 <= sx0 || sy1 <= sy0) {
-    return;
-  }
-
-  var rc: MythicCorners = command->radii;
-
-  if (rc.tl > 0.0) {
-    rc.tl = mythic_maxf(rc.tl + spread, 0.0);
-  }
-
-  if (rc.tr > 0.0) {
-    rc.tr = mythic_maxf(rc.tr + spread, 0.0);
-  }
-
-  if (rc.br > 0.0) {
-    rc.br = mythic_maxf(rc.br + spread, 0.0);
-  }
-
-  if (rc.bl > 0.0) {
-    rc.bl = mythic_maxf(rc.bl + spread, 0.0);
-  }
-
-  var shape: RShape = make_shape(sx0, sy0, sx1 - sx0, sy1 - sy0, rc);
-  var sigma: float32 = command->c * 0.5;
-
-  if (sigma < 0.25) {
-    draw_rrect(fb, pixels.x, pixels.y, pixels.w, pixels.h, &shape, &shape, false, command->color);
+  if (command->c * 0.5 < 0.25) {
+    draw_sharp_shadow(fb, pixels, &shadow);
 
     return;
   }
 
-  var sq: int32 = mythic_iround(sigma * 8.0);
-  sigma = (float32)sq * 0.125;
-  var ca: float32 = (float32)(command->color >> (uint32)24);
-  var color: uint32 = command->color;
-  var cache: MythicShadowCache* = &renderer->shadows;
-  var margin: int32 = mythic_shadow_margin(sigma);
-  var qtl: int32 = mythic_iround(shape.tl * 4.0);
-  var qtr: int32 = mythic_iround(shape.tr * 4.0);
-  var qbr: int32 = mythic_iround(shape.br * 4.0);
-  var qbl: int32 = mythic_iround(shape.bl * 4.0);
-  var Stl: int32 = margin + mythic_shadow_inner((float32)qtl * 0.25, sigma);
-  var Str: int32 = margin + mythic_shadow_inner((float32)qtr * 0.25, sigma);
-  var Sbr: int32 = margin + mythic_shadow_inner((float32)qbr * 0.25, sigma);
-  var Sbl: int32 = margin + mythic_shadow_inner((float32)qbl * 0.25, sigma);
-  var gl: int32 = ifloor(sx0) - margin;          // first column of left tables
-  var gr: int32 = iceil(sx1) + margin - 1;       // last column of right tables (mirrored index 0)
-  var gt: int32 = ifloor(sy0) - margin;
-  var gb: int32 = iceil(sy1) + margin - 1;
-  var ok: bool = gl + Stl <= gr + 1 - Str && gl + Sbl <= gr + 1 - Sbr && gt + Stl <= gb + 1 - Sbl
-      && gt + Str <= gb + 1 - Sbr;
+  shadow.sigma_q = mythic_iround(command->c * 4.0);
+  shadow.alpha = (float32)(command->color >> (uint32)24);
+  shadow_bounds(&shadow);
+  var radii: int32[4];
+  corner_radii(&shadow.shape, &radii[0]);
+  set_corner_sides(&shadow, &radii[0]);
 
-  if (!ok) {
-    var sh: MythicSShape = {
-      x0: sx0,
-      y0: sy0,
-      x1: sx1,
-      y1: sy1,
-      tl: shape.tl,
-      tr: shape.tr,
-      br: shape.br,
-      bl: shape.bl
-    };
-    var left_cover: MythicShadowTab = mythic_shadow_small(cache, &sh, sq);
-    var tx: int32 = ifloor(sx0) - margin;
-    var ty: int32 = ifloor(sy0) - margin;
-    var y0: int32 = mythic_maxi(pixels.y, ty);
-    var y1: int32 = mythic_mini(pixels.h, ty + left_cover.h);
-    var x0: int32 = mythic_maxi(pixels.x, tx);
-    var x1: int32 = mythic_mini(pixels.w, tx + left_cover.w);
-
-    for line: int32 in y0..y1 {
-      var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
-      var src: float32* = left_cover.a + (int64)(line - ty) * (int64)left_cover.w - (int64)tx;
-
-      for column: int32 in x0..x1 {
-        var alpha: uint32 = (uint32)(int32)(ca * src[column] + 0.5);
-
-        if (alpha > (uint32)0) {
-          row[column] = blend1(row[column], color, alpha);
-        }
-      }
-    }
+  if (!corners_fit(&shadow)) {
+    draw_small_shadow(&renderer->shadows, fb, pixels, &shadow);
 
     return;
   }
 
-  var fxl: int32 = fq(sx0);
-  var fxr: int32 = (4 - fq(sx1)) & 3;
-  var fyt: int32 = fq(sy0);
-  var fyb: int32 = (4 - fq(sy1)) & 3;
-  var pl: MythicShadowTab = mythic_shadow_profile(cache, sq, fxl);
-  var pr: MythicShadowTab = pl;
+  load_tables(&renderer->shadows, &shadow, &radii[0]);
+  find_middle(&shadow, pixels);
+  spread_profiles(&shadow, pixels, renderer->prof);
+  var bottom: int32 = mythic_mini(pixels.h, shadow.bottom + 1);
 
-  if (fxr != fxl) {
-    pr = mythic_shadow_profile(cache, sq, fxr);
+  for line: int32 in mythic_maxi(pixels.y, shadow.top)..bottom {
+    var row: ShadowRow = row_of(&shadow, line);
+    hide_columns(&row, line, pixels, cover);
+    draw_shadow_row(renderer, &shadow, &row, fb.px + (int64)line * (int64)fb.stride, pixels);
+  }
+}
+
+// adds the edges of the closed path that reach the box to the accumulator
+fn add_edges(accum: MythicAccum*, points: MythicVec2*, point_count: int32, pixels: MythicRectI) {
+  var left: float32 = (float32)pixels.x;
+  var top: float32 = (float32)pixels.y;
+  var bottom: float32 = (float32)(pixels.h - pixels.y);
+  var from: MythicVec2 = { x: points[0].x - left, y: points[0].y - top };
+
+  for i: int32 in 1..point_count + 1 {
+    var point: MythicVec2 = points[if (i < point_count) i else 0];
+    var to: MythicVec2 = { x: point.x - left, y: point.y - top };
+    var reaches: bool = (from.y > 0.0 || to.y > 0.0) && (from.y < bottom || to.y < bottom);
+
+    // a level edge adds nothing
+    if (from.y != to.y && reaches) {
+      mythic_r_acc_line(accum, from.x, from.y, to.x, to.y);
+    }
+
+    from = to;
+  }
+}
+
+fn put_alpha(pixel: uint32*, color: uint32, alpha: uint32) {
+  if (alpha >= (uint32)255) {
+    *pixel = color | (uint32)0xFF000000;
+  } else if (alpha > (uint32)0) {
+    *pixel = blend1(*pixel, color, alpha);
+  }
+}
+
+// goes on two px at a time while the coverage stays, writing color unless alpha is 0
+fn skip_even(row: uint32*, changes: uint32*, from: int32, end: int32, pair: uint64) -> int32 {
+  var column: int32 = from;
+
+  while (column + 1 < end && *(uint64*)(changes + (int64)column) == (uint64)0) {
+    if (pair != (uint64)0) {
+      *(uint64*)(row + (int64)column) = pair;
+    }
+
+    column = column + 2;
   }
 
-  var pt: MythicShadowTab = pl;
+  return column;
+}
 
-  if (fyt != fxl) {
-    pt = mythic_shadow_profile(cache, sq, fyt);
-  }
+// fills one row from the changes of its coverage
+fn fill_path_row(row: uint32*, changes: float32*, pixel_width: int32, color: uint32) {
+  var strength: float32 = (float32)(color >> (uint32)24);
+  var pair: uint64 = (uint64)(color | (uint32)0xFF000000) * (uint64)0x100000001;
+  var bits: uint32* = (uint32*)changes;    // all 0 where the coverage stays as it was
+  var sum: float32 = 0.0;
+  var alpha: uint32 = 0;
+  var column: int32 = 0;
 
-  var pb: MythicShadowTab = pt;
-
-  if (fyb != fyt) {
-    pb = mythic_shadow_profile(cache, sq, fyb);
-  }
-
-  var ttl: MythicShadowTab = mythic_shadow_corner(cache, qtl, sq, fxl, fyt);
-  var ttr: MythicShadowTab = ttl;
-
-  if (qtr != qtl || fxr != fxl) {
-    ttr = mythic_shadow_corner(cache, qtr, sq, fxr, fyt);
-  }
-
-  var tbr: MythicShadowTab = ttr;
-
-  if (qbr != qtr || fyb != fyt) {
-    tbr = mythic_shadow_corner(cache, qbr, sq, fxr, fyb);
-  }
-
-  var tbl: MythicShadowTab = ttl;
-
-  if (qbl != qtl || fyb != fyt) {
-    tbl = mythic_shadow_corner(cache, qbl, sq, fxl, fyb);
-  }
-
-  // middle columns, past every corner tile and edge profile, have one alpha per row
-  var m0: int32 = mythic_maxi(gl + mythic_maxi(Stl, Sbl), pixels.x);
-  var m1: int32 = mythic_mini(gr + 1 - mythic_maxi(Str, Sbr), pixels.w);
-
-  if (m1 <= m0) {
-    m0 = pixels.w;
-    m1 = pixels.w;
-  }
-
-  var cl: float32* = renderer->prof - (int64)pixels.x;
-  var cr: float32* = cl + (int64)MYTHIC_TILE;
-
-  for column: int32 in pixels.x..pixels.w {
-    if (column >= m0 && column < m1) {
-      continue;
-    }
-
-    cl[column] = 0.0;
-
-    if (column - gl >= pl.w) {
-      cl[column] = 1.0;
-    } else if (column >= gl) {
-      cl[column] = pl.a[column - gl];
-    }
-
-    cr[column] = 0.0;
-
-    if (gr - column >= pr.w) {
-      cr[column] = 1.0;
-    } else if (column <= gr) {
-      cr[column] = pr.a[gr - column];
-    }
-  }
-
-  var lanes: uint64 = color_lanes(color);
-
-  for line: int32 in pixels.y..pixels.h {
-    var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
-    var jt: int32 = line - gt;
-    var jb: int32 = gb - line;
-
-    if (jt < 0 || jb < 0) {
-      continue;
-    }
-
-    var rt: float32 = prof_at(pt, jt);
-    var rb: float32 = prof_at(pb, jb);
-    var vv: float32 = rt * rb;
-    // columns hidden under the opaque fill that follows
-    var h0: int32 = pixels.w;
-    var h1: int32 = pixels.w;
-
-    if (has_oc) {
-      if (line >= oc->y0 && line < oc->y1) {
-        h0 = oc->x0;
-        h1 = oc->x1;
-      } else if (line >= oc->ya && line < oc->yb) {
-        h0 = oc->xa;
-        h1 = oc->xb;
-      }
-
-      if (h1 <= h0) {
-        h0 = pixels.w;
-        h1 = pixels.w;
-      }
-    }
-
-    if (m1 > m0) {
-      var av: uint32 = (uint32)(int32)(ca * vv + 0.5);
-
-      if (h1 > h0 && h0 < m1 && h1 > m0) {
-        span_box(row + (int64)m0, 0, mythic_maxi(h0, m0) - m0, 1, color, av);
-        var t0: int32 = mythic_mini(h1, m1);
-        span_box(row + (int64)t0, 0, m1 - t0, 1, color, av);
-      } else {
-        span_box(row + (int64)m0, 0, m1 - m0, 1, color, av);
-      }
-    }
-
-    // columns [gl, x0) read a left corner tile, [x1, gr] a right one, between them the profiles
-    var x0: int32 = gl;
-    var tl: float32* = cl;
-    var kl: float32 = 0.0;
-
-    if (jt < Stl) {
-      x0 = gl + Stl;
-      tl = ttl.a + (int64)jt * (int64)Stl - (int64)gl;
-      kl = rb;
-    } else if (jb < Sbl) {
-      x0 = gl + Sbl;
-      tl = tbl.a + (int64)jb * (int64)Sbl - (int64)gl;
-      kl = rt;
-    }
-
-    var x1: int32 = gr + 1;
-    var tr: float32* = cr;
-    var kr: float32 = 0.0;
-
-    if (jt < Str) {
-      x1 = gr + 1 - Str;
-      tr = ttr.a + (int64)(Str + jt) * (int64)Str - (int64)x1;
-      kr = rb;
-    } else if (jb < Sbr) {
-      x1 = gr + 1 - Sbr;
-      tr = tbr.a + (int64)(Sbr + jb) * (int64)Sbr - (int64)x1;
-      kr = rt;
-    }
-
-    if (x1 < x0) {
-      if (jt < Stl) {
-        x1 = x0;
-      } else {
-        x0 = x1;
-      }
-    }
-
-    var column: int32 = mythic_maxi(pixels.x, gl);
-    var xe: int32 = mythic_mini(pixels.w, gr + 1);
-
-    while (column < xe) {
-      if (column >= m0 && column < m1) {
-        column = m1;
-        continue;
-      }
-
-      if (column >= h0 && column < h1) {
-        column = h1;
-        continue;
-      }
-
-      var stop: int32 = xe;
-
-      if (column < m0) {
-        stop = mythic_mini(stop, m0);
-      }
-
-      if (column < h0) {
-        stop = mythic_mini(stop, h0);
-      }
-
-      var left_cover: float32* = cl;
-      var right_cover: float32* = cr;
-      var strength: float32 = vv;
-
-      if (column < x0) {
-        stop = mythic_mini(stop, x0);
-        left_cover = tl;
-        strength = kl;
-      } else if (column >= x1) {
-        left_cover = tr;
-        right_cover = cl;
-        strength = kr;
-      } else {
-        stop = mythic_mini(stop, x1);
-      }
-
-      shadow_run(
-        row + (int64)column,
-        renderer->alpha,
-        left_cover + (int64)column,
-        right_cover + (int64)column,
-        stop - column,
-        strength,
-        ca,
-        lanes
+  while (column < pixel_width) {
+    if (bits[column] != (uint32)0) {
+      sum = sum + changes[column];
+      alpha = (uint32)(int32)(strength * mythic_minf(mythic_absf(sum), 1.0) + 0.5);
+    } else if (alpha == (uint32)0 || alpha >= (uint32)255) {
+      column = skip_even(
+        row,
+        bits,
+        column,
+        pixel_width,
+        if (alpha != (uint32)0) pair else (uint64)0
       );
-      column = stop;
+
+      if (column >= pixel_width) {
+        return;
+      }
+
+      if (bits[column] != (uint32)0) {
+        continue;
+      }
     }
+
+    put_alpha(row + (int64)column, color, alpha);
+    column = column + 1;
   }
 }
 
@@ -1292,80 +1466,12 @@ fn draw_path_fill(
   var height: int32 = pixels.h - pixels.y;
   var accum: MythicAccum* = &renderer->acc;
   mythic_r_acc_reset(accum, width, height);
-  var pts: MythicVec2* = &dl->points.data[(int64)command->first];
-  var count: int32 = command->count;
-  var ox: float32 = (float32)pixels.x;
-  var oy: float32 = (float32)pixels.y;
-  var end: float32 = (float32)height;
-  var px: float32 = pts[0].x - ox;
-  var py: float32 = pts[0].y - oy;
-
-  for i: int32 in 1..count + 1 {
-    var point_index: int32 = if (i < count) i else 0;
-    var qx: float32 = pts[point_index].x - ox;
-    var qy: float32 = pts[point_index].y - oy;
-
-    // an edge that is level, above or below adds nothing
-    if (py != qy && (py > 0.0 || qy > 0.0) && (py < end || qy < end)) {
-      mythic_r_acc_line(accum, px, py, qx, qy);
-    }
-
-    px = qx;
-    py = qy;
-  }
-
-  var ca: float32 = (float32)(command->color >> (uint32)24);
-  var pair: uint64 = (uint64)(command->color | (uint32)0xFF000000) * (uint64)0x100000001;
+  add_edges(accum, &dl->points.data[(int64)command->first], command->count, pixels);
 
   for line: int32 in 0..height {
-    var sum: float32 = 0.0;
-    var al: uint32 = 0;
-    var arow: float32* = accum->acc + (int64)line * (int64)accum->stride;
-    var bits: uint32* = (uint32*)arow;    // all 0 where the coverage stays as it was
+    var changes: float32* = accum->acc + (int64)line * (int64)accum->stride;
     var row: uint32* = fb.px + (int64)(line + pixels.y) * (int64)fb.stride + (int64)pixels.x;
-    var column: int32 = 0;
-
-    while (column < width) {
-      if (bits[column] != (uint32)0) {
-        sum = sum + arow[column];
-        var cover: float32 = sum;
-
-        if (cover < 0.0) {
-          cover = -cover;
-        }
-
-        if (cover > 1.0) {
-          cover = 1.0;
-        }
-
-        al = (uint32)(int32)(ca * cover + 0.5);
-      } else if (al == (uint32)0 || al >= (uint32)255) {
-        // the inside and the outside go two px at a time
-        while (column + 1 < width && *(uint64*)(bits + (int64)column) == (uint64)0) {
-          if (al != (uint32)0) {
-            *(uint64*)(row + (int64)column) = pair;
-          }
-
-          column = column + 2;
-        }
-
-        if (column >= width) {
-          break;
-        }
-
-        if (bits[column] != (uint32)0) {
-          continue;
-        }
-      }
-
-      if (al >= (uint32)255) {
-        row[column] = command->color | (uint32)0xFF000000;
-      } else if (al > (uint32)0) {
-        row[column] = blend1(row[column], command->color, al);
-      }
-
-      column = column + 1;
-    }
+    fill_path_row(row, changes, width, command->color);
   }
 }
 
@@ -1410,6 +1516,37 @@ fn seg_cov(
   }
 }
 
+// coverage of the lines of a path. command->b cuts it after that length, 0 draws all of it
+fn cover_lines(cover: float32*, pixels: MythicRectI, command: MythicCmd*, points: MythicVec2*) {
+  var half: float32 = command->a * 0.5;
+  var left: float32 = command->b;
+  var limited: bool = left > 0.0;
+  var closed: bool = command->res == 1;
+  var line_count: int32 = if (closed) command->count else command->count - 1;
+
+  for i: int32 in 0..line_count {
+    var start: MythicVec2 = points[i];
+    var end: MythicVec2 = points[(i + 1) % command->count];
+    var across: float32 = end.x - start.x;
+    var down: float32 = end.y - start.y;
+    var length: float32 = if (limited) mythic_sqrtf(across * across + down * down) else 0.0;
+    var last: bool = limited && length > left;
+
+    if (last) {
+      end.x = start.x + across * (left / length);
+      end.y = start.y + down * (left / length);
+    }
+
+    seg_cov(cover, pixels, start.x, start.y, end.x, end.y, half);
+
+    if (last) {
+      return;
+    }
+
+    left = left - length;
+  }
+}
+
 fn draw_path_stroke(
   renderer: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -1417,68 +1554,21 @@ fn draw_path_stroke(
   command: MythicCmd*,
   dl: MythicDrawList*
 ) {
-  var bw: int32 = pixels.w - pixels.x;
-  var bh: int32 = pixels.h - pixels.y;
-  var buf: float32* = renderer->cov;
-  memset((rawptr)buf, 0, (int64)bw * (int64)bh * 4);
-  var pts: MythicVec2* = &dl->points.data[(int64)command->first];
-  var count: int32 = command->count;
-  var hw: float32 = command->a * 0.5;
-  var left: float32 = command->b;           // draw-on length, 0 = whole path
-  var limited: bool = left > 0.0;
-  var nseg: int32 = count - 1;
+  var width: int32 = pixels.w - pixels.x;
+  var height: int32 = pixels.h - pixels.y;
+  var cover: float32* = renderer->cov;
+  memset((rawptr)cover, 0, (int64)width * (int64)height * 4);
+  cover_lines(cover, pixels, command, &dl->points.data[(int64)command->first]);
+  var strength: float32 = (float32)(command->color >> (uint32)24);
 
-  if (command->res == 1) {
-    nseg = count;
-  }
-
-  for i: int32 in 0..nseg {
-    var start: MythicVec2 = pts[i];
-    var end: MythicVec2 = pts[(i + 1) % count];
-
-    if (limited) {
-      var dx: float32 = end.x - start.x;
-      var dy: float32 = end.y - start.y;
-      var length: float32 = mythic_sqrtf(dx * dx + dy * dy);
-
-      if (length > left) {
-        var inverse: float32 = 0.0;
-
-        if (length > 0.0) {
-          inverse = left / length;
-        }
-
-        end.x = start.x + dx * inverse;
-        end.y = start.y + dy * inverse;
-        seg_cov(buf, pixels, start.x, start.y, end.x, end.y, hw);
-        break;
-      }
-
-      left = left - length;
-    }
-
-    seg_cov(buf, pixels, start.x, start.y, end.x, end.y, hw);
-  }
-
-  var ca: float32 = (float32)(command->color >> (uint32)24);
-
-  for line: int32 in 0..bh {
-    var brow: float32* = buf + (int64)line * (int64)bw;
+  for line: int32 in 0..height {
+    var levels: float32* = cover + (int64)line * (int64)width;
     var row: uint32* = fb.px + (int64)(line + pixels.y) * (int64)fb.stride + (int64)pixels.x;
 
-    for column: int32 in 0..bw {
-      var cover: float32 = brow[column];
-
-      if (cover <= 0.0) {
-        continue;
-      }
-
-      var al: uint32 = (uint32)(int32)(ca * cover + 0.5);
-
-      if (al >= (uint32)255) {
-        row[column] = command->color | (uint32)0xFF000000;
-      } else if (al > (uint32)0) {
-        row[column] = blend1(row[column], command->color, al);
+    for column: int32 in 0..width {
+      if (levels[column] > 0.0) {
+        var alpha: uint32 = (uint32)(int32)(strength * levels[column] + 0.5);
+        put_alpha(row + (int64)column, command->color, alpha);
       }
     }
   }
@@ -1512,6 +1602,110 @@ fn cover_table(renderer: MythicRenderer*, ca: int32, darken: bool) -> uint8* {
   return table;
 }
 
+// the glyphs of one command while they are drawn
+struct GlyphRun {
+  cache: MythicGlyphCache*;
+  face: MythicTtf*;
+  font: int32;
+  size_q: int32;
+  reach: MythicRect;       // of any glyph around its place: x, y is the least and w, h the most
+  cover: uint8*;           // alpha by coverage
+  color: uint32;
+}
+
+fn glyph_run(renderer: MythicRenderer*, command: MythicCmd*) -> GlyphRun {
+  var fonts: MythicFonts* = renderer->fonts;
+  var known: bool = command->res >= 0 && command->res < fonts->count;
+  var run: GlyphRun = { cache: &fonts->glyphs, font: if (known) command->res else 0 };
+  run.face = mythic_fonts_ttf(fonts, run.font);
+  run.size_q = mythic_iround(command->a * 4.0);
+  run.color = command->color;
+  run.cover =
+      cover_table(renderer, (int32)(command->color >> (uint32)24), command->b != 0.0);
+  var scale: float32 = command->a / (float32)run.face->upem;
+  run.reach.x = (float32)run.face->x_min * scale - 1.0;
+  run.reach.w = (float32)run.face->x_max * scale + 1.0;
+  run.reach.y = (float32)run.face->y_min * scale - 1.0;
+  run.reach.h = (float32)run.face->y_max * scale + 1.0;
+
+  return run;
+}
+
+fn may_touch(run: GlyphRun*, at: MythicGlyphPos, pixels: MythicRectI) -> bool {
+  return at.x + run->reach.w >= (float32)pixels.x && at.x + run->reach.x <= (float32)pixels.w
+      && at.y - run->reach.h <= (float32)pixels.h && at.y - run->reach.y >= (float32)pixels.y;
+}
+
+// blends color through one byte of coverage per pixel
+fn blend_cover(
+  run: GlyphRun*,
+  target: uint32*,
+  stride: int32,
+  source: uint8*,
+  pixel_width: int32,
+  pixel_height: int32
+) {
+  var lanes: uint64 = color_lanes(run->color);
+  var solid: uint32 = run->color | (uint32)0xFF000000;
+  var lane_mask: uint64 = LANES;
+  var cover: uint8* = run->cover;
+  var row: uint32* = target;
+  var from: uint8* = source;
+
+  for line: int32 in 0..pixel_height {
+    for column: int64 in 0..(int64)pixel_width {
+      var level: int64 = (int64)from[column];
+
+      if (level == 0) {
+        continue;
+      }
+
+      var alpha: uint64 = (uint64)cover[level];
+
+      if (alpha == (uint64)255) {
+        row[column] = solid;
+      } else {
+        var under: uint64 = (uint64)row[column];
+        under = (under | (under << (uint64)24)) & lane_mask;
+        under = lanes * alpha + under * ((uint64)255 - alpha) + LANE_HALF;
+        under = ((under + ((under >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
+        row[column] = (uint32)(under | (under >> (uint64)24));
+      }
+    }
+
+    from = from + (int64)MYTHIC_ATLAS_SIZE;
+    row = row + (int64)stride;
+  }
+}
+
+fn draw_glyph(run: GlyphRun*, fb: MythicFramebuffer, pixels: MythicRectI, at: MythicGlyphPos) {
+  var column: int32 = ifloor(at.x);
+  var quarter: int32 = (int32)((at.x - (float32)column) * 4.0 + 0.5);
+
+  if (quarter >= 4) {
+    quarter = 0;
+    column = column + 1;
+  }
+
+  var entry: MythicGlyphEntry =
+      *mythic_glyph_get(run->cache, run->face, run->font, at.glyph, run->size_q, quarter);
+  var left: int32 = column + entry.left;
+  var top: int32 = ifloor(at.y + 0.5) + entry.top;
+  var x0: int32 = mythic_maxi(left, pixels.x);
+  var x1: int32 = mythic_mini(left + entry.w, pixels.w);
+  var y0: int32 = mythic_maxi(top, pixels.y);
+  var y1: int32 = mythic_mini(top + entry.h, pixels.h);
+
+  if (entry.w == 0 || x0 >= x1 || y0 >= y1) {
+    return;
+  }
+
+  var source: uint8* = run->cache->pages.data[entry.page].px
+      + (int64)(entry.y + y0 - top) * (int64)MYTHIC_ATLAS_SIZE + (int64)(entry.x + x0 - left);
+  var target: uint32* = fb.px + (int64)y0 * (int64)fb.stride + (int64)x0;
+  blend_cover(run, target, fb.stride, source, x1 - x0, y1 - y0);
+}
+
 fn draw_glyphs(
   renderer: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -1519,102 +1713,17 @@ fn draw_glyphs(
   command: MythicCmd*,
   dl: MythicDrawList*
 ) {
-  var fonts: MythicFonts* = renderer->fonts;
-
-  if (fonts == 0 || fonts->count == 0) {
+  if (renderer->fonts == 0 || renderer->fonts->count == 0) {
     return;
   }
 
-  var font: int32 = command->res;
-
-  if (font < 0 || font >= fonts->count) {
-    font = 0;
-  }
-
-  var face: MythicTtf* = mythic_fonts_ttf(fonts, font);
-  var sc: float32 = command->a / (float32)face->upem;
-  var size_q: int32 = mythic_iround(command->a * 4.0);
-  var gxmin: float32 = (float32)face->x_min * sc - 1.0;
-  var gxmax: float32 = (float32)face->x_max * sc + 1.0;
-  var gymax: float32 = (float32)face->y_max * sc + 1.0;
-  var gymin: float32 = (float32)face->y_min * sc - 1.0;
-  var cover: uint8* = cover_table(
-    renderer,
-    (int32)(command->color >> (uint32)24),
-    command->b != 0.0
-  );
-  var cache: MythicGlyphCache* = &fonts->glyphs;
-  var fbx0: float32 = (float32)pixels.x;
-  var fbx1: float32 = (float32)pixels.w;
-  var fby0: float32 = (float32)pixels.y;
-  var fby1: float32 = (float32)pixels.h;
-  var solid: uint32 = command->color | (uint32)0xFF000000;
-  var lanes: uint64 = color_lanes(command->color);
-  var lane_mask: uint64 = LANES;
+  var run: GlyphRun = glyph_run(renderer, command);
 
   for k: int32 in 0..command->count {
-    var gp: MythicGlyphPos = dl->glyphs.data[(int64)(command->first + k)];
+    var at: MythicGlyphPos = dl->glyphs.data[(int64)(command->first + k)];
 
-    if (gp.x + gxmax < fbx0 || gp.x + gxmin > fbx1) {
-      continue;
-    }
-
-    if (gp.y - gymax > fby1 || gp.y - gymin < fby0) {
-      continue;
-    }
-
-    var fx: int32 = ifloor(gp.x);
-    var bin: int32 = (int32)((gp.x - (float32)fx) * 4.0 + 0.5);
-
-    if (bin >= 4) {
-      bin = 0;
-      fx = fx + 1;
-    }
-
-    var entry: MythicGlyphEntry = *mythic_glyph_get(cache, face, font, gp.glyph, size_q, bin);
-
-    if (entry.w == 0) {
-      continue;
-    }
-
-    var by: int32 = ifloor(gp.y + 0.5);
-    var gx0: int32 = fx + entry.left;
-    var gy0: int32 = by + entry.top;
-    var x0: int32 = mythic_maxi(gx0, pixels.x);
-    var x1: int32 = mythic_mini(gx0 + entry.w, pixels.w);
-    var y0: int32 = mythic_maxi(gy0, pixels.y);
-    var y1: int32 = mythic_mini(gy0 + entry.h, pixels.h);
-
-    if (x0 >= x1 || y0 >= y1) {
-      continue;
-    }
-
-    var srow: uint8* = cache->pages.data[entry.page].px +
-        (int64)(entry.y + y0 - gy0) * (int64)MYTHIC_ATLAS_SIZE + (int64)(entry.x + x0 - gx0);
-    var drow: uint32* = fb.px + (int64)y0 * (int64)fb.stride + (int64)x0;
-    var gw: int64 = (int64)(x1 - x0);
-
-    for row: int32 in y0..y1 {
-      for column: int64 in 0..gw {
-        var cv: int64 = (int64)srow[column];
-
-        if (cv != 0) {
-          var alpha: uint64 = (uint64)cover[cv];
-
-          if (alpha == (uint64)255) {
-            drow[column] = solid;
-          } else {
-            var under: uint64 = (uint64)drow[column];
-            under = (under | (under << (uint64)24)) & lane_mask;
-            under = lanes * alpha + under * ((uint64)255 - alpha) + LANE_HALF;
-            under = ((under + ((under >> (uint64)8) & lane_mask)) >> (uint64)8) & lane_mask;
-            drow[column] = (uint32)(under | (under >> (uint64)24));
-          }
-        }
-      }
-
-      srow = srow + (int64)MYTHIC_ATLAS_SIZE;
-      drow = drow + (int64)fb.stride;
+    if (may_touch(&run, at, pixels)) {
+      draw_glyph(&run, fb, pixels, at);
     }
   }
 }
@@ -1797,7 +1906,7 @@ fn draw_kind(
   } else if (kind == MYTHIC_CMD_SHADOW) {
     var oc: Occl;
     var has: bool = !masked && shadow_occluder(dl, ci, &oc);
-    draw_shadow(renderer, fb, pixels, command, has, &oc);
+    draw_shadow(renderer, fb, pixels, command, if (has) &oc else (Occl*)0);
   } else if (kind == MYTHIC_CMD_GRADIENT) {
     draw_gradient(fb, pixels, command);
   } else if (kind == MYTHIC_CMD_IMAGE) {
@@ -1856,7 +1965,7 @@ fn clip_hits_corners(dl: MythicDrawList*, ci: int32, pixels: MythicRectI) -> boo
   return false;
 }
 
-//  whether command ci is an opaque fill over all of `pixels`, which hides every command before it
+// whether command ci is an opaque fill over all of `pixels`, which hides every command before it
 // there
 fn hides(renderer: MythicRenderer*, dl: MythicDrawList*, ci: int32, pixels: MythicRectI) -> bool {
   var command: MythicCmd* = &dl->cmds.data[(int64)ci];
@@ -1886,7 +1995,7 @@ fn hides(renderer: MythicRenderer*, dl: MythicDrawList*, ci: int32, pixels: Myth
 
 const LOOK_AHEAD: int32 = 4;
 
-//  whether bin entry command_index is a fill that one of the next few in its tile tb covers.
+// whether bin entry command_index is a fill that one of the next few in its tile tb covers.
 // end_index is the tile's end
 fn covered(
   renderer: MythicRenderer*,
@@ -1916,6 +2025,66 @@ fn covered(
   return false;
 }
 
+// a transparent tile in the coordinates of the window, for what a rounded clip cuts
+fn clear_layer(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  tile: MythicRectI,
+  pixels: MythicRectI
+) -> MythicFramebuffer {
+  var layer: MythicFramebuffer = {
+    px: renderer->layer - ((int64)tile.y * (int64)MYTHIC_TILE + (int64)tile.x),
+    w: fb.w,
+    h: fb.h,
+    stride: MYTHIC_TILE
+  };
+  fill_box(
+    layer.px + (int64)pixels.y * (int64)MYTHIC_TILE + (int64)pixels.x,
+    MYTHIC_TILE,
+    pixels.w - pixels.x,
+    pixels.h - pixels.y,
+    0
+  );
+
+  return layer;
+}
+
+fn clip_cover(dl: MythicDrawList*, clip: int32, column: int32, line: int32) -> float32 {
+  var cover: float32 = 1.0;
+
+  for i: int32 in 0..mythic_dl_clip_shape_count(dl, clip) {
+    var shape: RShape = clip_rshape(mythic_dl_clip_shape(dl, clip, i));
+    cover = cover * rr_cov(&shape, column, line);
+  }
+
+  return cover;
+}
+
+fn put_layer(
+  fb: MythicFramebuffer,
+  layer: MythicFramebuffer,
+  dl: MythicDrawList*,
+  clip: int32,
+  pixels: MythicRectI
+) {
+  for line: int32 in pixels.y..pixels.h {
+    var source: uint32* = layer.px + (int64)line * (int64)layer.stride;
+    var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
+
+    for column: int32 in pixels.x..pixels.w {
+      if (source[column] == (uint32)0) {
+        continue;
+      }
+
+      var level: uint32 = (uint32)(int32)(clip_cover(dl, clip, column, line) * 256.0 + 0.5);
+
+      if (level > (uint32)0) {
+        row[column] = blend_pm(row[column], source[column], level);
+      }
+    }
+  }
+}
+
 fn draw_cmd(
   renderer: MythicRenderer*,
   fb: MythicFramebuffer,
@@ -1924,12 +2093,13 @@ fn draw_cmd(
   tb: MythicRectI
 ) {
   var command: MythicCmd* = &dl->cmds.data[(int64)ci];
-  var cb: MythicRectI = renderer->boxes.data[(int64)ci];
-  var pixels: MythicRectI;
-  pixels.x = mythic_maxi(cb.x, tb.x);
-  pixels.y = mythic_maxi(cb.y, tb.y);
-  pixels.w = mythic_mini(cb.w, tb.w);
-  pixels.h = mythic_mini(cb.h, tb.h);
+  var box: MythicRectI = renderer->boxes.data[(int64)ci];
+  var pixels: MythicRectI = {
+    x: mythic_maxi(box.x, tb.x),
+    y: mythic_maxi(box.y, tb.y),
+    w: mythic_mini(box.w, tb.w),
+    h: mythic_mini(box.h, tb.h)
+  };
 
   if (pixels.x >= pixels.w || pixels.y >= pixels.h) {
     return;
@@ -1941,51 +2111,69 @@ fn draw_cmd(
     return;
   }
 
-  var ns: int32 = mythic_dl_clip_shape_count(dl, command->clip);
-  // rounded clip: draw into a transparent tile layer, then composite through the clip mask
-  var tile_size: int32 = MYTHIC_TILE;
-  var lfb: MythicFramebuffer = {
-    px: renderer->layer - ((int64)tb.y * (int64)tile_size + (int64)tb.x),
-    w: fb.w,
-    h: fb.h,
-    stride: tile_size
+  var layer: MythicFramebuffer = clear_layer(renderer, fb, tb, pixels);
+  draw_kind(renderer, layer, dl, ci, command, pixels, true);
+  put_layer(fb, layer, dl, command->clip, pixels);
+}
+
+const HASH_START: uint64 = 0x9E3779B97F4A7C15;
+
+// tiles a box touches, all inclusive
+fn tiles_of(pixels: MythicRectI) -> MythicRectI {
+  var tiles: MythicRectI = {
+    x: pixels.x / MYTHIC_TILE,
+    y: pixels.y / MYTHIC_TILE,
+    w: (pixels.w - 1) / MYTHIC_TILE,
+    h: (pixels.h - 1) / MYTHIC_TILE
   };
-  fill_box(
-    lfb.px + (int64)pixels.y * (int64)tile_size + (int64)pixels.x,
-    tile_size,
-    pixels.w - pixels.x,
-    pixels.h - pixels.y,
-    0
-  );
-  draw_kind(renderer, lfb, dl, ci, command, pixels, true);
 
-  for line: int32 in pixels.y..pixels.h {
-    var lrow2: uint32* = lfb.px + (int64)line * (int64)tile_size;
-    var row: uint32* = fb.px + (int64)line * (int64)fb.stride;
+  return tiles;
+}
 
-    for column: int32 in pixels.x..pixels.w {
-      var src: uint32 = lrow2[column];
+// mixes the hash of a command into each tile it touches
+fn hash_tiles(renderer: MythicRenderer*, pixels: MythicRectI, hash: uint64) {
+  var tiles: MythicRectI = tiles_of(pixels);
 
-      if (src == (uint32)0) {
-        continue;
-      }
+  for tile_row: int32 in tiles.y..tiles.h + 1 {
+    var row: uint64* = renderer->hash_b + (int64)(tile_row * renderer->tw);
 
-      var cover: float32 = 1.0;
-
-      for i: int32 in 0..ns {
-        var s2: RShape = clip_rshape(mythic_dl_clip_shape(dl, command->clip, i));
-        cover = cover * rr_cov(&s2, column, line);
-      }
-
-      var level: uint32 = (uint32)(int32)(cover * 256.0 + 0.5);
-
-      if (level > (uint32)0) {
-        row[column] = blend_pm(row[column], src, level);
-      }
+    for tile_column: int32 in tiles.x..tiles.w + 1 {
+      var mixed: uint64 = (row[tile_column] ^ hash) * HASH_START;
+      row[tile_column] = mixed ^ (mixed >> (uint64)29);
     }
   }
 }
 
+// notes the box of each command and hashes what lies in each tile
+fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
+  var clip: int32 = -1;
+  var clip_pixels: MythicRectI;
+  var seed: uint64 = 0;
+  mythic_vec_clear<MythicRectI>(&renderer->boxes);
+
+  for i: int32 in 0..renderer->ntiles {
+    renderer->hash_b[i] = HASH_START;
+  }
+
+  for i: int64 in 0..dl->cmds.len {
+    var command: MythicCmd* = &dl->cmds.data[i];
+
+    if (command->clip != clip) {
+      clip = command->clip;
+      clip_pixels = clip_box(renderer, dl->clips.data[(int64)clip]);
+      seed = clip_hash(dl, clip);
+    }
+
+    var pixels: MythicRectI = cmd_box(command, clip_pixels);
+    mythic_vec_push<MythicRectI>(&renderer->boxes, pixels);
+
+    if (pixels.x < pixels.w && pixels.y < pixels.h) {
+      hash_tiles(renderer, pixels, cmd_hash(renderer, dl, command, seed));
+    }
+  }
+}
+
+// marks the tiles that differ from the last frame and returns how many do
 fn damage_pass(
   renderer: MythicRenderer*,
   dl: MythicDrawList*,
@@ -1993,87 +2181,78 @@ fn damage_pass(
   fh: int32,
   force_full: bool
 ) -> int32 {
-  var force: bool = force_full;
+  var force: bool = force_full || !renderer->have_prev;
 
   if (fw != renderer->w || fh != renderer->h || renderer->hash_a == 0) {
     resize(renderer, fw, fh);
     force = true;
   }
 
-  if (!renderer->have_prev) {
-    force = true;
-  }
+  hash_commands(renderer, dl);
+  var dirty_count: int32 = 0;
 
-  var tile_size: int32 = MYTHIC_TILE;
-  var tw: int32 = renderer->tw;
-  var nt: int32 = renderer->ntiles;
-  var cur: uint64* = renderer->hash_b;
-  var prev: uint64* = renderer->hash_a;
+  for i: int32 in 0..renderer->ntiles {
+    var changed: bool = force || renderer->hash_b[i] != renderer->hash_a[i];
+    renderer->dirty_tiles[i] = (uint8)changed;
 
-  for i: int32 in 0..nt {
-    cur[i] = (uint64)0x9E3779B97F4A7C15;
-  }
-
-  mythic_vec_clear<MythicRectI>(&renderer->boxes);
-  var ncmd: int32 = (int32)dl->cmds.len;
-  var clip: int32 = -1;
-  var cb: MythicRectI;
-  var seed: uint64 = 0;
-
-  for ci: int32 in 0..ncmd {
-    var command: MythicCmd* = &dl->cmds.data[(int64)ci];
-
-    if (command->clip != clip) {
-      clip = command->clip;
-      cb = clip_box(renderer, dl->clips.data[(int64)clip]);
-      seed = clip_hash(dl, clip);
+    if (changed) {
+      dirty_count = dirty_count + 1;
     }
+  }
 
-    var pixels: MythicRectI = cmd_box(command, cb);
-    mythic_vec_push<MythicRectI>(&renderer->boxes, pixels);
+  return dirty_count;
+}
 
-    if (pixels.x >= pixels.w || pixels.y >= pixels.h) {
+// grows a dirty rect of the rows before by this one, or adds it
+fn add_dirty(renderer: MythicRenderer*, added: MythicRectI, first: int64, end: int64) {
+  for i: int64 in first..end {
+    var rect: MythicRectI* = &renderer->dirty.data[i];
+
+    if (rect->x == added.x && rect->w == added.w && rect->y + rect->h == added.y) {
+      rect->h = rect->h + added.h;
+
+      return;
+    }
+  }
+
+  mythic_vec_push<MythicRectI>(&renderer->dirty, added);
+}
+
+// adds each run of dirty tiles in a row of tiles. rects from first on may still grow
+fn add_dirty_row(renderer: MythicRenderer*, tile_row: int32, first: int64) {
+  var tiles: uint8* = renderer->dirty_tiles + (int64)(tile_row * renderer->tw);
+  var before: int64 = renderer->dirty.len;
+  var top: int32 = tile_row * MYTHIC_TILE;
+  var column: int32 = 0;
+
+  while (column < renderer->tw) {
+    if (tiles[column] == (uint8)0) {
+      column = column + 1;
       continue;
     }
 
-    var hash: uint64 = cmd_hash(renderer, dl, command, seed);
-    var tx0: int32 = pixels.x / tile_size;
-    var tx1: int32 = (pixels.w - 1) / tile_size;
-    var ty0: int32 = pixels.y / tile_size;
-    var ty1: int32 = (pixels.h - 1) / tile_size;
+    var start: int32 = column;
 
-    for ty: int32 in ty0..ty1 + 1 {
-      var hrow: uint64* = cur + (int64)(ty * tw);
-
-      for tx: int32 in tx0..tx1 + 1 {
-        var mixed: uint64 = (hrow[tx] ^ hash) * (uint64)0x9E3779B97F4A7C15;
-        hrow[tx] = mixed ^ (mixed >> (uint64)29);
-      }
+    while (column < renderer->tw && tiles[column] != (uint8)0) {
+      column = column + 1;
     }
+
+    var run: MythicRectI = {
+      x: start * MYTHIC_TILE,
+      y: top,
+      w: mythic_mini(column * MYTHIC_TILE, renderer->w) - start * MYTHIC_TILE,
+      h: mythic_mini(top + MYTHIC_TILE, renderer->h) - top
+    };
+    add_dirty(renderer, run, first, before);
   }
-
-  var ndirty: int32 = 0;
-  var dirty: uint8* = renderer->dirty_tiles;
-
-  for ti: int32 in 0..nt {
-    var changed: bool = force || cur[ti] != prev[ti];
-    dirty[ti] = (uint8)changed;
-
-    if (changed) {
-      ndirty = ndirty + 1;
-    }
-  }
-
-  return ndirty;
 }
 
+// joins the dirty tiles into rects and returns how many there are
 fn damage_finish(renderer: MythicRenderer*, ndirty: int32) -> int32 {
-  var tile_size: int32 = MYTHIC_TILE;
-  var tw: int32 = renderer->tw;
-  renderer->stat_tiles = ndirty;
-  var cur: uint64* = renderer->hash_b;
+  var hashes: uint64* = renderer->hash_b;
   renderer->hash_b = renderer->hash_a;
-  renderer->hash_a = cur;
+  renderer->hash_a = hashes;
+  renderer->stat_tiles = ndirty;
   renderer->have_prev = true;
   mythic_vec_clear<MythicRectI>(&renderer->dirty);
 
@@ -2081,143 +2260,87 @@ fn damage_finish(renderer: MythicRenderer*, ndirty: int32) -> int32 {
     return 0;
   }
 
-  var row_begin: int64 = 0;
+  var first: int64 = 0;
 
-  for ty: int32 in 0..renderer->th {
-    var this_row: int64 = renderer->dirty.len;
-    var tx: int32 = 0;
+  for tile_row: int32 in 0..renderer->th {
+    add_dirty_row(renderer, tile_row, first);
 
-    while (tx < tw) {
-      if (renderer->dirty_tiles[ty * tw + tx] == (uint8)0) {
-        tx = tx + 1;
-        continue;
-      }
-
-      var sx: int32 = tx;
-
-      while (tx < tw && renderer->dirty_tiles[ty * tw + tx] != (uint8)0) {
-        tx = tx + 1;
-      }
-
-      var rx: int32 = sx * tile_size;
-      var rw: int32 = mythic_mini(tx * tile_size, renderer->w) - rx;
-      var ry: int32 = ty * tile_size;
-      var rh: int32 = mythic_mini(ry + tile_size, renderer->h) - ry;
-      var merged: bool = false;
-      var place: int64 = row_begin;
-
-      while (place < this_row) {
-        var pr: MythicRectI* = &renderer->dirty.data[place];
-
-        if (pr->x == rx && pr->w == rw && pr->y + pr->h == ry) {
-          pr->h = pr->h + rh;
-          merged = true;
-          break;
-        }
-
-        place = place + 1;
-      }
-
-      if (!merged) {
-        var nr: MythicRectI = { x: rx, y: ry, w: rw, h: rh };
-        mythic_vec_push<MythicRectI>(&renderer->dirty, nr);
-      }
+    // rects that grew in this row stay candidates, and rects that ended before cannot grow again
+    while (first < renderer->dirty.len
+        && renderer->dirty.data[first].y + renderer->dirty.data[first].h
+            < ry_end(tile_row, MYTHIC_TILE)) {
+      first = first + 1;
     }
-
-    // rects extended this row stay candidates, and rects that ended earlier cannot merge again
-    var keep: int64 = row_begin;
-
-    while (keep < renderer->dirty.len
-        && renderer->dirty.data[keep].y + renderer->dirty.data[keep].h < ry_end(ty, tile_size)) {
-      keep = keep + 1;
-    }
-
-    row_begin = keep;
   }
 
   return (int32)renderer->dirty.len;
 }
 
-// tile ti's commands become bins[tile_start[ti] .. tile_start[ti + 1]], empty for clean tiles
-fn bin_dirty(renderer: MythicRenderer*, ncmd: int32) {
-  var tile_size: int32 = MYTHIC_TILE;
-  var tw: int32 = renderer->tw;
-  var nt: int32 = renderer->ntiles;
-  var start: int32* = renderer->tile_start;
+// bounds of the dirty tiles, all inclusive
+fn dirty_bounds(renderer: MythicRenderer*) -> MythicRectI {
+  var bounds: MythicRectI = { x: renderer->tw, y: renderer->th, w: -1, h: -1 };
+
+  for i: int32 in 0..renderer->ntiles {
+    if (renderer->dirty_tiles[i] != (uint8)0) {
+      bounds.x = mythic_mini(bounds.x, i % renderer->tw);
+      bounds.w = mythic_maxi(bounds.w, i % renderer->tw);
+      bounds.y = mythic_mini(bounds.y, i / renderer->tw);
+      bounds.h = i / renderer->tw;
+    }
+  }
+
+  return bounds;
+}
+
+// counts the commands of each dirty tile in tile_fill, and lists them there when bins is not 0
+fn bin_commands(renderer: MythicRenderer*, ncmd: int32, bounds: MythicRectI, bins: int32*) {
   var fill: int32* = renderer->tile_fill;
-  var dirty: uint8* = renderer->dirty_tiles;
-  // tile bounds of the dirty tiles, inclusive
-  var dx0: int32 = tw;
-  var dx1: int32 = -1;
-  var dy0: int32 = renderer->th;
-  var dy1: int32 = -1;
 
-  for ti: int32 in 0..nt {
-    fill[ti] = 0;
+  for command_index: int32 in 0..ncmd {
+    var pixels: MythicRectI = renderer->boxes.data[(int64)command_index];
 
-    if (dirty[ti] != (uint8)0) {
-      dx0 = mythic_mini(dx0, ti % tw);
-      dx1 = mythic_maxi(dx1, ti % tw);
-      dy0 = mythic_mini(dy0, ti / tw);
-      dy1 = ti / tw;
+    if (pixels.x >= pixels.w || pixels.y >= pixels.h) {
+      continue;
     }
-  }
 
-  var px0: int32 = dx0 * tile_size;
-  var px1: int32 = (dx1 + 1) * tile_size;
-  var py0: int32 = dy0 * tile_size;
-  var py1: int32 = (dy1 + 1) * tile_size;
+    var tiles: MythicRectI = tiles_of(pixels);
+    var from: int32 = mythic_maxi(tiles.x, bounds.x);
+    var to: int32 = mythic_mini(tiles.w, bounds.w);
 
-  for pass: int32 in 0..2 {
-    var bins: int32* = renderer->bins.data;
-
-    for ci: int32 in 0..ncmd {
-      var pixels: MythicRectI* = &renderer->boxes.data[(int64)ci];
-
-      if (pixels->x >= px1 || pixels->w <= px0 || pixels->y >= py1 || pixels->h <= py0) {
-        continue;
-      }
-
-      if (pixels->x >= pixels->w || pixels->y >= pixels->h) {
-        continue;
-      }
-
-      var tx0: int32 = mythic_maxi(pixels->x / tile_size, dx0);
-      var tx1: int32 = mythic_mini((pixels->w - 1) / tile_size, dx1);
-      var ty0: int32 = mythic_maxi(pixels->y / tile_size, dy0);
-      var ty1: int32 = mythic_mini((pixels->h - 1) / tile_size, dy1);
-
-      for ty: int32 in ty0..ty1 + 1 {
-        for ti: int32 in ty * tw + tx0..ty * tw + tx1 + 1 {
-          if (dirty[ti] == (uint8)0) {
-            continue;
-          }
-
-          if (pass == 1) {
-            bins[fill[ti]] = ci;
-          }
-
-          fill[ti] += 1;
+    for tile_row: int32 in mythic_maxi(tiles.y, bounds.y)..mythic_mini(tiles.h, bounds.h) + 1 {
+      for tile: int32 in tile_row * renderer->tw + from..tile_row * renderer->tw + to + 1 {
+        if (renderer->dirty_tiles[tile] == (uint8)0) {
+          continue;
         }
+
+        if (bins != 0) {
+          bins[fill[tile]] = command_index;
+        }
+
+        fill[tile] += 1;
       }
     }
-
-    if (pass == 1) {
-      break;
-    }
-
-    var sum: int32 = 0;
-
-    for i: int32 in 0..nt {
-      start[i] = sum;
-      sum = sum + fill[i];
-      fill[i] = start[i];
-    }
-
-    start[nt] = sum;
-    mythic_vec_reserve<int32>(&renderer->bins, (int64)sum + 1);
-    renderer->bins.len = (int64)sum;
   }
+}
+
+// lists the commands of each dirty tile in bins, from tile_start on
+fn bin_dirty(renderer: MythicRenderer*, ncmd: int32) {
+  var bounds: MythicRectI = dirty_bounds(renderer);
+  var fill: int32* = renderer->tile_fill;
+  memset((rawptr)fill, 0, (int64)renderer->ntiles * 4);
+  bin_commands(renderer, ncmd, bounds, (int32*)0);
+  var sum: int32 = 0;
+
+  for i: int32 in 0..renderer->ntiles {
+    renderer->tile_start[i] = sum;
+    sum = sum + fill[i];
+    fill[i] = renderer->tile_start[i];
+  }
+
+  renderer->tile_start[renderer->ntiles] = sum;
+  mythic_vec_reserve<int32>(&renderer->bins, (int64)sum + 1);
+  renderer->bins.len = (int64)sum;
+  bin_commands(renderer, ncmd, bounds, renderer->bins.data);
 }
 
 /// returns the number of dirty rects. force_full redraws every tile.

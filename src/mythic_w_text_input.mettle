@@ -1,17 +1,17 @@
-// single-line text input and the MythicTextBuf helpers
-import "std/mem";
+// single-line text input
 import "mythic_base";
 import "mythic_types";
+import "mythic_ui";
 import "mythic_ctx";
+import "mythic_input";
 import "mythic_anim";
 import "mythic_paint";
 import "mythic_layout";
 import "mythic_text";
-import "mythic_fonts";
-import "mythic_utf8";
-import "mythic_dl";
-import "mythic_icons";
 import "mythic_w_basic";
+import "mythic_text_buf";
+import "mythic_text_edit";
+import "mythic_text_field_paint";
 
 // zero means md, grow width, no placeholder and no icon
 export struct MythicInputOpts {
@@ -29,789 +29,6 @@ export struct MythicInputInside {
   room: float32;        // kept free at the right
   lit: bool;            // looks hovered
   flags: int32;         // MYTHIC_TEXT_*
-}
-
-// undo run kinds: consecutive edits of the same kind coalesce into one undo step
-const RUN_NONE: int32 = 0;
-const RUN_TYPE: int32 = 1;
-const RUN_BACK: int32 = 2;
-const RUN_DEL: int32 = 3;
-const RUN_GAP_US: int64 = 1000000;   // a pause this long starts a new step
-const UNIT_GAP: float32 = 4.0;
-
-fn buf_reserve(buf: MythicTextBuf*, item_count: int64) -> bool {
-  if (item_count + 1 <= buf->cap) {
-    return true;
-  }
-
-  var capacity: int64 = buf->cap * 2;
-
-  if (capacity < 32) {
-    capacity = 32;
-  }
-
-  while (capacity < item_count + 1) {
-    capacity = capacity * 2;
-  }
-
-  var bytes: uint8* = (uint8*)mythic_malloc(capacity);
-
-  if (bytes == 0) {
-    return false;
-  }
-
-  if (buf->data != 0) {
-    if (buf->len > 0) {
-      memcpy((rawptr)bytes, (rawptr)buf->data, buf->len);
-    }
-
-    free((rawptr)buf->data);
-  }
-
-  buf->data = bytes;
-  buf->cap = capacity;
-
-  return true;
-}
-
-fn buf_assign(buf: MythicTextBuf*, bytes: uint8*, byte_count: int64) {
-  if (!buf_reserve(buf, byte_count)) {
-    return;
-  }
-
-  if (byte_count > 0) {
-    memcpy((rawptr)buf->data, (rawptr)bytes, byte_count);
-  }
-
-  buf->len = byte_count;
-  buf->data[byte_count] = (uint8)0;
-}
-
-fn buf_replace(
-  buf: MythicTextBuf*,
-  lo: int64,
-  hi: int64,
-  bytes: uint8*,
-  byte_count: int64
-) -> bool {
-  var nl: int64 = buf->len - (hi - lo) + byte_count;
-
-  if (!buf_reserve(buf, nl)) {
-    return false;
-  }
-
-  memmove((rawptr)(buf->data + lo + byte_count), (rawptr)(buf->data + hi), buf->len - hi);
-
-  if (byte_count > 0) {
-    memcpy((rawptr)(buf->data + lo), (rawptr)bytes, byte_count);
-  }
-
-  buf->len = nl;
-  buf->data[nl] = (uint8)0;
-
-  return true;
-}
-
-fn buf_view(buf: MythicTextBuf*) -> string {
-  var text: string = "";
-
-  if (buf->data != 0 && buf->len > 0) {
-    text.chars = (cstring)buf->data;
-    text.length = (int64)buf->len;
-  }
-
-  return text;
-}
-
-// longest prefix of bytes[0..n) that fits in `room` bytes without splitting a code point
-fn fit_bytes(bytes: uint8*, byte_count: int64, room: int64) -> int64 {
-  if (byte_count <= room) {
-    return byte_count;
-  }
-
-  var j: int64 = 0;
-
-  while (j < byte_count) {
-    var nx: int64 = mythic_utf8_next(bytes, byte_count, j);
-
-    if (nx > room) {
-      break;
-    }
-
-    j = nx;
-  }
-
-  return j;
-}
-
-/// copies text, cut to max_len at a code point boundary
-export fn mythic_textbuf_set(buf: MythicTextBuf*, text: string) {
-  var count: int64 = (int64)text.length;
-
-  if (buf->max_len > 0) {
-    count = fit_bytes((uint8*)text.chars, count, buf->max_len);
-  }
-
-  buf_assign(buf, (uint8*)text.chars, count);
-}
-
-/// valid until the buffer changes, "" when empty
-export fn mythic_textbuf_str(buf: MythicTextBuf*) -> string {
-  return buf_view(buf);
-}
-
-/// the buffer stays usable and keeps max_len
-export fn mythic_textbuf_free(buf: MythicTextBuf*) {
-  if (buf->data != 0) {
-    free((rawptr)buf->data);
-  }
-
-  buf->data = (uint8*)0;
-  buf->len = 0;
-  buf->cap = 0;
-}
-
-fn snap_off(buf: MythicTextBuf*, byte_index: int64) -> int64 {
-  if (byte_index <= 0) {
-    return 0;
-  }
-
-  if (byte_index >= buf->len) {
-    return buf->len;
-  }
-
-  // byte_index is inside a code point only if a lead byte up to 3 back decodes past it
-  var k: int64 = 1;
-
-  while (k <= 3 && byte_index - k >= 0) {
-    var byte: uint8 = buf->data[byte_index - k];
-
-    if ((byte & (uint8)0xC0) != (uint8)0x80) {
-      if (mythic_utf8_next(buf->data, buf->len, byte_index - k) > byte_index) {
-        return byte_index - k;
-      }
-
-      return byte_index;
-    }
-
-    k = k + 1;
-  }
-
-  return byte_index;
-}
-
-// 0 space, 1 word, 2 punctuation
-fn char_class(cp: uint32) -> int32 {
-  if (cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0 || cp == (uint32)0x3000) {
-    return 0;
-  }
-
-  if ((cp >= (uint32)48 && cp <= (uint32)57) || (cp >= (uint32)65 && cp <= (uint32)90)
-      || (cp >= (uint32)97 && cp <= (uint32)122)) {
-    return 1;
-  }
-
-  if (cp == (uint32)95 || cp >= (uint32)0x80) {
-    return 1;
-  }
-
-  return 2;
-}
-
-fn class_at(buf: MythicTextBuf*, byte_index: int64) -> int32 {
-  var cp: uint32 = 0;
-  mythic_utf8_decode(buf->data, buf->len, byte_index, &cp);
-
-  return char_class(cp);
-}
-
-fn class_before(buf: MythicTextBuf*, byte_index: int64) -> int32 {
-  return class_at(buf, mythic_utf8_prev(buf->data, buf->len, byte_index));
-}
-
-// Ctrl+Left: start of the previous word (spaces before it are skipped)
-fn word_left(buf: MythicTextBuf*, byte_index: int64) -> int64 {
-  var j: int64 = byte_index;
-
-  while (j > 0 && class_before(buf, j) == 0) {
-    j = mythic_utf8_prev(buf->data, buf->len, j);
-  }
-
-  if (j == 0) {
-    return 0;
-  }
-
-  var class: int32 = class_before(buf, j);
-
-  while (j > 0 && class_before(buf, j) == class) {
-    j = mythic_utf8_prev(buf->data, buf->len, j);
-  }
-
-  return j;
-}
-
-// Ctrl+Right: end of the next word
-fn word_right(buf: MythicTextBuf*, byte_index: int64) -> int64 {
-  var j: int64 = byte_index;
-
-  while (j < buf->len && class_at(buf, j) == 0) {
-    j = mythic_utf8_next(buf->data, buf->len, j);
-  }
-
-  if (j >= buf->len) {
-    return buf->len;
-  }
-
-  var class: int32 = class_at(buf, j);
-
-  while (j < buf->len && class_at(buf, j) == class) {
-    j = mythic_utf8_next(buf->data, buf->len, j);
-  }
-
-  return j;
-}
-
-fn word_at(buf: MythicTextBuf*, byte_index: int64, out_first: int64*, out_last: int64*) {
-  *out_first = byte_index;
-  *out_last = byte_index;
-
-  if (buf->len == 0) {
-    return;
-  }
-
-  var class: int32 = 0;
-
-  if (byte_index < buf->len) {
-    class = class_at(buf, byte_index);
-  } else {
-    class = class_before(buf, byte_index);
-  }
-
-  var j: int64 = byte_index;
-
-  while (j > 0 && class_before(buf, j) == class) {
-    j = mythic_utf8_prev(buf->data, buf->len, j);
-  }
-
-  var k: int64 = byte_index;
-
-  while (k < buf->len && class_at(buf, k) == class) {
-    k = mythic_utf8_next(buf->data, buf->len, k);
-  }
-
-  *out_first = j;
-  *out_last = k;
-}
-
-fn snap_take(buf: MythicTextBuf*, edit: MythicEditState*) -> MythicEditSnap {
-  var snap: MythicEditSnap;
-  snap.cursor = edit->cursor;
-  snap.anchor = edit->anchor;
-
-  if (buf->len > 0) {
-    snap.data = (uint8*)mythic_malloc(buf->len);
-
-    if (snap.data != 0) {
-      memcpy((rawptr)snap.data, (rawptr)buf->data, buf->len);
-      snap.len = buf->len;
-    }
-  }
-
-  return snap;
-}
-
-fn snap_free(snap: MythicEditSnap*) {
-  if (snap->data != 0) {
-    free((rawptr)snap->data);
-  }
-
-  snap->data = (uint8*)0;
-  snap->len = 0;
-}
-
-fn undo_slot(edit: MythicEditState*, step_index: int32) -> MythicEditSnap* {
-  return &edit->undo[(edit->undo_first + step_index) % 32];
-}
-
-fn undo_push(edit: MythicEditState*, buf: MythicTextBuf*) {
-  for i: int32 in edit->undo_pos..edit->undo_count {
-    snap_free(undo_slot(edit, i));
-  }
-
-  edit->undo_count = edit->undo_pos;
-
-  if (edit->undo_count == 32) {
-    snap_free(undo_slot(edit, 0));
-    edit->undo_first = (edit->undo_first + 1) % 32;
-    edit->undo_count = 31;
-  }
-
-  *undo_slot(edit, edit->undo_count) = snap_take(buf, edit);
-  edit->undo_count = edit->undo_count + 1;
-  edit->undo_pos = edit->undo_count;
-}
-
-// undo and redo swap the live text with one slot, so one ring serves both directions
-fn undo_swap(edit: MythicEditState*, buf: MythicTextBuf*, step_index: int32) {
-  var cur: MythicEditSnap = snap_take(buf, edit);
-  var snap: MythicEditSnap* = undo_slot(edit, step_index);
-  buf_assign(buf, snap->data, snap->len);
-  edit->cursor = snap->cursor;
-  edit->anchor = snap->anchor;
-  snap_free(snap);
-  *snap = cur;
-}
-
-// an edit joins the last step while its kind repeats, the caret has not moved and less than
-// a second has passed. fresh forces a new step.
-fn edit_begin(ui: MythicUi*, buf: MythicTextBuf*, kind: int32, fresh: bool) {
-  var edit: MythicEditState* = &ui->edit;
-  var join: bool = !fresh && kind != RUN_NONE && kind == edit->run_kind && ui->time_us
-      - edit->run_us < RUN_GAP_US;
-
-  if (!join) {
-    undo_push(edit, buf);
-  }
-
-  edit->run_kind = kind;
-  edit->run_us = ui->time_us;
-}
-
-fn touch(ui: MythicUi*) {
-  ui->edit.blink_t0 = ui->time_us;
-  ui->edit.last_input_us = ui->time_us;
-}
-
-fn sel_lo(edit: MythicEditState*) -> int64 {
-  if (edit->cursor < edit->anchor) {
-    return edit->cursor;
-  }
-
-  return edit->anchor;
-}
-
-fn sel_hi(edit: MythicEditState*) -> int64 {
-  if (edit->cursor > edit->anchor) {
-    return edit->cursor;
-  }
-
-  return edit->anchor;
-}
-
-// valid UTF-8 without control characters (newlines and tabs are dropped), in the arena
-fn clean_text(ui: MythicUi*, text: string) -> string {
-  var count: int64 = (int64)text.length;
-  var bytes: uint8* = (uint8*)mythic_arena_alloc(ui->arena, count * 3 + 1);
-  var written: int64 = 0;
-  var i: int64 = 0;
-  var cp: uint32 = 0;
-
-  while (i < count) {
-    i = mythic_utf8_decode((uint8*)text.chars, count, i, &cp);
-
-    if (cp < (uint32)32 || cp == (uint32)127) {
-      continue;
-    }
-
-    written = written + (int64)mythic_utf8_encode(cp, bytes + written);
-  }
-
-  bytes[written] = (uint8)0;
-  var out: string;
-  out.chars = (cstring)bytes;
-  out.length = (int64)written;
-
-  return out;
-}
-
-fn edit_insert(ui: MythicUi*, buf: MythicTextBuf*, text: string, kind: int32) -> bool {
-  var edit: MythicEditState* = &ui->edit;
-  var clean: string = clean_text(ui, text);
-  var lo: int64 = sel_lo(edit);
-  var hi: int64 = sel_hi(edit);
-  var count: int64 = (int64)clean.length;
-
-  if (buf->max_len > 0) {
-    var room: int64 = buf->max_len - (buf->len - (hi - lo));
-
-    if (room < 0) {
-      room = 0;
-    }
-
-    count = fit_bytes((uint8*)clean.chars, count, room);
-  }
-
-  if (count == 0 && lo == hi) {
-    return false;
-  }
-
-  // typing starts a new step at each word start, so undo removes a word at a time
-  var fresh: bool = lo != hi;
-
-  if (kind == RUN_TYPE && count > 0 && lo > 0 && class_before(buf, lo) == 0
-      && char_class((uint32)clean.chars[0]) != 0) {
-    fresh = true;
-  }
-
-  edit_begin(ui, buf, kind, fresh);
-
-  if (!buf_replace(buf, lo, hi, (uint8*)clean.chars, count)) {
-    return false;
-  }
-
-  edit->cursor = lo + count;
-  edit->anchor = edit->cursor;
-
-  return true;
-}
-
-fn edit_delete(ui: MythicUi*, buf: MythicTextBuf*, lo: int64, hi: int64, kind: int32) -> bool {
-  if (hi <= lo) {
-    return false;
-  }
-
-  edit_begin(ui, buf, kind, false);
-  buf_replace(buf, lo, hi, (uint8*)0, 0);
-  ui->edit.cursor = lo;
-  ui->edit.anchor = lo;
-
-  return true;
-}
-
-fn sel_view(buf: MythicTextBuf*, edit: MythicEditState*) -> string {
-  var text: string = "";
-
-  if (sel_hi(edit) <= sel_lo(edit)) {
-    return text;
-  }
-
-  text.chars = (cstring)(buf->data + sel_lo(edit));
-  text.length = sel_hi(edit) - sel_lo(edit);
-
-  return text;
-}
-
-fn copy_sel(ui: MythicUi*, buf: MythicTextBuf*) {
-  var text: string = sel_view(buf, &ui->edit);
-
-  if (text.length > 0) {
-    mythic_clipboard_set(ui, text);
-  }
-}
-
-fn move_to(edit: MythicEditState*, pos: int64, extend: bool) {
-  edit->cursor = pos;
-
-  if (!extend) {
-    edit->anchor = pos;
-  }
-
-  edit->run_kind = RUN_NONE;
-}
-
-fn edit_key(
-  ui: MythicUi*,
-  buf: MythicTextBuf*,
-  press: MythicKeyEvent,
-  ro: bool,
-  changed: bool*,
-  submitted: bool*
-) -> bool {
-  var edit: MythicEditState* = &ui->edit;
-  var ctrl: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
-  var shift: bool = (press.mods & MYTHIC_MOD_SHIFT) != 0;
-
-  if ((press.mods & (MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) != 0) {
-    return false;
-  }
-
-  var lo: int64 = sel_lo(edit);
-  var hi: int64 = sel_hi(edit);
-  var key: int32 = press.key;
-  var ch: bool = false;
-
-  if (key == MYTHIC_KEY_LEFT) {
-    if (!shift && lo != hi) {
-      move_to(edit, lo, false);
-    } else if (ctrl) {
-      move_to(edit, word_left(buf, edit->cursor), shift);
-    } else {
-      move_to(edit, mythic_utf8_prev(buf->data, buf->len, edit->cursor), shift);
-    }
-  } else if (key == MYTHIC_KEY_RIGHT) {
-    if (!shift && lo != hi) {
-      move_to(edit, hi, false);
-    } else if (ctrl) {
-      move_to(edit, word_right(buf, edit->cursor), shift);
-    } else {
-      move_to(edit, mythic_utf8_next(buf->data, buf->len, edit->cursor), shift);
-    }
-  } else if (key == MYTHIC_KEY_HOME) {
-    move_to(edit, 0, shift);
-  } else if (key == MYTHIC_KEY_END) {
-    move_to(edit, buf->len, shift);
-  } else if (key == MYTHIC_KEY_BACKSPACE) {
-    if (ro) {
-      return true;
-    }
-
-    if (lo != hi) {
-      ch = edit_delete(ui, buf, lo, hi, RUN_NONE);
-    } else if (ctrl) {
-      ch = edit_delete(ui, buf, word_left(buf, lo), lo, RUN_NONE);
-    } else {
-      ch = edit_delete(ui, buf, mythic_utf8_prev(buf->data, buf->len, lo), lo, RUN_BACK);
-    }
-  } else if (key == MYTHIC_KEY_DELETE) {
-    if (ro) {
-      return true;
-    }
-
-    if (lo != hi) {
-      ch = edit_delete(ui, buf, lo, hi, RUN_NONE);
-    } else if (ctrl) {
-      ch = edit_delete(ui, buf, hi, word_right(buf, hi), RUN_NONE);
-    } else {
-      ch = edit_delete(ui, buf, hi, mythic_utf8_next(buf->data, buf->len, hi), RUN_DEL);
-    }
-  } else if (key == MYTHIC_KEY_ENTER) {
-    *submitted = true;
-  } else if (key == MYTHIC_KEY_ESCAPE) {
-    ui->focus_id = 0;
-  } else if (ctrl && key == 65) {          // A
-    edit->anchor = 0;
-    move_to(edit, buf->len, true);
-  } else if (ctrl && key == 67) {          // C
-    copy_sel(ui, buf);
-  } else if (ctrl && key == 88) {          // X
-    copy_sel(ui, buf);
-
-    if (!ro) {
-      ch = edit_delete(ui, buf, lo, hi, RUN_NONE);
-    }
-  } else if (ctrl && key == 86) {          // V
-    if (!ro) {
-      ch = edit_insert(ui, buf, mythic_clipboard_get(ui), RUN_NONE);
-      edit->run_kind = RUN_NONE;
-    }
-  } else if (ctrl && ((key == 90 && shift) || key == 89)) {   // Shift+Z, Y: redo
-    if (!ro && edit->undo_pos < edit->undo_count) {
-      undo_swap(edit, buf, edit->undo_pos);
-      edit->undo_pos = edit->undo_pos + 1;
-      ch = true;
-    }
-
-    edit->run_kind = RUN_NONE;
-  } else if (ctrl && key == 90) {          // Z
-    if (!ro && edit->undo_pos > 0) {
-      edit->undo_pos = edit->undo_pos - 1;
-      undo_swap(edit, buf, edit->undo_pos);
-      ch = true;
-    }
-
-    edit->run_kind = RUN_NONE;
-  } else {
-    return false;
-  }
-
-  if (ch) {
-    *changed = true;
-  }
-
-  touch(ui);
-
-  return true;
-}
-
-struct InputPaint {
-  text: string;
-  unit: string;
-  placeholder: string;
-  style: MythicTextStyle;
-  face: MythicButtonFace;
-  ring: uint32;
-  ring_a: float32;
-  fg: uint32;
-  ph: uint32;
-  icon_color: uint32;
-  sel: uint32;
-  caret: uint32;
-  pad_l: float32;
-  pad_r: float32;
-  icon: int32;
-  icon_size: float32;
-  scroll: float32;
-  caret_a: float32;
-  cursor: int64;
-  sel_lo: int64;
-  sel_hi: int64;
-}
-
-fn alpha_mul(paint_color: uint32, share: float32) -> uint32 {
-  var alpha: float32 = (float32)(paint_color >> 24) * mythic_clampf(share, 0.0, 1.0);
-
-  return ((uint32)mythic_iround(alpha) << 24) | (paint_color & (uint32)0x00FFFFFF);
-}
-
-fn input_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
-  var paint: InputPaint* = (InputPaint*)data;
-  mythic_ctx_paint_face(painter, rect, paint->face);
-  mythic_paint_focus_ring(painter, rect, paint->face.radius, paint->ring, paint->ring_a);
-
-  if (paint->icon != 0) {
-    var pad: float32 = paint->pad_l - paint->icon_size - 8.0;
-    var ix: float32 = mythic_roundf((rect.x + pad) * painter->scale) / painter->scale;
-    var iy: float32 =
-        mythic_roundf((rect.y
-            + (rect.h - paint->icon_size) / 2.0) * painter->scale) / painter->scale;
-    var ir: MythicRect = { x: ix, y: iy, w: paint->icon_size, h: paint->icon_size };
-    mythic_paint_icon(painter, paint->icon, ir, paint->icon_color, 1.0);
-  }
-
-  if (painter->fonts == 0) {
-    return;
-  }
-
-  var box: MythicRect = {
-    x: rect.x + paint->pad_l,
-    y: rect.y,
-    w: rect.w - paint->pad_l - paint->pad_r,
-    h: rect.h
-  };
-  var clip: MythicRect = mythic_paint_dev_rect(painter, box);
-
-  if (clip.w <= 0.0) {
-    return;
-  }
-
-  var base: float32 = mythic_paint_control_baseline(painter, paint->style, rect.y, rect.h);
-  var sp: MythicTextSpec = mythic_paint_text_spec(painter->scale, paint->style);
-  var metrics: MythicFontMetrics = mythic_fonts_metrics(
-    painter->fonts,
-    paint->style.font,
-    sp.size_px
-  );
-  var y0: float32 = base - mythic_roundf(metrics.ascent);
-  var y1: float32 = base + mythic_roundf(mythic_absf(metrics.descent));
-  var ox: float32 = mythic_roundf((box.x - paint->scroll) * painter->scale);
-  var corners: MythicCorners;
-  mythic_dl_push_clip(painter->dl, clip, 0.0);
-  var cx: float32 = ox;
-  var end: float32 = ox;
-
-  if (paint->text.length == 0) {
-    mythic_paint_text_baseline(
-      painter,
-      paint->placeholder,
-      paint->style,
-      ox / painter->scale,
-      base,
-      paint->ph
-    );
-  } else {
-    var layout: MythicTextLayout* = mythic_text_layout(painter->fonts, sp, paint->text);
-
-    if (paint->sel_lo != paint->sel_hi) {
-      var xa: float32 = mythic_roundf(ox + mythic_text_caret_pos(layout, paint->sel_lo).x);
-      var xb: float32 = mythic_roundf(ox + mythic_text_caret_pos(layout, paint->sel_hi).x);
-      var sr: MythicRect = { x: xa, y: y0, w: xb - xa, h: y1 - y0 };
-      var sc: uint32 = mythic_paint_color(painter, paint->sel);
-
-      if (sr.w > 0.0 && (sc >> 24) != (uint32)0) {
-        mythic_dl_fill(painter->dl, sr, corners, sc);
-      }
-    }
-
-    mythic_paint_text_baseline(
-      painter,
-      paint->text,
-      paint->style,
-      ox / painter->scale,
-      base,
-      paint->fg
-    );
-    cx = ox + mythic_text_caret_pos(layout, paint->cursor).x;
-    end = ox + layout->width;
-  }
-
-  if (paint->unit.length > 0) {
-    mythic_paint_text_baseline(
-      painter,
-      paint->unit,
-      paint->style,
-      end / painter->scale + UNIT_GAP,
-      base,
-      paint->ph
-    );
-  }
-
-  if (paint->caret_a > 0.0) {
-    var cc: uint32 = mythic_paint_color(painter, alpha_mul(paint->caret, paint->caret_a));
-    var cr: MythicRect = {
-      x: mythic_roundf(cx),
-      y: y0,
-      w: mythic_paint_line_w(painter, 1.0),
-      h: y1 - y0
-    };
-
-    if ((cc >> 24) != (uint32)0) {
-      mythic_dl_fill(painter->dl, cr, corners, cc);
-    }
-  }
-
-  mythic_dl_pop_clip(painter->dl);
-}
-
-// caret alpha, scheduling the next blink. After caret_idle_ms without input it stays solid.
-fn caret_alpha(ui: MythicUi*) -> float32 {
-  if (mythic_reduced_motion(ui)) {
-    return 1.0;
-  }
-
-  var motion: MythicMotion* = &mythic_theme(ui)->motion;
-  var edit: MythicEditState* = &ui->edit;
-  var idle: float32 = (float32)(ui->time_us - edit->last_input_us) / 1000.0;
-
-  if (idle >= motion->caret_idle_ms) {
-    return 1.0;
-  }
-
-  var wait: float32 = motion->caret_idle_ms - idle;
-  var alpha: float32 = 1.0;
-  var el: float32 = (float32)(ui->time_us - edit->blink_t0) / 1000.0;
-
-  if (el < motion->caret_solid_ms) {
-    wait = mythic_minf(wait, motion->caret_solid_ms - el);
-  } else {
-    var on: float32 = motion->caret_on_ms;
-    var fade: float32 = motion->caret_fade_ms;
-    var per: float32 = on * 2.0;
-    var across: float32 = el - motion->caret_solid_ms;
-    var ph: float32 = across - per * mythic_floorf(across / per);
-
-    if (ph < on - fade) {
-      wait = mythic_minf(wait, on - fade - ph);
-    } else if (ph < on) {
-      alpha = (on - ph) / fade;
-      wait = mythic_minf(wait, 16.0);
-    } else if (ph < per - fade) {
-      alpha = 0.0;
-      wait = mythic_minf(wait, per - fade - ph);
-    } else {
-      alpha = (ph - (per - fade)) / fade;
-      wait = mythic_minf(wait, 16.0);
-    }
-  }
-
-  var ms: int32 = (int32)mythic_ceilf(wait);
-
-  if (ms < 1) {
-    ms = 1;
-  }
-
-  mythic_request_frame_in(ui, ms);
-
-  return mythic_clampf(alpha, 0.0, 1.0);
 }
 
 export fn mythic_text_input(ui: MythicUi*, label: string, buf: MythicTextBuf*) -> bool {
@@ -833,6 +50,452 @@ export fn mythic_text_input_ex(
   return mythic_ctx_text_input(ui, label, buf, options, nothing);
 }
 
+// one text field while it is declared
+struct Field {
+  ui: MythicUi*;
+  id: uint64;
+  buf: MythicTextBuf*;
+  options: MythicInputOpts;
+  inside: MythicInputInside;
+  sizes: MythicControlSize;
+  style: MythicTextStyle;
+  spec: MythicTextSpec;
+  scale: float32;
+  pad_left: float32;
+  pad_right: float32;
+  labeled: bool;
+  disabled: bool;
+  state: MythicWState*;       // f[0] is how far the text is scrolled
+  response: MythicResp;
+}
+
+fn has_width(options: MythicInputOpts*) -> bool {
+  return options->width.mode != MYTHIC_FIT || options->width.value != 0.0;
+}
+
+fn field_sizes(theme: MythicTheme*, size: int32) -> MythicControlSize {
+  if (size == MYTHIC_CTRL_SM) {
+    return theme->ctrl.sm;
+  }
+
+  return if (size == MYTHIC_CTRL_LG) theme->ctrl.lg else theme->ctrl.md;
+}
+
+fn field_style(theme: MythicTheme*, size: int32) -> MythicTextStyle {
+  var style: MythicTextStyle = theme->type.body;
+
+  if (size == MYTHIC_CTRL_SM) {
+    style = theme->type.label_sm;
+    style.font = MYTHIC_FONT_REGULAR;
+  }
+
+  return style;
+}
+
+// opens the column that holds the label and the box
+fn label_begin(field: Field*, shown: string) {
+  var ui: MythicUi* = field->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var column: MythicBox = { width: mythic_grow(), gap: 6 };
+  column.width.min = 160.0;
+
+  if (has_width(&field->options)) {
+    column.width = field->options.width;
+  }
+
+  mythic_column_begin(ui, column);
+  var colors: MythicColors* = &theme->colors;
+  var color: uint32 = if (field->disabled) colors->text_disabled else colors->text_primary;
+  mythic_text(ui, shown, theme->type.label_sm, color);
+  keep_opaque(field);
+}
+
+// disabled text has a color of its own and does not fade
+fn keep_opaque(field: Field*) {
+  if (field->disabled) {
+    field->ui->last_node->opacity = field->ui->opacity_base;
+  }
+}
+
+fn add_box(field: Field*) {
+  var ui: MythicUi* = field->ui;
+  var wide: bool = has_width(&field->options);
+  var box: MythicBox = {
+    id: field->id,
+    width: mythic_grow(),
+    height: mythic_fixed(field->sizes.height)
+  };
+
+  if (!wide) {
+    box.width.min = 160.0;
+  }
+
+  if (wide && !field->labeled) {
+    box.width = field->options.width;
+  }
+
+  mythic_box_begin(ui, box);
+  field->response = mythic_interact(ui, field->id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
+  mythic_focusable(ui, field->id, MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS);
+  mythic_end(ui);
+}
+
+fn is_focused(field: Field*) -> bool {
+  return !field->disabled && field->ui->focus_id == field->id;
+}
+
+fn is_edited(field: Field*) -> bool {
+  return field->ui->edit.id == field->id;
+}
+
+fn text_layout(field: Field*) -> MythicTextLayout* {
+  return mythic_text_layout(field->ui->fonts, field->spec, mythic_textbuf_str(field->buf));
+}
+
+// the text the middle button brings, "" without a press of it
+fn take_middle_press(field: Field*) -> string {
+  var ui: MythicUi* = field->ui;
+
+  if (!field->response.hovered || !ui->in.mouse_pressed[2]) {
+    return "";
+  }
+
+  if (field->disabled || field->options.read_only) {
+    return "";
+  }
+
+  var pasted: string = mythic_primary_get(ui);
+
+  if (pasted.length > 0) {
+    mythic_focus_set(ui, field->id);
+    ui->focus_visible = false;
+  }
+
+  return pasted;
+}
+
+// makes the edit state this field's when it gets the focus
+fn claim_edit(field: Field*) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+
+  if (is_focused(field) && !is_edited(field)) {
+    mythic_edit_clear(ui);
+    edit->id = field->id;
+    edit->cursor = field->buf->len;
+    edit->anchor = if (ui->focus_visible) (int64)0 else field->buf->len;
+    mythic_edit_touch(ui);
+  }
+
+  if (is_edited(field)) {
+    // the app may have changed the buffer since the last frame
+    edit->cursor = mythic_textbuf_snap(field->buf, edit->cursor);
+    edit->anchor = mythic_textbuf_snap(field->buf, edit->anchor);
+  }
+}
+
+// byte offset in the text under the pointer
+fn offset_under_pointer(field: Field*) -> int64 {
+  var left: float32 = field->response.rect.x + field->pad_left - field->state->f[0];
+  var point: MythicVec2 = {
+    x: field->ui->in.mouse.x * field->scale - mythic_roundf(left * field->scale),
+    y: 0.0
+  };
+
+  return mythic_textbuf_snap(field->buf, mythic_text_offset_at(text_layout(field), point));
+}
+
+// a click places the caret, a second one takes the word and a third one the line
+fn press_at(field: Field*, offset: int64) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+  var clicks: int32 = (ui->click_count - 1) % 3 + 1;
+
+  if (clicks == 2) {
+    mythic_textbuf_word_at(field->buf, offset, &edit->word_a, &edit->word_b);
+    edit->anchor = edit->word_a;
+    edit->cursor = edit->word_b;
+  } else if (clicks == 3) {
+    edit->anchor = 0;
+    edit->cursor = field->buf->len;
+  } else {
+    edit->cursor = offset;
+
+    if ((ui->in.mods & MYTHIC_MOD_SHIFT) == 0) {
+      edit->anchor = offset;
+    }
+  }
+
+  edit->drag_mode = clicks;
+  edit->run_kind = MYTHIC_RUN_NONE;
+  mythic_edit_touch(ui);
+}
+
+// after a double click whole words are taken
+fn drag_words_to(field: Field*, offset: int64) {
+  var edit: MythicEditState* = &field->ui->edit;
+  var word_start: int64 = 0;
+  var word_end: int64 = 0;
+  mythic_textbuf_word_at(field->buf, offset, &word_start, &word_end);
+
+  if (word_start < edit->word_a) {
+    edit->anchor = edit->word_b;
+    edit->cursor = word_start;
+
+    return;
+  }
+
+  edit->anchor = edit->word_a;
+  edit->cursor = if (word_end > edit->word_b) word_end else edit->word_b;
+}
+
+fn drag_to(field: Field*, offset: int64) {
+  var edit: MythicEditState* = &field->ui->edit;
+  var before: int64 = edit->cursor;
+
+  if (edit->drag_mode == 1) {
+    edit->cursor = offset;
+  } else if (edit->drag_mode == 2) {
+    drag_words_to(field, offset);
+  }
+
+  if (edit->cursor != before) {
+    edit->run_kind = MYTHIC_RUN_NONE;
+    mythic_edit_touch(field->ui);
+  }
+}
+
+fn paste_at(field: Field*, offset: int64, pasted: string) {
+  mythic_edit_move_to(&field->ui->edit, offset, false);
+
+  if (mythic_edit_insert(field->ui, field->buf, pasted, MYTHIC_RUN_NONE)) {
+    field->response.changed = true;
+  }
+
+  mythic_edit_touch(field->ui);
+}
+
+fn take_mouse(field: Field*, pasted: string) {
+  var ui: MythicUi* = field->ui;
+
+  if (pasted.length > 0) {
+    paste_at(field, offset_under_pointer(field), pasted);
+  } else if (field->response.hovered && ui->in.mouse_pressed[1]) {
+    press_at(field, offset_under_pointer(field));
+  } else if (ui->active_id == field->id && ui->in.mouse_down[1]) {
+    drag_to(field, offset_under_pointer(field));
+  }
+}
+
+fn take_typing(field: Field*) {
+  var ui: MythicUi* = field->ui;
+  var typed: string = mythic_take_text(ui);
+
+  if (typed.length > 0 && !field->options.read_only) {
+    if (mythic_edit_insert(ui, field->buf, typed, MYTHIC_RUN_TYPE)) {
+      field->response.changed = true;
+    }
+
+    mythic_edit_touch(ui);
+  }
+}
+
+fn take_keys(field: Field*) {
+  var ui: MythicUi* = field->ui;
+  var keys: MythicVec<MythicKeyEvent>* = &ui->in.keys;
+  var response: MythicResp* = &field->response;
+  var read_only: bool = field->options.read_only;
+  var kept: int64 = 0;
+
+  for i: int64 in 0..keys->len {
+    var press: MythicKeyEvent = keys->data[i];
+
+    if (!mythic_edit_key(
+      ui,
+      field->buf,
+      press,
+      read_only,
+      &response->changed,
+      &response->submitted
+    )) {
+      keys->data[kept] = press;
+      kept = kept + 1;
+    }
+  }
+
+  keys->len = kept;
+}
+
+fn take_input(field: Field*, pasted: string) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+  var low: int64 = mythic_edit_low(edit);
+  var high: int64 = mythic_edit_high(edit);
+  take_mouse(field, pasted);
+  take_typing(field);
+  take_keys(field);
+
+  // a drag chooses when it ends
+  var moved: bool = mythic_edit_low(edit) != low || mythic_edit_high(edit) != high;
+
+  if (field->response.released || (moved && !ui->in.mouse_down[1])) {
+    mythic_primary_set(ui, mythic_edit_chosen(field->buf, edit));
+  }
+}
+
+// scrolls the text so that the caret shows
+fn follow_caret(field: Field*) {
+  var room: float32 = field->response.rect.w - field->pad_left - field->pad_right;
+
+  if (!is_focused(field)) {
+    field->state->f[0] = 0.0;
+
+    return;
+  }
+
+  if (!is_edited(field) || room <= 4.0 || field->ui->fonts == 0) {
+    return;
+  }
+
+  var layout: MythicTextLayout* = text_layout(field);
+  var caret: float32 = 0.0;
+  var width: float32 = 0.0;
+
+  if (field->buf->len > 0) {
+    caret = mythic_text_caret_pos(layout, field->ui->edit.cursor).x / field->scale;
+    width = layout->width / field->scale;
+  }
+
+  var scroll: float32 = mythic_minf(field->state->f[0], caret - 2.0);
+  scroll = mythic_maxf(scroll, caret - room + 2.0);
+  scroll = mythic_minf(scroll, mythic_maxf(0.0, width - room + 2.0));
+  field->state->f[0] = mythic_maxf(0.0, scroll);
+}
+
+fn set_text_paint(field: Field*, paint: MythicFieldPaint*) {
+  var ui: MythicUi* = field->ui;
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  paint->text = mythic_arena_str(ui->arena, mythic_textbuf_str(field->buf));
+  paint->unit = mythic_arena_str(ui->arena, field->inside.unit);
+  paint->placeholder = mythic_arena_str(ui->arena, field->options.placeholder);
+  paint->style = field->style;
+  paint->pad_l = field->pad_left;
+  paint->pad_r = field->pad_right;
+  paint->icon = field->options.icon;
+  paint->icon_size = field->sizes.icon;
+  paint->scroll = field->state->f[0];
+  paint->fg = if (field->disabled) colors->text_disabled else colors->text_primary;
+  paint->ph = if (field->disabled) colors->text_disabled else colors->text_tertiary;
+  paint->icon_color = if (field->disabled) colors->text_disabled else colors->text_secondary;
+}
+
+fn set_face_paint(field: Field*, paint: MythicFieldPaint*) {
+  var ui: MythicUi* = field->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var motion: MythicMotion* = &theme->motion;
+  var focused: bool = is_focused(field);
+
+  // the keyboard shows the ring every control has, and a click only colors the border
+  var ringed: bool = focused && mythic_focus_ring_on(ui, field->id);
+  var hover: float32 = mythic_anim_smooth(
+    ui,
+    field->id,
+    0 | MYTHIC_ANIM_COLOR,
+    if (field->response.hovered || field->inside.lit) 1.0 else 0.0,
+    motion->hover_in_tau,
+    motion->hover_out_tau
+  );
+  var focus: float32 = focus_share(field, 2, focused && !ringed);
+  paint->ring = theme->colors.focus_ring;
+  paint->ring_a = focus_share(field, 3, ringed);
+  paint->face = mythic_ctx_field_face(ui, hover, focus);
+  paint->face.radius = field->sizes.radius;
+
+  if (field->options.read_only) {
+    paint->face.bg = theme->colors.bg_surface_sunken;
+  }
+
+  if (field->options.error && !field->disabled) {
+    paint->face.border = theme->colors.danger;
+  }
+}
+
+fn focus_share(field: Field*, anim_slot: int32, on: bool) -> float32 {
+  var tau: float32 = mythic_theme(field->ui)->motion.focus_tau;
+  var target: float32 = if (on) 1.0 else 0.0;
+
+  return mythic_anim_smooth(
+    field->ui,
+    field->id,
+    anim_slot | MYTHIC_ANIM_COLOR,
+    target,
+    tau,
+    tau
+  );
+}
+
+fn set_edit_paint(field: Field*, paint: MythicFieldPaint*) {
+  var ui: MythicUi* = field->ui;
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  paint->caret = colors->caret;
+
+  if (!is_edited(field)) {
+    return;
+  }
+
+  paint->cursor = ui->edit.cursor;
+  paint->sel = if (is_focused(field)) colors->selection else colors->selection_inactive;
+
+  if (!field->disabled) {
+    paint->sel_lo = mythic_edit_low(&ui->edit);
+    paint->sel_hi = mythic_edit_high(&ui->edit);
+  }
+
+  if (is_focused(field) && !field->options.read_only) {
+    paint->caret_a = mythic_edit_caret_alpha(ui);
+  }
+}
+
+fn add_paint(field: Field*) {
+  var ui: MythicUi* = field->ui;
+  var paint: MythicFieldPaint* = (MythicFieldPaint*)mythic_arena_alloc_zero(
+    ui->arena,
+    sizeof(MythicFieldPaint)
+  );
+  set_text_paint(field, paint);
+  set_face_paint(field, paint);
+  set_edit_paint(field, paint);
+  mythic_node_paint(ui, &mythic_field_paint, (rawptr)paint);
+  keep_opaque(field);
+}
+
+fn field_of(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  options: MythicInputOpts,
+  inside: MythicInputInside
+) -> Field {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var field: Field = { ui: ui, id: mythic_id(ui, label), buf: buf };
+  field.options = options;
+  field.inside = inside;
+  field.sizes = field_sizes(theme, options.size);
+  field.style = field_style(theme, options.size);
+  field.style.flags = field.style.flags | inside.flags;
+  field.scale = if (ui->scale > 0.0) ui->scale else 1.0;
+  field.spec = mythic_paint_text_spec(field.scale, field.style);
+  field.pad_left = field.sizes.pad_x_input;
+  field.pad_right = mythic_maxf(field.sizes.pad_x_input, inside.room);
+  field.disabled = ui->disabled_depth > 0;
+
+  if (options.icon != 0) {
+    field.pad_left = field.pad_left + field.sizes.icon + 8.0;
+  }
+
+  return field;
+}
+
 export fn mythic_ctx_text_input(
   ui: MythicUi*,
   label: string,
@@ -840,358 +503,37 @@ export fn mythic_ctx_text_input(
   options: MythicInputOpts,
   inside: MythicInputInside
 ) -> bool {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var colors: MythicColors* = &theme->colors;
-  var cs: MythicControlSize = theme->ctrl.md;
-
-  if (options.size == MYTHIC_CTRL_SM) {
-    cs = theme->ctrl.sm;
-  } else if (options.size == MYTHIC_CTRL_LG) {
-    cs = theme->ctrl.lg;
-  }
-
-  var st: MythicTextStyle = theme->type.body;
-
-  if (options.size == MYTHIC_CTRL_SM) {
-    st = theme->type.label_sm;
-    st.font = MYTHIC_FONT_REGULAR;
-  }
-
-  st.flags = st.flags | inside.flags;
-  var id: uint64 = mythic_id(ui, label);
+  var field: Field = field_of(ui, label, buf, options, inside);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  var has_w: bool = options.width.mode != MYTHIC_FIT || options.width.value != 0.0;
-  var col: bool = shown.length > 0;
-  var dis: bool = ui->disabled_depth > 0;
+  field.labeled = shown.length > 0;
 
-  if (col) {
-    var cb: MythicBox = { width: mythic_grow(), gap: 6 };
-    cb.width.min = 160.0;
-
-    if (has_w) {
-      cb.width = options.width;
-    }
-
-    mythic_column_begin(ui, cb);
-    var lc: uint32 = colors->text_primary;
-
-    if (dis) {
-      lc = colors->text_disabled;
-    }
-
-    mythic_text(ui, shown, theme->type.label_sm, lc);
-
-    if (dis) {
-      ui->last_node->opacity = ui->opacity_base;
-    }
+  if (field.labeled) {
+    label_begin(&field, shown);
   }
 
-  var pad_l: float32 = cs.pad_x_input;
+  add_box(&field);
+  field.state = mythic_state(ui, field.id);
+  var pasted: string = take_middle_press(&field);
+  claim_edit(&field);
+  var held: bool = ui->active_id == field.id && ui->in.mouse_down[1];
 
-  if (options.icon != 0) {
-    pad_l = pad_l + cs.icon + 8.0;
-  }
-
-  var pad_r: float32 = mythic_maxf(cs.pad_x_input, inside.room);
-  var box: MythicBox;
-  box.id = id;
-  box.height = mythic_fixed(cs.height);
-  box.width = mythic_grow();
-
-  if (!has_w) {
-    box.width.min = 160.0;
-  }
-
-  if (has_w && !col) {
-    box.width = options.width;
-  }
-
-  mythic_box_begin(ui, box);
-  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
-  mythic_focusable(ui, id, MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS);
-  mythic_end(ui);
-
-  var edit: MythicEditState* = &ui->edit;
-  var pasted: string = "";
-
-  if (response.hovered && ui->in.mouse_pressed[2] && !dis && !options.read_only) {
-    pasted = mythic_primary_get(ui);
-  }
-
-  if (pasted.length > 0) {
-    mythic_focus_set(ui, id);
-    ui->focus_visible = false;
-  }
-
-  var focused: bool = !dis && ui->focus_id == id;
-  var changed: bool = false;
-  var submitted: bool = false;
-  var sc: float32 = ui->scale;
-
-  if (sc <= 0.0) {
-    sc = 1.0;
-  }
-
-  var sp: MythicTextSpec = mythic_paint_text_spec(sc, st);
-
-  if (focused && edit->id != id) {
-    mythic_edit_clear(ui);
-    edit->id = id;
-    edit->cursor = buf->len;
-    edit->anchor = buf->len;
-
-    if (ui->focus_visible) {
-      edit->anchor = 0;
-    }
-
-    touch(ui);
-  }
-
-  var own: bool = edit->id == id;
-
-  if (own) {
-    // the app may have changed the buffer since the last frame
-    edit->cursor = snap_off(buf, edit->cursor);
-    edit->anchor = snap_off(buf, edit->anchor);
-  }
-
-  var lo_before: int64 = sel_lo(edit);
-  var hi_before: int64 = sel_hi(edit);
-  var ws: MythicWState* = mythic_state(ui, id);
-  var cx0: float32 = response.rect.x + pad_l;
-  var cw: float32 = response.rect.w - pad_l - pad_r;
-
-  if (!dis && (response.hovered || (ui->active_id == id && ui->in.mouse_down[1]))) {
+  if (!field.disabled && (field.response.hovered || held)) {
     mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM);
   }
 
-  if (focused && own && ui->fonts != 0) {
-    var org: float32 = mythic_roundf((cx0 - ws->f[0]) * sc);
-    var pressed: bool = response.hovered && ui->in.mouse_pressed[1];
-    var dragging: bool = !pressed && ui->active_id == id && ui->in.mouse_down[1];
-
-    if (pressed || dragging || pasted.length > 0) {
-      var layout: MythicTextLayout* = mythic_text_layout(ui->fonts, sp, buf_view(buf));
-      var pt: MythicVec2 = { x: ui->in.mouse.x * sc - org, y: 0.0 };
-      var off: int64 = snap_off(buf, mythic_text_offset_at(layout, pt));
-      var wa: int64 = 0;
-      var wb: int64 = 0;
-
-      if (pasted.length > 0) {
-        move_to(edit, off, false);
-
-        if (edit_insert(ui, buf, pasted, RUN_NONE)) {
-          changed = true;
-        }
-
-        touch(ui);
-      } else if (pressed) {
-        var clicks: int32 = (ui->click_count - 1) % 3 + 1;
-
-        if (clicks == 2) {
-          word_at(buf, off, &wa, &wb);
-          edit->word_a = wa;
-          edit->word_b = wb;
-          edit->anchor = wa;
-          edit->cursor = wb;
-        } else if (clicks == 3) {
-          edit->anchor = 0;
-          edit->cursor = buf->len;
-        } else {
-          edit->cursor = off;
-
-          if ((ui->in.mods & MYTHIC_MOD_SHIFT) == 0) {
-            edit->anchor = off;
-          }
-        }
-
-        edit->drag_mode = clicks;
-        edit->run_kind = RUN_NONE;
-        touch(ui);
-      } else {
-        var old: int64 = edit->cursor;
-
-        if (edit->drag_mode == 1) {
-          edit->cursor = off;
-        } else if (edit->drag_mode == 2) {
-          word_at(buf, off, &wa, &wb);
-
-          if (wa < edit->word_a) {
-            edit->anchor = edit->word_b;
-            edit->cursor = wa;
-          } else {
-            edit->anchor = edit->word_a;
-            edit->cursor = edit->word_b;
-
-            if (wb > edit->word_b) {
-              edit->cursor = wb;
-            }
-          }
-        }
-
-        if (edit->cursor != old) {
-          edit->run_kind = RUN_NONE;
-          touch(ui);
-        }
-      }
-    }
-
-    var typed: string = mythic_take_text(ui);
-
-    if (typed.length > 0 && !options.read_only) {
-      if (edit_insert(ui, buf, typed, RUN_TYPE)) {
-        changed = true;
-      }
-
-      touch(ui);
-    }
-
-    var keys: MythicVec<MythicKeyEvent>* = &ui->in.keys;
-    var kept: int64 = 0;
-
-    for i: int64 in 0..keys->len {
-      var press: MythicKeyEvent = keys->data[i];
-
-      if (!edit_key(ui, buf, press, options.read_only, &changed, &submitted)) {
-        keys->data[kept] = press;
-        kept = kept + 1;
-      }
-    }
-
-    keys->len = kept;
-    // a drag chooses when it ends
-    var moved: bool = sel_lo(edit) != lo_before || sel_hi(edit) != hi_before;
-
-    if (response.released || (moved && !ui->in.mouse_down[1])) {
-      mythic_primary_set(ui, sel_view(buf, edit));
-    }
+  if (is_focused(&field) && ui->fonts != 0) {
+    take_input(&field, pasted);
   }
 
-  focused = !dis && ui->focus_id == id;
+  follow_caret(&field);
+  add_paint(&field);
 
-  if (focused && own && cw > 4.0 && ui->fonts != 0) {
-    var l2: MythicTextLayout* = mythic_text_layout(ui->fonts, sp, buf_view(buf));
-    var cx: float32 = 0.0;
-    var tw: float32 = 0.0;
-
-    if (buf->len > 0) {
-      cx = mythic_text_caret_pos(l2, edit->cursor).x / sc;
-      tw = l2->width / sc;
-    }
-
-    var scroll: float32 = ws->f[0];
-
-    if (cx - scroll < 2.0) {
-      scroll = cx - 2.0;
-    }
-
-    if (cx - scroll > cw - 2.0) {
-      scroll = cx - cw + 2.0;
-    }
-
-    scroll = mythic_minf(scroll, mythic_maxf(0.0, tw - cw + 2.0));
-    ws->f[0] = mythic_maxf(0.0, scroll);
-  } else if (!focused) {
-    ws->f[0] = 0.0;
-  }
-
-  var motion: MythicMotion* = &theme->motion;
-  var ht: float32 = 0.0;
-
-  if (response.hovered || inside.lit) {
-    ht = 1.0;
-  }
-
-  // the keyboard shows the ring every control has, and a click only colors the border
-  var ringed: bool = focused && mythic_focus_ring_on(ui, id);
-  var ft: float32 = 0.0;
-
-  if (focused && !ringed) {
-    ft = 1.0;
-  }
-
-  var hover: float32 =
-      mythic_anim_smooth(
-        ui,
-        id,
-        0 | MYTHIC_ANIM_COLOR,
-        ht,
-        motion->hover_in_tau,
-        motion->hover_out_tau
-      );
-  var focus: float32 =
-      mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ft, motion->focus_tau, motion->focus_tau);
-  var rt: float32 = if (ringed) 1.0 else 0.0;
-  var paint: InputPaint* = (InputPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(InputPaint));
-  paint->text = mythic_arena_str(ui->arena, buf_view(buf));
-  paint->unit = mythic_arena_str(ui->arena, inside.unit);
-  paint->placeholder = mythic_arena_str(ui->arena, options.placeholder);
-  paint->style = st;
-  paint->ring = colors->focus_ring;
-  paint->ring_a =
-      mythic_anim_smooth(ui, id, 3 | MYTHIC_ANIM_COLOR, rt, motion->focus_tau, motion->focus_tau);
-  paint->pad_l = pad_l;
-  paint->pad_r = pad_r;
-  paint->icon = options.icon;
-  paint->icon_size = cs.icon;
-  paint->scroll = ws->f[0];
-  paint->face = mythic_ctx_field_face(ui, hover, focus);
-  paint->face.radius = cs.radius;
-
-  if (options.read_only) {
-    paint->face.bg = colors->bg_surface_sunken;
-  }
-
-  if (options.error && !dis) {
-    paint->face.border = colors->danger;
-  }
-
-  paint->fg = colors->text_primary;
-  paint->ph = colors->text_tertiary;
-  paint->icon_color = colors->text_secondary;
-
-  if (dis) {
-    paint->fg = colors->text_disabled;
-    paint->ph = colors->text_disabled;
-    paint->icon_color = colors->text_disabled;
-  }
-
-  if (own) {
-    paint->cursor = edit->cursor;
-    paint->sel_lo = sel_lo(edit);
-    paint->sel_hi = sel_hi(edit);
-    paint->sel = colors->selection_inactive;
-
-    if (focused) {
-      paint->sel = colors->selection;
-    }
-
-    if (dis) {
-      paint->sel_lo = 0;
-      paint->sel_hi = 0;
-    }
-  }
-
-  paint->caret = colors->caret;
-
-  if (focused && own && !options.read_only) {
-    paint->caret_a = caret_alpha(ui);
-  }
-
-  mythic_node_paint(ui, &input_paint, (rawptr)paint);
-
-  if (dis) {
-    ui->last_node->opacity = ui->opacity_base;
-  }
-
-  if (col) {
+  if (field.labeled) {
     mythic_end(ui);
   }
 
-  response.focused = focused;
-  response.changed = changed;
-  response.submitted = submitted;
-  ui->last = response;
+  field.response.focused = is_focused(&field);
+  ui->last = field.response;
 
-  return changed;
+  return field.response.changed;
 }

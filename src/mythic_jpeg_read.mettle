@@ -580,8 +580,8 @@ fn turn_upright(jpeg: Jpeg*, px: uint8*) -> uint8* {
   return (uint8*)out;
 }
 
-///  out_width * out_height * 4 bytes the caller frees, or 0 for a damaged picture. a file that ends
-/// too early gives  what is there
+/// out_width * out_height * 4 bytes the caller frees, or 0 for a damaged picture. a file that ends
+/// too early gives what is there
 export fn mythic_jpeg_read(
   bytes: uint8*,
   byte_count: int64,
