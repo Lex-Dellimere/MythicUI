@@ -24,10 +24,12 @@ export struct MythicHeadless {
   last_rect: MythicRectI;  // the whole buffer for n = 0
   title: MythicBytes;
   clip: MythicBytes;
+  picked: MythicBytes;
   wait_calls: int64;
   last_wait_ms: int32;
   watches: MythicWatchSet;
   signaled: bool[32];  // becomes ready at the next wait
+  attention_count: int32;
   drop: MythicBytes;
 }
 
@@ -80,6 +82,7 @@ fn hl_close(self: rawptr) {
   hl->eq_head = hl->eq_tail;
   hl_drop_bytes(&hl->title);
   hl_drop_bytes(&hl->clip);
+  hl_drop_bytes(&hl->picked);
   hl_drop_bytes(&hl->drop);
 }
 
@@ -173,6 +176,8 @@ fn hl_set_cursor(self: rawptr, cursor: int32) {
   hl->cursor = cursor;
 }
 
+fn hl_ask_attention(self: rawptr) { ((MythicHeadless*)self)->attention_count += 1; }
+
 fn hl_set_scale(self: rawptr, scale: float32) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   var ev: MythicEvent = {
@@ -188,11 +193,22 @@ fn hl_clipboard_set(self: rawptr, s: uint8*, n: int64) {
 }
 
 fn hl_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
-  var hl: MythicHeadless* = (MythicHeadless*)self;
-  if (hl->clip.data == 0) { return false; }
+  return hl_copy_of(&((MythicHeadless*)self)->clip, out);
+}
+
+fn hl_primary_set(self: rawptr, s: uint8*, n: int64) {
+  hl_copy(&((MythicHeadless*)self)->picked, s, n);
+}
+
+fn hl_primary_get(self: rawptr, out: MythicBytes*) -> bool {
+  return hl_copy_of(&((MythicHeadless*)self)->picked, out);
+}
+
+fn hl_copy_of(from: MythicBytes*, out: MythicBytes*) -> bool {
+  if (from->data == 0) { return false; }
   out->data = (uint8*)0;
   out->len = 0;
-  hl_copy(out, hl->clip.data, hl->clip.len);
+  hl_copy(out, from->data, from->len);
   return true;
 }
 
@@ -217,9 +233,12 @@ export fn mythic_plat_headless_create(w: int32, h: int32, scale: float32) -> Myt
   p->set_cursor = &hl_set_cursor;
   p->clipboard_set = &hl_clipboard_set;
   p->clipboard_get = &hl_clipboard_get;
+  p->primary_set = &hl_primary_set;
+  p->primary_get = &hl_primary_get;
   p->getenv = &hl_getenv;
   p->watch = &hl_watch;
   p->watch_ready = &hl_watch_ready;
+  p->ask_attention = &hl_ask_attention;
   p->wake = &hl_wake;
   p->take_drop = &hl_take_drop;
   p->set_scale = &hl_set_scale;
@@ -259,6 +278,11 @@ export fn mythic_headless_signal(p: MythicPlatform*, handle: int64) {
   if (at < 0) { return; }
   hl->signaled[at] = true;
   hl_wake(p->self);
+}
+
+/// how often mythic_ask_attention reached the platform
+export fn mythic_headless_attention(p: MythicPlatform*) -> int32 {
+  return ((MythicHeadless*)p->self)->attention_count;
 }
 
 export fn mythic_headless_cursor(p: MythicPlatform*) -> int32 {

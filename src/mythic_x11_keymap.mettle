@@ -71,6 +71,22 @@ fn is_case_pair(lower: int64, upper: int64) -> bool {
   return letter && lo - up == 32;
 }
 
+fn is_pad(ks: int64) -> bool { return ks >= 0xFF80 && ks <= 0xFFBD; }
+
+export fn mythic_x11_keymap_on_pad(x: MythicX11*, kc: int64) -> bool {
+  return is_pad(mythic_x11_keymap_keysym_at(x, kc, 0));
+}
+
+/// MYTHIC_KEY_* of a key code. Shift and AltGr do not change it, except on the number pad
+export fn mythic_x11_keymap_key_of(x: MythicX11*, kc: int64, state: int64) -> int32 {
+  var key: int32 = 0;
+  if (!mythic_x11_keymap_on_pad(x, kc)) {
+    key = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keysym_at(x, kc, 0));
+  }
+  if (key != 0) { return key; }
+  return mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keycode_to_keysym(x, kc, state));
+}
+
 export fn mythic_x11_keymap_keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
   var col: int64 = column_of(x, kc, state);
   var ks0: int64 = mythic_x11_keymap_keysym_at(x, kc, col);
@@ -82,8 +98,8 @@ export fn mythic_x11_keymap_keycode_to_keysym(x: MythicX11*, kc: int64, state: i
   if ((state & 2) != 0 && is_case_pair(ks0, ks1)) { shift = !shift; }
   if (shift) { ks = ks1; }
   // NumLock (Mod2): keypad keys take column 1 unless Shift is held
-  var kp1: bool = (ks1 >= 0xFF80 && ks1 <= 0xFFBD) || (ks1 >= 0x11000000 && ks1 <= 0x1100FFFF);
-  if ((state & 16) != 0 && kp1) {
+  var vendor_pad: bool = ks1 >= 0x11000000 && ks1 <= 0x1100FFFF;
+  if ((state & 16) != 0 && (is_pad(ks0) || is_pad(ks1) || vendor_pad)) {
     if ((state & 1) != 0) {
       ks = ks0;
     } else {
@@ -202,13 +218,18 @@ export fn mythic_x11_keymap_forget_keys(x: MythicX11*) {
   for i: int32 in 0..4 { x->mods_down[i] = 0; }
 }
 
+const CTRL_AND_ALT: int64 = 12;    // state bits
+
 export fn mythic_x11_keymap_key_press(x: MythicX11*, e: uint8*, repeat: bool) {
   var kc: int64 = mythic_x11_rd8(e, 1);
   var st: int64 = mythic_x11_rd16(e, 28);
   var mods: int32 = mythic_x11_keymap_mods_of(st);
-  var key: int32 = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keysym_at(x, kc, 0));
-  if (key == 0) {
-    key = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keycode_to_keysym(x, kc, st));
+  var key: int32 = mythic_x11_keymap_key_of(x, kc, st);
+  var untyped: bool = (mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT)) != 0;
+  var letter: uint32 = 0;
+  if (untyped) {
+    var plain: int64 = mythic_x11_keymap_keycode_to_keysym(x, kc, st & ~CTRL_AND_ALT);
+    letter = mythic_x11_keysym_to_ucs((uint32)plain);
   }
   // ISO_Left_Tab = back-tab
   if (mythic_x11_keymap_keysym_at(x, kc, 0) == 0xFE20) { mods = mods | MYTHIC_MOD_SHIFT; }
@@ -217,17 +238,19 @@ export fn mythic_x11_keymap_key_press(x: MythicX11*, e: uint8*, repeat: bool) {
     return;
   }
   if (key == MYTHIC_KEY_ALT) { x->alt_grabbed = false; }
-  if (key != 0) {
+  if (key != 0 || letter != 0) {
     var ev: MythicEvent;
     ev.kind = MYTHIC_EV_KEY_DOWN;
     ev.key = key;
+    ev.codepoint = letter;
+    ev.pad = mythic_x11_keymap_on_pad(x, kc);
     ev.mods = mods;
     ev.repeat = repeat;
     ev.x = (float32)mythic_x11_rds16(e, 24);
     ev.y = (float32)mythic_x11_rds16(e, 26);
     mythic_x11_push_ev(x, ev);
   }
-  if ((mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT)) != 0) { return; }
+  if (untyped) { return; }
   var ks: int64 = mythic_x11_keymap_keycode_to_keysym(x, kc, st);
   if (repeat && mythic_x11_is_dead(ks)) { return; }
   var typed: uint32[2];

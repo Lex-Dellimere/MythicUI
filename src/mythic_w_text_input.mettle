@@ -318,15 +318,17 @@ fn edit_delete(ui: MythicUi*, buf: MythicTextBuf*, lo: int64, hi: int64, kind: i
   return true;
 }
 
+fn sel_view(buf: MythicTextBuf*, e: MythicEditState*) -> string {
+  var v: string = "";
+  if (sel_hi(e) <= sel_lo(e)) { return v; }
+  v.chars = (cstring)(buf->data + sel_lo(e));
+  v.length = sel_hi(e) - sel_lo(e);
+  return v;
+}
+
 fn copy_sel(ui: MythicUi*, buf: MythicTextBuf*) {
-  var e: MythicEditState* = &ui->edit;
-  var lo: int64 = sel_lo(e);
-  var hi: int64 = sel_hi(e);
-  if (hi <= lo) { return; }
-  var v: string;
-  v.chars = (cstring)(buf->data + lo);
-  v.length = (int64)(hi - lo);
-  mythic_clipboard_set(ui, v);
+  var v: string = sel_view(buf, &ui->edit);
+  if (v.length > 0) { mythic_clipboard_set(ui, v); }
 }
 
 fn move_to(e: MythicEditState*, pos: int64, extend: bool) {
@@ -603,6 +605,14 @@ export fn mythic_ctx_text_input(
   mythic_end(ui);
 
   var e: MythicEditState* = &ui->edit;
+  var pasted: string = "";
+  if (r.hovered && ui->in.mouse_pressed[2] && !dis && !o.read_only) {
+    pasted = mythic_primary_get(ui);
+  }
+  if (pasted.length > 0) {
+    mythic_focus_set(ui, id);
+    ui->focus_visible = false;
+  }
   var focused: bool = !dis && ui->focus_id == id;
   var changed: bool = false;
   var submitted: bool = false;
@@ -623,6 +633,8 @@ export fn mythic_ctx_text_input(
     e->cursor = snap_off(buf, e->cursor);
     e->anchor = snap_off(buf, e->anchor);
   }
+  var lo_before: int64 = sel_lo(e);
+  var hi_before: int64 = sel_hi(e);
   var ws: MythicWState* = mythic_state(ui, id);
   var cx0: float32 = r.rect.x + pad_l;
   var cw: float32 = r.rect.w - pad_l - pad_r;
@@ -633,13 +645,17 @@ export fn mythic_ctx_text_input(
     var org: float32 = mythic_roundf((cx0 - ws->f[0]) * sc);
     var pressed: bool = r.hovered && ui->in.mouse_pressed[1];
     var dragging: bool = !pressed && ui->active_id == id && ui->in.mouse_down[1];
-    if (pressed || dragging) {
+    if (pressed || dragging || pasted.length > 0) {
       var l: MythicTextLayout* = mythic_text_layout(ui->fonts, sp, buf_view(buf));
       var pt: MythicVec2 = { x: ui->in.mouse.x * sc - org, y: 0.0 };
       var off: int64 = snap_off(buf, mythic_text_offset_at(l, pt));
       var wa: int64 = 0;
       var wb: int64 = 0;
-      if (pressed) {
+      if (pasted.length > 0) {
+        move_to(e, off, false);
+        if (edit_insert(ui, buf, pasted, RUN_NONE)) { changed = true; }
+        touch(ui);
+      } else if (pressed) {
         var n: int32 = (ui->click_count - 1) % 3 + 1;
         if (n == 2) {
           word_at(buf, off, &wa, &wb);
@@ -694,6 +710,11 @@ export fn mythic_ctx_text_input(
       }
     }
     keys->len = kept;
+    // a drag chooses when it ends
+    var moved: bool = sel_lo(e) != lo_before || sel_hi(e) != hi_before;
+    if (r.released || (moved && !ui->in.mouse_down[1])) {
+      mythic_primary_set(ui, sel_view(buf, e));
+    }
   }
   focused = !dis && ui->focus_id == id;
   if (focused && own && cw > 4.0 && ui->fonts != 0) {

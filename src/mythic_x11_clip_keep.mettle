@@ -51,7 +51,11 @@ fn take_over(y: MythicX11*, x: MythicX11*) -> bool {
   y->clip_len = x->clip_len;
   if (mythic_x11_clip_get_owner(x, x->a_clipboard) != x->win) { return false; }
   y->own_clip = mythic_x11_clip_take(y, y->a_clipboard, y->own_time);
-  if (y->own_clip && x->own_primary) { y->own_primary = mythic_x11_clip_take(y, 1, y->own_time); }
+  // text that is only chosen goes with its window
+  if (y->own_clip && x->picked.own && x->picked.text == 0) {
+    y->picked.time = y->own_time;
+    y->picked.own = mythic_x11_clip_take(y, MYTHIC_X11_PRIMARY, y->picked.time);
+  }
   return y->own_clip;
 }
 

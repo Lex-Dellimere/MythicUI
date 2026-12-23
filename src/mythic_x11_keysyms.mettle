@@ -127,7 +127,8 @@ export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
   if (ks >= 97 && ks <= 122) { return (int32)(ks - 32); }
   if (ks >= 32 && ks <= 126) { return (int32)ks; }
   if (ks >= 0xFFBE && ks <= 0xFFC9) { return MYTHIC_KEY_F1 + (int32)(ks - 0xFFBE); }
-  if (ks >= 0xFFB0 && ks <= 0xFFB9) { return (int32)(48 + ks - 0xFFB0); }   // KP_0..KP_9
+  // KP_Multiply to KP_9 and KP_Equal lie at their ASCII code
+  if ((ks >= 0xFFAA && ks <= 0xFFB9) || ks == 0xFFBD) { return (int32)(ks - 0xFF80); }
   switch (ks) {
     case 0xFF09: { return MYTHIC_KEY_TAB; }
     case 0xFE20: { return MYTHIC_KEY_TAB; }         // ISO_Left_Tab (Shift+Tab)
@@ -161,6 +162,7 @@ export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
     case 0xFF9B: { return MYTHIC_KEY_PAGE_DOWN; }
     case 0xFF63: { return MYTHIC_KEY_INSERT; }
     case 0xFF9E: { return MYTHIC_KEY_INSERT; }
+    case 0xFF9D: { return MYTHIC_KEY_PAD_MIDDLE; }  // KP_Begin
     case 0xFFE9: { return MYTHIC_KEY_ALT; }         // Alt_L
     case 0xFFEA: { return MYTHIC_KEY_ALT; }         // Alt_R
     default: { return 0; }
@@ -179,6 +181,7 @@ export fn mythic_x11_keysym_to_ucs(keysym: uint32) -> uint32 {
     case 0xFF80: { return (uint32)32; }   // KP_Space
     case 0xFFAA: { return (uint32)42; }   // KP_Multiply
     case 0xFFAB: { return (uint32)43; }   // KP_Add
+    case 0xFFAC: { return (uint32)44; }   // KP_Separator
     case 0xFFAD: { return (uint32)45; }   // KP_Subtract
     case 0xFFAE: { return (uint32)46; }   // KP_Decimal
     case 0xFFAF: { return (uint32)47; }   // KP_Divide

@@ -86,6 +86,8 @@ export struct MythicKeyEvent {
   key: int32;
   mods: int32;
   repeat: bool;
+  letter: uint32;        // what the key types without Ctrl and Alt, 0 when it comes as text
+  pad: bool;             // on the number pad
 }
 
 export struct MythicInput {

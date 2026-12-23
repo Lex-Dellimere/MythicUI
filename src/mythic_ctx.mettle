@@ -289,29 +289,53 @@ export fn mythic_request_frame_in(ui: MythicUi*, ms: int32) {
 /// runs the frame callback once more before presenting (max 2 extra passes)
 export fn mythic_request_repass(ui: MythicUi*) { ui->repass = true; }
 export fn mythic_set_cursor(ui: MythicUi*, cursor: int32) { ui->cursor = cursor; }
+/// marks the window in the task bar until the user goes to it. nothing while it has the keyboard
+export fn mythic_ask_attention(ui: MythicUi*) {
+  if (!ui->deactivated || ui->plat == 0 || ui->plat->ask_attention == 0) { return; }
+  ui->plat->ask_attention(ui->plat->self);
+}
 export fn mythic_clipboard_set(ui: MythicUi*, s: string) {
   if (ui->plat != 0) { ui->plat->clipboard_set(ui->plat->self, (uint8*)s.chars, (int64)s.length); }
 }
 /// copied into the frame arena, "" when there is no text or its owner gave no answer
 export fn mythic_clipboard_get(ui: MythicUi*) -> string {
   var b: MythicBytes;
-  var out: string = "";
-  if (ui->plat != 0 && ui->plat->clipboard_get(ui->plat->self, &b)) {
-    var v: string;
-    v.chars = (cstring)b.data;
-    v.length = (int64)b.len;
-    out = mythic_arena_str(ui->arena, v);
-    if (b.data != 0) { free((rawptr)b.data); }
-  }
+  if (ui->plat == 0 || !ui->plat->clipboard_get(ui->plat->self, &b)) { return ""; }
+  return into_arena(ui, &b);
+}
+
+fn into_arena(ui: MythicUi*, b: MythicBytes*) -> string {
+  var v: string;
+  v.chars = (cstring)b->data;
+  v.length = (int64)b->len;
+  var out: string = mythic_arena_str(ui->arena, v);
+  if (b->data != 0) { free((rawptr)b->data); }
   return out;
 }
+
+/// tells other programs which text is chosen here, for their middle mouse button. only on Linux.
+/// call it when the choice is made, at the end of a drag for example. "" keeps the last one
+export fn mythic_primary_set(ui: MythicUi*, s: string) {
+  if (ui->plat == 0 || ui->plat->primary_set == 0 || s.length == 0) { return; }
+  ui->plat->primary_set(ui->plat->self, (uint8*)s.chars, (int64)s.length);
+}
+/// the text chosen last in any program, copied into the frame arena. "" on Windows, and when there
+/// is none or its owner gave no answer
+export fn mythic_primary_get(ui: MythicUi*) -> string {
+  var b: MythicBytes;
+  if (ui->plat == 0 || ui->plat->primary_get == 0) { return ""; }
+  if (!ui->plat->primary_get(ui->plat->self, &b)) { return ""; }
+  return into_arena(ui, &b);
+}
+
 /// copied text stays available after the program ends. false ends copies made from now on with it,
 /// for a password
 export fn mythic_clipboard_keep(ui: MythicUi*, on: bool) {
   if (ui->plat == 0 || ui->plat->clipboard_keep == 0) { return; }
   ui->plat->clipboard_keep(ui->plat->self, on);
 }
-/// true when the last mythic_clipboard_get gave up on the program that holds the text
+/// true when the last mythic_clipboard_get or mythic_primary_get gave up on the program that holds
+/// the text
 export fn mythic_clipboard_failed(ui: MythicUi*) -> bool {
   if (ui->plat == 0 || ui->plat->clipboard_failed == 0) { return false; }
   return ui->plat->clipboard_failed(ui->plat->self);

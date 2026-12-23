@@ -36,6 +36,13 @@ fn peek_next(x: MythicX11*) -> int64 {
   return -1;
 }
 
+// a grab takes the keyboard for a moment, and NotifyInferior and NotifyPointer are not about us
+fn is_focus_move(e: uint8*) -> bool {
+  var detail: int64 = mythic_x11_rd8(e, 1);
+  var mode: int64 = mythic_x11_rd8(e, 8);
+  return detail != 2 && detail != 5 && mode != 1 && mode != 2;
+}
+
 fn translate(x: MythicX11*, e: uint8*) {
   var code: int64 = mythic_x11_rd8(e, 0) & 127;
   if (code >= 2 && code <= 8) { x->last_time = mythic_x11_rd32(e, 4); }
@@ -67,16 +74,14 @@ fn translate(x: MythicX11*, e: uint8*) {
       mythic_x11_keymap_modifier_key(x, e, false);
       var kc: int64 = mythic_x11_rd8(e, 1);
       var st: int64 = mythic_x11_rd16(e, 28);
-      var key: int32 = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keysym_at(x, kc, 0));
-      if (key == 0) {
-        key = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keycode_to_keysym(x, kc, st));
-      }
+      var key: int32 = mythic_x11_keymap_key_of(x, kc, st);
       // a window manager shortcut such as Alt+2 is not a press of Alt alone
       if (key == MYTHIC_KEY_ALT && x->alt_grabbed) { return; }
       if (key != 0) {
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_KEY_UP;
         ev.key = key;
+        ev.pad = mythic_x11_keymap_on_pad(x, kc);
         ev.mods = mythic_x11_keymap_mods_of(st);
         mythic_x11_push_ev(x, ev);
       }
@@ -140,9 +145,7 @@ fn translate(x: MythicX11*, e: uint8*) {
       }
     }
     case 9: {
-      var detail: int64 = mythic_x11_rd8(e, 1);
-      var mode: int64 = mythic_x11_rd8(e, 8);
-      if (detail != 0 && detail != 5 && mode != 1 && mode != 2 && !x->focused) {
+      if (is_focus_move(e) && !x->focused) {
         x->focused = true;
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_FOCUS_IN;
@@ -150,10 +153,8 @@ fn translate(x: MythicX11*, e: uint8*) {
       }
     }
     case 10: {
-      var detail: int64 = mythic_x11_rd8(e, 1);
-      var mode: int64 = mythic_x11_rd8(e, 8);
-      if (mode == 1) { x->alt_grabbed = true; }
-      if (detail != 0 && detail != 5 && mode != 1 && mode != 2 && x->focused) {
+      if (mythic_x11_rd8(e, 8) == 1) { x->alt_grabbed = true; }
+      if (is_focus_move(e) && x->focused) {
         x->focused = false;
         x->dead_key = 0;
         var ev: MythicEvent;
@@ -271,6 +272,8 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   x->a_protocols = mythic_x11_intern_atom(x, "WM_PROTOCOLS", false);
   x->a_delete = mythic_x11_intern_atom(x, "WM_DELETE_WINDOW", false);
   x->a_net_wm_name = mythic_x11_intern_atom(x, "_NET_WM_NAME", false);
+  x->a_net_wm_state = mythic_x11_intern_atom(x, "_NET_WM_STATE", false);
+  x->a_attention = mythic_x11_intern_atom(x, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
   x->a_utf8 = mythic_x11_intern_atom(x, "UTF8_STRING", false);
   x->a_clipboard = mythic_x11_intern_atom(x, "CLIPBOARD", false);
   x->a_targets = mythic_x11_intern_atom(x, "TARGETS", false);
@@ -430,7 +433,7 @@ fn x11_close(self: rawptr) {
   x->clip = (uint8*)0;
   x->clip_len = 0;
   x->own_clip = false;
-  x->own_primary = false;
+  mythic_x11_clip_forget_picked(x);
   mythic_x11_link_shut(x);
   if (x->wake_fd >= 0) { syscall(3, x->wake_fd); }
   x->wake_fd = -1;
@@ -445,6 +448,7 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
   var drained: int32 = 0;
   var err: int64 = 0;
   mythic_watch_set_clear_ready(&x->watches);
+  mythic_watch_set_clear_ready(&x->spaces);
   // before X events, so a busy server cannot starve the watches
   mythic_x11_poll_all(x, 0, &err);
   while (true) {
@@ -522,6 +526,17 @@ fn x11_watch_ready(self: rawptr, handle: int64) -> bool {
   return mythic_watch_set_ready(&((MythicX11*)self)->watches, handle);
 }
 
+fn x11_watch_space(self: rawptr, handle: int64, on: bool) -> bool {
+  var x: MythicX11* = (MythicX11*)self;
+  if (on) { return handle >= 0 && mythic_watch_set_add(&x->spaces, handle); }
+  mythic_watch_set_remove(&x->spaces, handle);
+  return true;
+}
+
+fn x11_space_ready(self: rawptr, handle: int64) -> bool {
+  return mythic_watch_set_ready(&((MythicX11*)self)->spaces, handle);
+}
+
 fn x11_take_drop(self: rawptr, out: MythicBytes*) -> bool {
   var x: MythicX11* = (MythicX11*)self;
   *out = x->drag.paths;
@@ -534,6 +549,26 @@ fn x11_set_title(self: rawptr, s: uint8*, n: int64) {
   var x: MythicX11* = (MythicX11*)self;
   if (!x->opened) { return; }
   set_title_props(x, s, n);
+}
+
+// the window manager takes the mark away when the window gets the keyboard
+fn x11_ask_attention(self: rawptr) {
+  var x: MythicX11* = (MythicX11*)self;
+  if (!x->opened || x->dead) { return; }
+  var r: uint8[44];
+  mythic_x11_zero(&r[0], 44);
+  mythic_x11_wr8(&r[0], 0, 25);              // SendEvent
+  mythic_x11_wr16(&r[0], 2, 11);
+  mythic_x11_wr32(&r[0], 4, x->root);
+  mythic_x11_wr32(&r[0], 8, 0x180000);       // SubstructureNotify and SubstructureRedirect
+  mythic_x11_wr8(&r[0], 12, 33);             // ClientMessage
+  mythic_x11_wr8(&r[0], 13, 32);
+  mythic_x11_wr32(&r[0], 16, x->win);
+  mythic_x11_wr32(&r[0], 20, x->a_net_wm_state);
+  mythic_x11_wr32(&r[0], 24, 1);             // add
+  mythic_x11_wr32(&r[0], 28, x->a_attention);
+  mythic_x11_wr32(&r[0], 36, 1);             // from an application
+  mythic_x11_send_req(x, &r[0], 44);
 }
 
 fn cursor_glyph(shape: int32) -> int64 {
@@ -624,9 +659,14 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->clipboard_get = &mythic_x11_clip_get;
   p->clipboard_failed = &mythic_x11_clip_paste_failed;
   p->clipboard_keep = &mythic_x11_clip_keep;
+  p->primary_set = &mythic_x11_clip_primary_set;
+  p->primary_get = &mythic_x11_clip_primary_get;
   p->getenv = &x11_getenv;
   p->watch = &x11_watch;
   p->watch_ready = &x11_watch_ready;
+  p->watch_space = &x11_watch_space;
+  p->space_ready = &x11_space_ready;
+  p->ask_attention = &x11_ask_attention;
   p->wake = &x11_wake;
   p->take_drop = &x11_take_drop;
   p->set_scale = &mythic_x11_scale_set;

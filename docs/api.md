@@ -431,6 +431,19 @@ fn mythic_text_layout_runs(
 
 A `MythicTextRun` styles the bytes from `start` up to `end` with a `color`, a `font` (-1 keeps the style's font) and a `deco` made of `MYTHIC_DECO_UNDERLINE`, `MYTHIC_DECO_WAVY` and `MYTHIC_DECO_STRIKE`. `deco_color` 0 uses the run's color. Sort the runs and do not let them overlap. `color` covers the bytes outside every run. `mythic_text_runs` adds a text node and `mythic_paint_text_runs` draws from a paint callback. A run's color does not change the layout, so recoloring text costs no new layout.
 
+```mettle
+fn mythic_paint_cells(
+  p: MythicPainter*,
+  pos: MythicVec2,
+  cells: MythicCell*,
+  n: int32,
+  width: float32,
+  style: MythicTextStyle
+)
+```
+
+`mythic_paint_cells` draws one line of letters in places of one `width`, for a terminal or a hex view. A `MythicCell` holds a `code`, a `color`, a `font` (-1 for the font of the style, or a face from `mythic_font_face`) and a `span`, the number of places the letter is centered in. A letter two places wide has `span` 2, and the cell behind it stays 0. An accent that takes no room lands over its place, so draw accents with a second call.
+
 ## Custom nodes
 
 ```mettle
@@ -472,6 +485,11 @@ fn mythic_scrollbars(ui: MythicUi*, pos: MythicPos*, content: MythicPos) -> bool
 
 `ui->in.mods` always holds the modifier keys that are down.
 
+`ui->in.keys` lists the keys pressed since the last frame. Besides `key` and `mods` each has two fields for a view that takes the whole keyboard, such as a terminal:
+
+- `letter` is what the key types without Ctrl and Alt in the layout of the user, with Shift counted. It is 0 when the key comes as text anyway, so Alt+ö has `letter` ö and `key` 0, and AltGr+Q on a German keyboard is the text @ alone.
+- `pad` is true for the number pad. Its keys have the codes of the others: Enter is `MYTHIC_KEY_ENTER`, plus is `43`, and 7 is `55` with Num Lock and `MYTHIC_KEY_HOME` without. The 5 without Num Lock is `MYTHIC_KEY_PAD_MIDDLE`.
+
 ## Waking the app
 
 ```mettle
@@ -479,9 +497,20 @@ fn mythic_wake(ui: MythicUi*)
 fn mythic_watch(ui: MythicUi*, handle: int64) -> bool
 fn mythic_unwatch(ui: MythicUi*, handle: int64)
 fn mythic_watch_ready(ui: MythicUi*, handle: int64) -> bool
+fn mythic_watch_space(ui: MythicUi*, handle: int64) -> bool
+fn mythic_unwatch_space(ui: MythicUi*, handle: int64)
+fn mythic_space_ready(ui: MythicUi*, handle: int64) -> bool
 ```
 
 The app sleeps until there is input. `mythic_wake` runs a frame from any thread. `mythic_watch` runs one whenever a handle is ready: on Linux a file descriptor with data or a closed far end, on Windows a signaled `HANDLE`. In that frame `mythic_watch_ready` is true for the handle. Read a descriptor until it would block, or the app keeps waking. An app can watch 32 handles. Unwatch a handle before you close it. Windows cannot wait on an anonymous pipe, so read it in a thread that calls `mythic_wake`.
+
+`mythic_watch_space` is for a long write that would block. It runs a frame whenever the descriptor takes more bytes, and `mythic_space_ready` is true in that frame. Call `mythic_unwatch_space` once all is written, or the app keeps waking. A descriptor can be in both lists. On Windows it returns false, so write in a thread there.
+
+```mettle
+fn mythic_ask_attention(ui: MythicUi*)
+```
+
+`mythic_ask_attention` marks the window in the task bar until the user goes to it, for a finished build or the bell of a terminal. It does nothing while the window has the keyboard.
 
 ## Dropped files
 
@@ -499,11 +528,15 @@ fn mythic_clipboard_set(ui: MythicUi*, s: string)
 fn mythic_clipboard_get(ui: MythicUi*) -> string
 fn mythic_clipboard_failed(ui: MythicUi*) -> bool
 fn mythic_clipboard_keep(ui: MythicUi*, on: bool)
+fn mythic_primary_set(ui: MythicUi*, s: string)
+fn mythic_primary_get(ui: MythicUi*) -> string
 ```
 
 `mythic_clipboard_set` copies text, on Linux to the primary selection as well. `mythic_clipboard_get` returns the text, so copy it if you keep it. It is empty when the clipboard holds no text, and also when the program that owns the text stays silent for half a second. `mythic_clipboard_failed` is true in the second case until the next `mythic_clipboard_get`.
 
 Copied text stays available after the window closes. On Linux it belongs to your app, so the app hands it to the clipboard manager of the desktop. Without a manager a small process named `mythic-clipboard` keeps it until something else is copied. An app that is killed cannot hand it over. `mythic_clipboard_keep(ui, false)` makes copies from then on end with your app, for a password for example.
+
+On Linux the middle mouse button pastes the text that was chosen last in any program, without a copy. The text field does this by itself. A view with its own text calls `mythic_primary_set` when the user has finished choosing, and `mythic_primary_get` on a press of the middle button. The clipboard keeps its text. On Windows `mythic_primary_get` is always empty.
 
 ## Images
 

@@ -8,6 +8,8 @@ import "mythic_x11_wire";
 const X_SEL_TIMEOUT_MS = 500;    // paste: wait for SelectionNotify
 const X_INCR_TIMEOUT_MS = 1000;  // paste: wait for each INCR chunk
 
+export const MYTHIC_X11_PRIMARY: int64 = 1;    // its atom
+
 const X_SENDS: int32 = 8;
 const X_SEND_IDLE_US: int64 = 10000000;   // a reader silent this long is gone
 
@@ -182,23 +184,42 @@ fn sel_put(x: MythicX11*, requestor: int64, prop: int64, kind: int64, data: uint
   mythic_x11_change_property_on(x, requestor, prop, kind, 8, data, n);
 }
 
+fn time_of(x: MythicX11*, sel: int64) -> int64 {
+  return if (sel == MYTHIC_X11_PRIMARY) x->picked.time else x->own_time;
+}
+
+// what we give out for sel. it stays ours
+fn text_of(x: MythicX11*, sel: int64) -> MythicBytes {
+  var b: MythicBytes = { data: x->clip, len: x->clip_len };
+  if (sel == MYTHIC_X11_PRIMARY && x->picked.text != 0) {
+    b.data = x->picked.text;
+    b.len = x->picked.len;
+  }
+  return b;
+}
+
 fn sel_clear(x: MythicX11*, e: uint8*) {
   if (mythic_x11_rd32(e, 8) != x->win) { return; }
-  // ignore a clear stamped before our latest SetSelectionOwner
-  if (x->own_time != 0 && mythic_x11_rd32(e, 4) < x->own_time) { return; }
   var sel: int64 = mythic_x11_rd32(e, 12);
+  // ignore a clear stamped before our latest SetSelectionOwner
+  if (time_of(x, sel) != 0 && mythic_x11_rd32(e, 4) < time_of(x, sel)) { return; }
   if (sel == x->a_clipboard) { x->own_clip = false; }
-  if (sel == 1) { x->own_primary = false; }
+  if (sel == MYTHIC_X11_PRIMARY) { mythic_x11_clip_forget_picked(x); }
 }
 
-fn owns(x: MythicX11*, sel: int64, time: int64) -> bool {
+fn owns(x: MythicX11*, sel: int64) -> bool {
+  return (sel == x->a_clipboard && x->own_clip) || (sel == MYTHIC_X11_PRIMARY && x->picked.own);
+}
+
+// whether a request made at time gets our text of sel
+fn serves(x: MythicX11*, sel: int64, time: int64) -> bool {
   // a request from before this copy asks for the one it replaced
-  if (time != 0 && time < x->own_time) { return false; }
-  return (sel == x->a_clipboard && x->own_clip) || (sel == 1 && x->own_primary);
+  if (time != 0 && time < time_of(x, sel)) { return false; }
+  return owns(x, sel);
 }
 
-// puts the copy in prop of requestor in the form target asks for. false without such a form
-fn convert(x: MythicX11*, requestor: int64, target: int64, prop: int64) -> bool {
+// puts our text of sel in prop of requestor in the form target asks for. false without such a form
+fn convert(x: MythicX11*, sel: int64, requestor: int64, target: int64, prop: int64) -> bool {
   if (target == x->a_targets) {
     var a: uint8[28];
     mythic_x11_wr32(&a[0], 0, x->a_targets);
@@ -213,24 +234,25 @@ fn convert(x: MythicX11*, requestor: int64, target: int64, prop: int64) -> bool 
   }
   if (target == x->a_timestamp) {
     var stamp: uint8[4];
-    mythic_x11_wr32(&stamp[0], 0, x->own_time);
+    mythic_x11_wr32(&stamp[0], 0, time_of(x, sel));
     mythic_x11_change_property_on(x, requestor, prop, 19, 32, &stamp[0], 4);  // type INTEGER
     return true;
   }
+  var text: MythicBytes = text_of(x, sel);
   if (target == x->a_utf8 || target == x->a_text) {
-    sel_put(x, requestor, prop, x->a_utf8, x->clip, x->clip_len);
+    sel_put(x, requestor, prop, x->a_utf8, text.data, text.len);
     return true;
   }
   if (target != 31) { return false; }
   var ln: int64 = 0;
-  var l1: uint8* = utf8_to_latin1(x->clip, x->clip_len, &ln);
+  var l1: uint8* = utf8_to_latin1(text.data, text.len, &ln);
   sel_put(x, requestor, prop, 31, l1, ln);
   free(l1);
   return true;
 }
 
 // prop lists pairs of a target and the property for it. a target we lack becomes None
-fn convert_all(x: MythicX11*, requestor: int64, prop: int64) -> bool {
+fn convert_all(x: MythicX11*, sel: int64, requestor: int64, prop: int64) -> bool {
   var pairs: MythicBytes;
   var kind: int64 = 0;
   if (prop == 0 || !mythic_x11_read_property_of(x, requestor, prop, &pairs, &kind)) {
@@ -239,7 +261,8 @@ fn convert_all(x: MythicX11*, requestor: int64, prop: int64) -> bool {
   var lacks: bool = false;
   for i: int64 in 0..pairs.len / 8 {
     var into: int64 = mythic_x11_rd32(pairs.data, i * 8 + 4);
-    if (into != 0 && convert(x, requestor, mythic_x11_rd32(pairs.data, i * 8), into)) { continue; }
+    var target: int64 = mythic_x11_rd32(pairs.data, i * 8);
+    if (into != 0 && convert(x, sel, requestor, target, into)) { continue; }
     mythic_x11_wr32(pairs.data, i * 8, 0);
     lacks = true;
   }
@@ -273,8 +296,9 @@ fn sel_request(x: MythicX11*, e: uint8*) {
   var prop: int64 = mythic_x11_rd32(e, 24);
   if (prop == 0) { prop = target; }    // obsolete requestors leave the property None
   x->last_reader = requestor;
-  var filled: bool = owns(x, mythic_x11_rd32(e, 16), mythic_x11_rd32(e, 4));
-  if (filled) { filled = convert(x, requestor, target, prop); }
+  var sel: int64 = mythic_x11_rd32(e, 16);
+  var filled: bool = serves(x, sel, mythic_x11_rd32(e, 4))
+    && convert(x, sel, requestor, target, prop);
   sel_answer(x, e, if (filled) prop else (int64)0);
 }
 
@@ -284,8 +308,8 @@ export fn mythic_x11_clip_answer_multiple(x: MythicX11*, e: uint8*) {
   var requestor: int64 = mythic_x11_rd32(e, 12);
   var prop: int64 = mythic_x11_rd32(e, 24);
   x->last_reader = requestor;
-  var filled: bool = owns(x, mythic_x11_rd32(e, 16), mythic_x11_rd32(e, 4));
-  if (filled) { filled = convert_all(x, requestor, prop); }
+  var sel: int64 = mythic_x11_rd32(e, 16);
+  var filled: bool = serves(x, sel, mythic_x11_rd32(e, 4)) && convert_all(x, sel, requestor, prop);
   sel_answer(x, e, if (filled) prop else (int64)0);
 }
 
@@ -438,29 +462,49 @@ export fn mythic_x11_clip_fetch(
   return 1;
 }
 
+fn keep_text(s: uint8*, n: int64) -> uint8* {
+  var kept: uint8* = (uint8*)mythic_malloc(n + 1);
+  memcpy((rawptr)kept, (rawptr)s, n);
+  kept[n] = (uint8)0;
+  return kept;
+}
+
+// makes sel ours. *time becomes the server time it is ours from, 0 when unknown
+fn claim(x: MythicX11*, sel: int64, time: int64*) -> bool {
+  *time = x->last_time;
+  if (mythic_x11_clip_take(x, sel, *time)) { return true; }
+  if (*time == 0) { return false; }
+  // the server ignored our input time as older than the owner's, so use CurrentTime
+  *time = 0;
+  return mythic_x11_clip_take(x, sel, 0);
+}
+
+export fn mythic_x11_clip_forget_picked(x: MythicX11*) {
+  free(x->picked.text);
+  x->picked.text = 0;
+  x->picked.len = 0;
+  x->picked.own = false;
+}
+
 export fn mythic_x11_clip_set(self: rawptr, s: uint8*, n: int64) {
   var x: MythicX11* = (MythicX11*)self;
   if (!x->opened || x->dead) { return; }
-  if (x->clip != 0) { free(x->clip); }
-  x->clip = (uint8*)mythic_malloc(n + 1);
-  for i: int64 in 0..n { x->clip[i] = s[i]; }
-  x->clip[n] = (uint8)0;
+  free(x->clip);
+  x->clip = keep_text(s, n);
   x->clip_len = n;
-  var t: int64 = x->last_time;
-  set_owner(x, x->a_clipboard, t);
-  set_owner(x, 1, t);
-  var c: int64 = mythic_x11_clip_get_owner(x, x->a_clipboard);
-  if (c != x->win && t != 0) {
-    // the server ignored our input time as older than the owner's, so use CurrentTime
-    t = 0;
-    set_owner(x, x->a_clipboard, 0);
-    set_owner(x, 1, 0);
-    c = mythic_x11_clip_get_owner(x, x->a_clipboard);
-  }
-  x->own_clip = c == x->win;
-  x->own_primary = mythic_x11_clip_get_owner(x, 1) == x->win;
-  x->own_time = t;
   x->clip_stays = !x->ends_with_us;
+  x->own_clip = claim(x, x->a_clipboard, &x->own_time);
+  mythic_x11_clip_forget_picked(x);
+  x->picked.own = claim(x, MYTHIC_X11_PRIMARY, &x->picked.time);
+}
+
+export fn mythic_x11_clip_primary_set(self: rawptr, s: uint8*, n: int64) {
+  var x: MythicX11* = (MythicX11*)self;
+  if (!x->opened || x->dead) { return; }
+  mythic_x11_clip_forget_picked(x);
+  x->picked.text = keep_text(s, n);
+  x->picked.len = n;
+  x->picked.own = claim(x, MYTHIC_X11_PRIMARY, &x->picked.time);
 }
 
 /// whether copies from now on may outlive the program
@@ -468,21 +512,29 @@ export fn mythic_x11_clip_keep(self: rawptr, on: bool) { ((MythicX11*)self)->end
 
 export fn mythic_x11_clip_get(self: rawptr, out: MythicBytes*) -> bool {
   var x: MythicX11* = (MythicX11*)self;
+  return get_text(x, x->a_clipboard, out);
+}
+
+export fn mythic_x11_clip_primary_get(self: rawptr, out: MythicBytes*) -> bool {
+  return get_text((MythicX11*)self, MYTHIC_X11_PRIMARY, out);
+}
+
+fn get_text(x: MythicX11*, sel: int64, out: MythicBytes*) -> bool {
   out->data = (uint8*)0;
   out->len = 0;
   x->paste_failed = false;
   if (!x->opened || x->dead) { return false; }
   pump_pending(x);
-  if (x->own_clip) {
-    if (x->clip_len == 0) { return false; }
-    out->data = (uint8*)mythic_malloc(x->clip_len + 1);
-    for i: int64 in 0..x->clip_len + 1 { out->data[i] = x->clip[i]; }
-    out->len = x->clip_len;
+  if (owns(x, sel)) {
+    var ours: MythicBytes = text_of(x, sel);
+    if (ours.len == 0) { return false; }
+    out->data = keep_text(ours.data, ours.len);
+    out->len = ours.len;
     return true;
   }
-  var r: int32 = mythic_x11_clip_fetch(x, x->a_clipboard, x->a_utf8, x->last_time, out);
+  var r: int32 = mythic_x11_clip_fetch(x, sel, x->a_utf8, x->last_time, out);
   // owners without UTF8_STRING have Latin-1 STRING
-  if (r == 0) { r = mythic_x11_clip_fetch(x, x->a_clipboard, 31, x->last_time, out); }
+  if (r == 0) { r = mythic_x11_clip_fetch(x, sel, 31, x->last_time, out); }
   x->paste_failed = r < 0;
   if (r == 1 && out->len == 0) {
     free(out->data);

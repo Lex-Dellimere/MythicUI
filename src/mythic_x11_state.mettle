@@ -50,6 +50,14 @@ export struct MythicX11Drag {
   a_files: int64;
 }
 
+// the primary selection
+export struct MythicX11Picked {
+  own: bool;
+  text: uint8*;        // 0 while it is the copied text
+  len: int64;
+  time: int64;
+}
+
 export struct MythicX11Monitor {
   x: int64;            // root px
   y: int64;
@@ -95,6 +103,8 @@ export struct MythicX11 {
   a_protocols: int64;
   a_delete: int64;
   a_net_wm_name: int64;
+  a_net_wm_state: int64;
+  a_attention: int64;
   a_utf8: int64;
   keymap: uint8*;
   kspk: int64;
@@ -151,7 +161,7 @@ export struct MythicX11 {
   clip_stays: bool;                   // this copy may outlive the program
   ends_with_us: bool;                 // copies from now on may not
   own_clip: bool;
-  own_primary: bool;
+  picked: MythicX11Picked;
   sends: MythicX11Send[8];
   paste_failed: bool;                 // the last paste gave up on the owner
   asked_sel: int64;                   // selection a paste or drop waits for
@@ -160,7 +170,7 @@ export struct MythicX11 {
   monitors: MythicX11Monitors;
   sizing: MythicX11Sizing;
   mods: int32;                        // of the newest pointer event
-  own_time: int64;
+  own_time: int64;                    // server time of the copy
   last_reader: int64;                 // window that asked last, it may be gone by our answer
   last_time: int64;                   // server time of the newest input event
   // GL visual from mythic_plat_gl_prepare, 0 for the root visual
@@ -172,6 +182,7 @@ export struct MythicX11 {
   // GL draws the window, so Expose must not put the CPU framebuffer
   gl_active: bool;
   watches: MythicWatchSet;
+  spaces: MythicWatchSet;             // fds waiting to take bytes
   wake_fd: int64;                     // eventfd, -1 before open
   // packets the clipboard keeps from the event queue
   take_packet_cb: fn(MythicX11*, uint8*) -> bool;

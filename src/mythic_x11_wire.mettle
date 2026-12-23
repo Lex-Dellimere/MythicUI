@@ -96,6 +96,7 @@ export fn mythic_x11_poll_fd(x: MythicX11*, timeout_ms: int64) -> int64 {
 }
 
 const POLLIN: int64 = 1;
+const POLLOUT: int64 = 4;
 const POLLNVAL: int64 = 32;
 
 fn push_wake(x: MythicX11*) {
@@ -108,36 +109,50 @@ fn drain_wake_fd(x: MythicX11*) {
   syscall(0, x->wake_fd, &count[0], 8);
 }
 
+fn put_fd(pfd: uint8*, i: int64, fd: int64, events: int64) {
+  mythic_x11_wr32(pfd, i * 8, fd);
+  mythic_x11_wr16(pfd, i * 8 + 4, events);
+  mythic_x11_wr16(pfd, i * 8 + 6, 0);
+}
+
+fn put_set(pfd: uint8*, from: int64, s: MythicWatchSet*, events: int64) {
+  for i: int64 in 0..(int64)s->n { put_fd(pfd, from + i, s->handles[i], events); }
+}
+
+// marks what is ready and returns whether anything is
+fn take_set(pfd: uint8*, from: int64, s: MythicWatchSet*) -> bool {
+  var any: bool = false;
+  var n: int64 = (int64)s->n;
+  for i: int64 in 0..n {
+    if (mythic_x11_rd16(pfd, (from + i) * 8 + 6) == 0) { continue; }
+    s->ready[i] = true;
+    any = true;
+  }
+  // a closed fd would never stop polling ready
+  for i: int64 in 0..n {
+    if ((mythic_x11_rd16(pfd, (from + i) * 8 + 6) & POLLNVAL) != 0) {
+      mythic_watch_set_remove(s, mythic_x11_rd32(pfd, (from + i) * 8));
+    }
+  }
+  return any;
+}
+
 // waits for the socket, the wake fd or a watched fd. true when the socket has data. ready watches
 // and wakes queue one WAKE event
 export fn mythic_x11_poll_all(x: MythicX11*, timeout_ms: int64, err: int64*) -> bool {
-  var pfd: uint8[272];  // 34 pollfds: socket, wake fd, watches
-  var n: int64 = (int64)x->watches.n;
-  for i: int64 in 0..(n + 2) {
-    var fd: int64 = (int64)x->fd;
-    if (i == 1) { fd = x->wake_fd; }
-    if (i > 1) { fd = x->watches.handles[i - 2]; }
-    mythic_x11_wr32(&pfd[0], i * 8, fd);
-    mythic_x11_wr16(&pfd[0], i * 8 + 4, POLLIN);
-    mythic_x11_wr16(&pfd[0], i * 8 + 6, 0);
-  }
-  var hits: int64 = syscall(7, &pfd[0], n + 2, timeout_ms);
+  var pfd: uint8[528];  // 66 pollfds: socket, wake fd, watches, spaces
+  var spaces: int64 = 2 + (int64)x->watches.n;
+  put_fd(&pfd[0], 0, (int64)x->fd, POLLIN);
+  put_fd(&pfd[0], 1, x->wake_fd, POLLIN);
+  put_set(&pfd[0], 2, &x->watches, POLLIN);
+  put_set(&pfd[0], spaces, &x->spaces, POLLOUT);
+  var hits: int64 = syscall(7, &pfd[0], spaces + (int64)x->spaces.n, timeout_ms);
   *err = hits;
   if (hits <= 0) { return false; }
   var woken: bool = mythic_x11_rd16(&pfd[0], 14) != 0;
   if (woken) { drain_wake_fd(x); }
-  for i: int64 in 0..n {
-    var got: int64 = mythic_x11_rd16(&pfd[0], (i + 2) * 8 + 6);
-    if (got == 0) { continue; }
-    x->watches.ready[i] = true;
-    woken = true;
-  }
-  // a closed fd would never stop polling ready
-  for i: int64 in 0..n {
-    if ((mythic_x11_rd16(&pfd[0], (i + 2) * 8 + 6) & POLLNVAL) != 0) {
-      mythic_watch_set_remove(&x->watches, mythic_x11_rd32(&pfd[0], (i + 2) * 8));
-    }
-  }
+  if (take_set(&pfd[0], 2, &x->watches)) { woken = true; }
+  if (take_set(&pfd[0], spaces, &x->spaces)) { woken = true; }
   if (woken) { push_wake(x); }
   return mythic_x11_rd16(&pfd[0], 6) != 0;
 }

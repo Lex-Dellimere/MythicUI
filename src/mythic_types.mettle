@@ -201,12 +201,14 @@ export struct MythicEvent {
   key: int32;
   mods: int32;
   repeat: bool;
-  codepoint: uint32;                      // TEXT
+  // TEXT. in KEY_DOWN what the key types without Ctrl and Alt, 0 when it comes as TEXT anyway
+  codepoint: uint32;
   // RESIZE (device px)
   width: int32;
   height: int32;
   scale: float32;                         // SCALE
   time_us: int64;
+  pad: bool;                              // the key is on the number pad
 }
 // logical px one wheel notch scrolls
 export const MYTHIC_WHEEL_NOTCH: float32 = 48.0;
@@ -249,6 +251,7 @@ export const MYTHIC_KEY_PAGE_UP: int32 = 267;
 export const MYTHIC_KEY_PAGE_DOWN: int32 = 268;
 export const MYTHIC_KEY_INSERT: int32 = 269;
 export const MYTHIC_KEY_ALT: int32 = 270;  // pressed once Alt goes down and up alone
+export const MYTHIC_KEY_PAD_MIDDLE: int32 = 271;  // 5 of the number pad without Num Lock
 // F1 to F12 are 290 to 301
 export const MYTHIC_KEY_SPACE: int32 = 32;
 export const MYTHIC_KEY_F1: int32 = 290;
@@ -296,4 +299,10 @@ export struct MythicPlatform {
   clipboard_failed: fn(rawptr) -> bool;                     // the last get gave up, may be 0
   set_scale: fn(rawptr, float32) -> void;                   // 0 for the platform's own, may be 0
   clipboard_keep: fn(rawptr, bool) -> void;                 // later copies outlive us, may be 0
+  // the text chosen last in any program, may be 0. as with the clipboard
+  primary_set: fn(rawptr, uint8*, int64) -> void;
+  primary_get: fn(rawptr, MythicBytes*) -> bool;
+  watch_space: fn(rawptr, int64, bool) -> bool;             // as watch, for writing, may be 0
+  space_ready: fn(rawptr, int64) -> bool;                   // as watch_ready, may be 0
+  ask_attention: fn(rawptr) -> void;                        // may be 0
 }

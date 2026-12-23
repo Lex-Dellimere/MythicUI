@@ -60,6 +60,14 @@ struct W32Bmi {
   clr_used: uint32;
   clr_important: uint32;
 }
+struct W32Flash {
+  cb_size: uint32;
+  hwnd: int64;
+  flags: uint32;
+  count: uint32;
+  timeout: uint32;
+}
+
 struct W32TrackMouse {
   cb_size: uint32;
   flags: uint32;
@@ -153,7 +161,17 @@ extern fn mythic_w32_ReleaseCapture() -> int32 = "ReleaseCapture";
 extern fn mythic_w32_ScreenToClient(hwnd: int64, p: W32Point*) -> int32 = "ScreenToClient";
 extern fn mythic_w32_TrackMouseEvent(t: W32TrackMouse*) -> int32 = "TrackMouseEvent";
 extern fn mythic_w32_GetKeyState(vk: int32) -> int32 = "GetKeyState";
+extern fn mythic_w32_GetKeyboardState(keys: uint8*) -> int32 = "GetKeyboardState";
+extern fn mythic_w32_ToUnicode(
+  vk: uint32,
+  scan: uint32,
+  keys: uint8*,
+  out: uint16*,
+  room: int32,
+  flags: uint32
+) -> int32 = "ToUnicode";
 extern fn mythic_w32_SetForegroundWindow(hwnd: int64) -> int32 = "SetForegroundWindow";
+extern fn mythic_w32_FlashWindowEx(f: W32Flash*) -> int32 = "FlashWindowEx";
 extern fn mythic_w32_SetFocus(hwnd: int64) -> int64 = "SetFocus";
 extern fn mythic_w32_GetFocus() -> int64 = "GetFocus";
 extern fn mythic_w32_SetDIBitsToDevice(
@@ -289,7 +307,9 @@ fn vk_to_key(vk: int64) -> int32 {
   if ((vk >= 65 && vk <= 90) || (vk >= 48 && vk <= 57)) { return (int32)vk; }
   if (vk >= 112 && vk <= 123) { return MYTHIC_KEY_F1 + (int32)(vk - 112); }
   if (vk >= 96 && vk <= 105) { return (int32)(48 + vk - 96); }
+  if (vk >= 106 && vk <= 111) { return (int32)(vk - 64); }    // * + , - . / of the number pad
   switch (vk) {
+    case 12: { return MYTHIC_KEY_PAD_MIDDLE; }
     case 9: { return MYTHIC_KEY_TAB; }
     case 13: { return MYTHIC_KEY_ENTER; }
     case 27: { return MYTHIC_KEY_ESCAPE; }
@@ -320,6 +340,41 @@ fn vk_to_key(vk: int64) -> int32 {
     default: { return 0; }
   }
   return 0;
+}
+
+// the number pad shares codes with the keys beside it. bit 24 is set for one of the two
+fn on_pad(vk: int64, lparam: int64) -> bool {
+  var extended: bool = ((lparam >> 24) & 1) != 0;
+  if (vk == 13) { return extended; }
+  if (vk == 12 || (vk >= 96 && vk <= 111)) { return true; }
+  return !extended && ((vk >= 33 && vk <= 40) || vk == 45 || vk == 46);
+}
+
+const KEEP_ACCENT: uint32 = 4;    // leaves an accent that waits for its letter alone
+
+// what a key types with the given keys held, 0 for nothing
+fn typed_by(vk: int64, lparam: int64, held: uint8*) -> uint32 {
+  var out: uint16[4];
+  var scan: uint32 = (uint32)((lparam >> 16) & 0xFF);
+  var n: int32 = mythic_w32_ToUnicode((uint32)vk, scan, held, &out[0], 4, KEEP_ACCENT);
+  if (n < 1 || out[0] < (uint16)32 || out[0] == (uint16)127) { return 0; }
+  if (n == 1) { return (uint32)out[0]; }
+  if (out[0] < (uint16)0xD800 || out[0] >= (uint16)0xDC00) { return 0; }
+  return 0x10000 + (((uint32)out[0] - 0xD800) << 10) + ((uint32)out[1] - 0xDC00);
+}
+
+// what the key types without Ctrl and Alt, 0 when it comes as text
+fn letter_of(vk: int64, lparam: int64) -> uint32 {
+  var mods: int32 = cur_mods() & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT);
+  if (mods == 0) { return 0; }
+  var held: uint8[256];
+  mythic_w32_GetKeyboardState(&held[0]);
+  // both together are AltGr
+  var altgr: bool = mods == (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT);
+  if (altgr && typed_by(vk, lparam, &held[0]) != 0) { return 0; }
+  for vk_held: int32 in 17..19 { held[vk_held] = 0; }
+  for vk_held: int32 in 162..166 { held[vk_held] = 0; }
+  return typed_by(vk, lparam, &held[0]);
 }
 
 fn mouse_ev(w: MythicW32*, kind: int32, button: int32, lparam: int64) {
@@ -537,10 +592,13 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
     case 260: {  // WM_KEYDOWN / WM_SYSKEYDOWN
       modifier_key(w, wparam);
       var key: int32 = vk_to_key(wparam);
-      if (key != 0) {
+      var letter: uint32 = letter_of(wparam, lparam);
+      if (key != 0 || letter != 0) {
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_KEY_DOWN;
         ev.key = key;
+        ev.codepoint = letter;
+        ev.pad = on_pad(wparam, lparam);
         ev.mods = cur_mods();
         ev.repeat = ((lparam >> 30) & 1) != 0;
         push_ev(w, ev);
@@ -556,6 +614,7 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_KEY_UP;
         ev.key = key;
+        ev.pad = on_pad(wparam, lparam);
         ev.mods = cur_mods();
         push_ev(w, ev);
       }
@@ -1035,6 +1094,13 @@ fn w32_set_title(self: rawptr, s: uint8*, n: int64) {
   free(t);
 }
 
+// the button in the task bar flashes three times and stays marked
+fn w32_ask_attention(self: rawptr) {
+  var w: MythicW32* = (MythicW32*)self;
+  var f: W32Flash = { cb_size: (uint32)sizeof(W32Flash), hwnd: w->hwnd, flags: 2, count: 3 };
+  if (w->hwnd != 0) { mythic_w32_FlashWindowEx(&f); }
+}
+
 fn w32_set_cursor(self: rawptr, cursor: int32) {
   var w: MythicW32* = (MythicW32*)self;
   if (cursor < 0 || cursor > 7 || cursor == w->cursor_shape) { return; }
@@ -1199,6 +1265,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->getenv = &w32_getenv;
   p->watch = &w32_watch;
   p->watch_ready = &w32_watch_ready;
+  p->ask_attention = &w32_ask_attention;
   p->wake = &w32_wake;
   p->take_drop = &w32_take_drop;
   p->set_scale = &w32_set_scale;

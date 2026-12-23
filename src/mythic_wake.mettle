@@ -24,3 +24,21 @@ export fn mythic_watch_ready(ui: MythicUi*, handle: int64) -> bool {
   if (ui->plat->watch_ready == 0) { return false; }
   return ui->plat->watch_ready(ui->plat->self, handle);
 }
+
+/// runs a frame whenever the fd takes more bytes, for a long write that would block. stop it with
+/// mythic_unwatch_space once all is written, or the loop never sleeps. false on Windows
+export fn mythic_watch_space(ui: MythicUi*, handle: int64) -> bool {
+  if (ui->plat->watch_space == 0) { return false; }
+  return ui->plat->watch_space(ui->plat->self, handle, true);
+}
+
+/// call it before closing the handle
+export fn mythic_unwatch_space(ui: MythicUi*, handle: int64) {
+  if (ui->plat->watch_space != 0) { ui->plat->watch_space(ui->plat->self, handle, false); }
+}
+
+/// whether handle took bytes when this frame began. also true when its far end is closed
+export fn mythic_space_ready(ui: MythicUi*, handle: int64) -> bool {
+  if (ui->plat->space_ready == 0) { return false; }
+  return ui->plat->space_ready(ui->plat->self, handle);
+}

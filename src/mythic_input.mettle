@@ -53,8 +53,7 @@ fn scaled(p: MythicVec2, f: float32) -> MythicVec2 {
   return o;
 }
 
-fn key_push(ui: MythicUi*, key: int32, mods: int32, repeat: bool) {
-  var k: MythicKeyEvent = { key: key, mods: mods, repeat: repeat };
+fn key_push(ui: MythicUi*, k: MythicKeyEvent) {
   mythic_vec_push<MythicKeyEvent>(&ui->in.keys, k);
   ui->in.key_downs = ui->in.key_downs + 1;
 }
@@ -162,12 +161,14 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
       return true;
     }
     ui->alt_alone = false;
-    key_push(ui, ev->key, ev->mods, ev->repeat);
+    key_push(ui, {
+      key: ev->key, mods: ev->mods, repeat: ev->repeat, letter: ev->codepoint, pad: ev->pad
+    });
   } else if (k == MYTHIC_EV_KEY_UP) {
     ui->in.mods = ev->mods;
     if (ev->key == MYTHIC_KEY_ALT && ui->alt_alone) {
       ui->alt_alone = false;
-      key_push(ui, MYTHIC_KEY_ALT, 0, false);
+      key_push(ui, { key: MYTHIC_KEY_ALT });
     }
   } else if (k == MYTHIC_EV_TEXT) {
     if (must_follow(ui, 0, 0)) { return false; }
