@@ -176,10 +176,15 @@ export fn map_file(path: string, len: int64*) -> uint8* {
 
   CloseHandle(file);
 
+  if (data != 0) {
+    memory_region((rawptr)data, *len);    // for programs built with --safe
+  }
+
   return data;
 }
 
 export fn unmap_file(data: uint8*, len: int64) {
+  memory_region_end((rawptr)data);
   UnmapViewOfFile(data);
 }
 

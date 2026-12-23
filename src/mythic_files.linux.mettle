@@ -129,10 +129,17 @@ export fn map_file(path: string, len: int64*) -> uint8* {
   var at: int64 = syscall(9, 0, *len, 1, 2, fd, 0);     // mmap, read only and private
   syscall(3, fd);
 
-  return if (at > 0) (uint8*)at else (uint8*)0;
+  if (at <= 0) {
+    return 0;
+  }
+
+  memory_region((rawptr)at, *len);    // for programs built with --safe
+
+  return (uint8*)at;
 }
 
 export fn unmap_file(data: uint8*, len: int64) {
+  memory_region_end((rawptr)data);
   syscall(11, data, len);
 }
 

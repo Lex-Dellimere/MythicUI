@@ -54,6 +54,7 @@ export fn mythic_w32_clipboard_set(self: rawptr, bytes: uint8*, byte_count: int6
     return;
   }
 
+  memory_region((rawptr)copy, mythic_w32_GlobalSize(mem));    // for programs built with --safe
   var written: int64 = 0;
   i = 0;
 
@@ -77,6 +78,7 @@ export fn mythic_w32_clipboard_set(self: rawptr, bytes: uint8*, byte_count: int6
   }
 
   copy[written] = (uint16)0;
+  memory_region_end((rawptr)copy);
   mythic_w32_GlobalUnlock(mem);
 
   if (!open_clipboard(window)) {
@@ -126,6 +128,7 @@ export fn mythic_w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   }
 
   var units: int64 = mythic_w32_GlobalSize(mem) / 2;
+  memory_region((rawptr)src, units * 2);
   var count: int64 = 0;
 
   while (count < units && src[count] != (uint16)0) {
@@ -156,6 +159,7 @@ export fn mythic_w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   }
 
   text[written] = (uint8)0;
+  memory_region_end((rawptr)src);
   mythic_w32_GlobalUnlock(mem);
   mythic_w32_CloseClipboard();
 

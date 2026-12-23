@@ -45,6 +45,7 @@ export fn mythic_x11_image_shm_release(x11: MythicX11*) {
   mythic_x11_wr32(&request[0], 4, x11->shm_seg);
   mythic_x11_send_req(x11, &request[0], 8);
   mythic_x11_xsync(x11);
+  memory_region_end((rawptr)x11->shm_addr);
   syscall(67, x11->shm_addr);      // shmdt
   x11->shm_addr = 0;
   x11->px = (uint32*)0;
@@ -90,6 +91,7 @@ fn shm_create(x11: MythicX11*, pixel_width: int32, pixel_height: int32) -> bool 
 
   x11->shm_seg = seg;
   x11->shm_addr = addr;
+  memory_region((rawptr)addr, size);                 // for programs built with --safe
   x11->px = (uint32*)addr;
 
   return true;

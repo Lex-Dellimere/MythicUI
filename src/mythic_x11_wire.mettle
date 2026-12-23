@@ -609,7 +609,12 @@ export fn mythic_x11_read_property_of(
 
     *ptype = mythic_x11_rd32(reply, 8);
     var length: int64 = mythic_x11_rd32(reply, 16) * (mythic_x11_rd8(reply, 1) / 8);
-    mythic_x11_bytes_append(out, &cap, &reply[32], length);
+
+    // an empty property has a reply of 32 bytes
+    if (length > 0) {
+      mythic_x11_bytes_append(out, &cap, &reply[32], length);
+    }
+
     var after: int64 = mythic_x11_rd32(reply, 12);
     free(reply);
 
