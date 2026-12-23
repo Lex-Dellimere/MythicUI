@@ -3,6 +3,7 @@ import "mythic_types";
 import "mythic_utf8";
 import "mythic_ttf";
 import "mythic_fonts";
+import "mythic_text_breaks" as breaks;
 import "mythic_glyph";
 import "mythic_dl";
 
@@ -69,17 +70,10 @@ var g_mythic_text_items: MythicVec<TItem>;
 var g_mythic_text_lines: MythicVec<int32>;
 var g_mythic_text_lw: MythicVec<float32>;
 
-fn is_space(cp: uint32) -> bool {
-  return cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0;
-}
-fn is_break_after(cp: uint32) -> bool {
-  return is_space(cp) || cp == (uint32)45 || cp == (uint32)47 || cp == (uint32)0x2014;
-}
-
 // right edge of line [a, e), without '\n' and, with hang, trailing spaces
 fn line_right(it: TItem*, a: int32, e: int32, hang: bool) -> float32 {
   var k: int32 = e - 1;
-  while (k >= a && (it[k].g < 0 || (hang && is_space(it[k].cp)))) { k = k - 1; }
+  while (k >= a && (it[k].g < 0 || (hang && breaks.is_space(it[k].cp)))) { k = k - 1; }
   if (k < a) { return 0.0; }
   return it[k].x + it[k].adv;
 }
@@ -142,7 +136,10 @@ fn build(
     var at: int64 = i;
     i = mythic_utf8_decode(s, len, i, &cp);
     var next_font: int32 = run_font(runs, nruns, &run_at, at, spec.font);
-    if (cp != (uint32)10 && cp != (uint32)9) { next_font = mythic_fonts_pick(f, next_font, cp); }
+    var unseen: bool = breaks.is_unseen(cp);
+    if (cp != (uint32)10 && cp != (uint32)9 && !unseen) {
+      next_font = mythic_fonts_pick(f, next_font, cp);
+    }
     if (next_font != spec.font) { mixed = true; }
     if (next_font != font) {
       font = next_font;
@@ -171,9 +168,10 @@ fn build(
       continue;
     }
     var g: int32 = mythic_ttf_glyph_index(t, cp);
-    if (cp == (uint32)9) { g = mythic_ttf_glyph_index(t, 32); }
+    if (cp == (uint32)9 || unseen) { g = mythic_ttf_glyph_index(t, 32); }
     if (prev >= 0) { e->kern = (float32)mythic_ttf_kern(t, prev, g) * sc; }
     var adv: float32 = (float32)mythic_ttf_advance(t, g) * sc;
+    if (unseen) { adv = 0.0; }
     if (tabular && cp >= (uint32)48 && cp <= (uint32)57) {
       e->dx = (fig_adv - adv) * 0.5;
       adv = fig_adv;
@@ -181,11 +179,13 @@ fn build(
     e->g = g;
     e->adv = adv;
     pen = pen + e->kern;
-    if (is_space(cp)) {
+    var alone: bool = breaks.is_unspaced(cp);
+    if (alone || breaks.is_space(cp)) {
       if (word_x >= 0.0) {
         min_w = mythic_maxf(min_w, pen - tr - word_x);
         word_x = -1.0;
       }
+      if (alone) { min_w = mythic_maxf(min_w, adv); }
     } else if (word_x < 0.0) { word_x = pen; }
     pen = pen + adv + tr;
     prev = g;
@@ -216,7 +216,7 @@ fn build(
     var gx: float32 = x;
     if (j > a) { gx = gx + e2->kern; }
     if (e2->cp == (uint32)9) { e2->adv = tab_advance(gx, tab_stop); }
-    if (wrap && j > a && !is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
+    if (wrap && j > a && !breaks.is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
       var na: int32 = j;
       if (brk > a && brk <= j) { na = brk; }
       a = na;
@@ -229,7 +229,8 @@ fn build(
     }
     e2->x = gx;
     x = gx + e2->adv + tr;
-    if (is_break_after(e2->cp)) { brk = j + 1; }
+    var next: uint32 = if (j + 1 < n) it[j + 1].cp else (uint32)32;
+    if (breaks.may_end_between(e2->cp, next)) { brk = j + 1; }
     j = j + 1;
   }
   ls[nl] = n;
@@ -278,7 +279,7 @@ fn build(
         if (rr + tr + ell_adv <= maxw + 0.001) { break; }
         cut = cut - 1;
       }
-      while (cut > la && is_space(it[cut - 1].cp)) { cut = cut - 1; }
+      while (cut > la && breaks.is_space(it[cut - 1].cp)) { cut = cut - 1; }
       add_ell = true;
       lw = line_right(it, la, cut, true);
       if (cut > la) { lw = lw + tr; }

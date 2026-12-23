@@ -32,7 +32,7 @@ export struct MythicGlyphCache {
   live_pages: int32;                 // pages in use, with spare buffers kept for reuse
   gen: int32;
   acc: MythicAccum;
-  outline: MythicTtfOutline;
+  outline: MythicOutline;
 }
 
 export fn mythic_glyph_key(font: int32, glyph: int32, size_q: int32, xbin: int32) -> uint64 {
@@ -96,7 +96,7 @@ fn atlas_alloc(
 }
 
 fn emit_contour(c: MythicGlyphCache*, s: int64, e: int64, sc: float32, ox: float32, oy: float32) {
-  var pts: MythicTtfPt* = c->outline.pts.data;
+  var pts: MythicOutlinePt* = c->outline.pts.data;
   var a: MythicAccum* = &c->acc;
   var n: int64 = e - s + 1;
   if (n < 2) { return; }
@@ -204,7 +204,7 @@ export fn mythic_glyph_get(
   var hit: MythicGlyphEntry* = mythic_map_get<MythicGlyphEntry>(&c->map, key, false);
   if (hit != 0) { return hit; }
   var ent: MythicGlyphEntry;
-  mythic_vec_clear<MythicTtfPt>(&c->outline.pts);
+  mythic_vec_clear<MythicOutlinePt>(&c->outline.pts);
   mythic_vec_clear<int32>(&c->outline.ends);
   mythic_ttf_outline(t, glyph, &c->outline);
   var np: int64 = c->outline.pts.len;
@@ -216,7 +216,7 @@ export fn mythic_glyph_get(
     var mxx: float32 = -1.0e9;
     var mxy: float32 = -1.0e9;
     for k: int64 in 0..np {
-      var p: MythicTtfPt = c->outline.pts.data[k];
+      var p: MythicOutlinePt = c->outline.pts.data[k];
       if (p.x < mnx) {
         mnx = p.x;
       }
@@ -289,7 +289,7 @@ export fn mythic_glyph_cache_free(c: MythicGlyphCache*) {
   if (c->acc.acc != 0) { free((rawptr)c->acc.acc); }
   c->acc.acc = 0;
   c->acc.cap = 0;
-  mythic_vec_free<MythicTtfPt>(&c->outline.pts);
+  mythic_vec_free<MythicOutlinePt>(&c->outline.pts);
   mythic_vec_free<int32>(&c->outline.ends);
   c->live_pages = 0;
 }

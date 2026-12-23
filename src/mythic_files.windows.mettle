@@ -9,6 +9,33 @@ extern fn FindNextFileW(find: int64, data: uint8*) -> int32 = "FindNextFileW";
 extern fn FindClose(find: int64) -> int32 = "FindClose";
 extern fn GetFileAttributesW(path: uint16*) -> uint32 = "GetFileAttributesW";
 extern fn GetCurrentDirectoryW(n: uint32, out: uint16*) -> uint32 = "GetCurrentDirectoryW";
+extern fn CreateFileW(
+  path: uint16*,
+  access: uint32,
+  share: uint32,
+  security: rawptr,
+  how: uint32,
+  flags: uint32,
+  template: int64
+) -> int64 = "CreateFileW";
+extern fn GetFileSizeEx(file: int64, size: int64*) -> int32 = "GetFileSizeEx";
+extern fn CreateFileMappingW(
+  file: int64,
+  security: rawptr,
+  protect: uint32,
+  high: uint32,
+  low: uint32,
+  name: uint16*
+) -> int64 = "CreateFileMappingW";
+extern fn MapViewOfFile(
+  mapping: int64,
+  access: uint32,
+  high: uint32,
+  low: uint32,
+  size: int64
+) -> uint8* = "MapViewOfFile";
+extern fn UnmapViewOfFile(at: uint8*) -> int32 = "UnmapViewOfFile";
+extern fn CloseHandle(handle: int64) -> int32 = "CloseHandle";
 extern fn wfopen(path: uint16*, mode: uint16*) -> cstring = "_wfopen";
 
 const HIDDEN: uint32 = 2;
@@ -89,6 +116,26 @@ export fn root_length(path: string) -> int64 {
   }
   return i;
 }
+
+/// the bytes of a file, read by the system as they are used. 0 when it cannot be opened
+export fn map_file(path: string, len: int64*) -> uint8* {
+  var p: uint16* = utf16.from_utf8((uint8*)path.chars, path.length);
+  // GENERIC_READ, shared, OPEN_EXISTING
+  var file: int64 = CreateFileW(p, 0x80000000, 7, (rawptr)0, 3, 0, 0);
+  free(p);
+  if (file == -1) { return 0; }
+  var data: uint8* = 0;
+  GetFileSizeEx(file, len);
+  var mapping: int64 = CreateFileMappingW(file, (rawptr)0, 2, 0, 0, (uint16*)0);
+  if (mapping != 0) {
+    data = MapViewOfFile(mapping, 4, 0, 0, 0);
+    CloseHandle(mapping);
+  }
+  CloseHandle(file);
+  return data;
+}
+
+export fn unmap_file(data: uint8*, len: int64) { UnmapViewOfFile(data); }
 
 export fn open_read(path: string) -> cstring {
   var p: uint16* = utf16.from_utf8((uint8*)path.chars, path.length);

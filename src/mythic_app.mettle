@@ -310,6 +310,7 @@ fn app_create_on(
   app->plat = plat;
   app->headless = headless;
   app->fonts = mythic_fonts_create();
+  app->fonts->system.on = !headless;
   app->images = mythic_images_create();
   var ui: MythicUi* = mythic_ctx_create(plat, app->fonts, app->images, &app->dl);
   app->ui = ui;
@@ -393,6 +394,7 @@ fn run_frame(
     arena: ui->arena
   };
   mythic_lay_paint(ui, &painter);
+  if (mythic_fonts_busy(app->fonts)) { mythic_request_frame_in(ui, 1); }
   var n: int32 = 0;
   var skip: bool = app->hidden;               // draw nothing, then all of it once visible
   app->hidden_skipped = skip;

@@ -85,6 +85,20 @@ export fn is_absolute(path: string) -> bool {
 /// length of the part of an absolute path that has no parent
 export fn root_length(path: string) -> int64 { return 1; }
 
+/// the bytes of a file, read by the system as they are used. 0 when it cannot be opened
+export fn map_file(path: string, len: int64*) -> uint8* {
+  var p: uint8* = c_path(path);
+  var fd: int64 = syscall(2, p, O_CLOEXEC, 0);
+  free(p);
+  if (fd < 0) { return 0; }
+  *len = syscall(8, fd, 0, 2);                          // lseek to the end
+  var at: int64 = syscall(9, 0, *len, 1, 2, fd, 0);     // mmap, read only and private
+  syscall(3, fd);
+  return if (at > 0) (uint8*)at else (uint8*)0;
+}
+
+export fn unmap_file(data: uint8*, len: int64) { syscall(11, data, len); }
+
 export fn open_read(path: string) -> cstring {
   var p: uint8* = c_path(path);
   var fp: cstring = fopen((cstring)p, "rb");
