@@ -1,0 +1,88 @@
+// the window's scale: what sets it, and what changes with it
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire" as wire;
+import "mythic_x11_connect" as connect;
+import "mythic_x11_monitors" as monitors;
+
+const MIN_SIZE: int64 = 16;
+const MAX_SIZE: int64 = 32;
+
+export fn device_px(x: MythicX11*, logical: int32) -> int32 {
+  return mythic_maxi(1, (int32)((float32)logical * x->scale + 0.5));
+}
+
+// MYTHIC_SCALE, else the desktop's Xft.dpi. 0 without either
+fn configured(x: MythicX11*) -> float32 {
+  var scale: float32 = connect.read_xft_dpi(x) / 96.0;
+  var text: MythicBytes;
+  if (connect.env_str("MYTHIC_SCALE", &text)) {
+    var f: float32 = connect.parse_float(text.data, text.len);
+    if (f > 0.0) { scale = f; }
+    free(text.data);
+  }
+  return if (scale > 0.0) mythic_clampf(scale, 0.5, 8.0) else 0.0;
+}
+
+/// picks the scale the window opens with
+export fn start(x: MythicX11*, desc: MythicWindowDesc*) {
+  var s: MythicX11Sizing* = &x->sizing;
+  s->min_width = desc->min_width;
+  s->min_height = desc->min_height;
+  s->resizable = desc->resizable;
+  s->configured = configured(x);
+  x->scale = s->configured;
+  if (x->scale == 0.0) {
+    monitors.init(x);
+    x->scale = monitors.scale_here(x);
+  }
+  if (x->scale == 0.0) { x->scale = 1.0; }
+}
+
+/// tells the window manager the smallest size
+export fn set_size_hints(x: MythicX11*) {
+  var s: MythicX11Sizing* = &x->sizing;
+  var hints: uint8[72];
+  wire.zero(&hints[0], 72);
+  if (s->resizable) {
+    wire.wr32(&hints[0], 0, MIN_SIZE);
+    wire.wr32(&hints[0], 20, (int64)device_px(x, s->min_width));
+    wire.wr32(&hints[0], 24, (int64)device_px(x, s->min_height));
+  } else {
+    wire.wr32(&hints[0], 0, MIN_SIZE | MAX_SIZE);
+    wire.wr32(&hints[0], 20, (int64)x->win_w);
+    wire.wr32(&hints[0], 24, (int64)x->win_h);
+    wire.wr32(&hints[0], 28, (int64)x->win_w);
+    wire.wr32(&hints[0], 32, (int64)x->win_h);
+  }
+  wire.change_property(x, 40, 41, 32, &hints[0], 72);   // WM_NORMAL_HINTS, WM_SIZE_HINTS
+}
+
+fn apply(x: MythicX11*, scale: float32) {
+  if (scale <= 0.0 || scale == x->scale) { return; }
+  x->scale = scale;
+  set_size_hints(x);
+  var ev: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: scale };
+  wire.push_ev(x, ev);
+}
+
+/// after the window or a monitor moved. it waits for replies, so only the wait loop calls it.
+/// true when it asked the server
+export fn follow(x: MythicX11*) -> bool {
+  var s: MythicX11Sizing* = &x->sizing;
+  if (!s->moved || s->asked > 0.0 || x->monitors.major == 0) { return false; }
+  s->moved = false;
+  apply(x, monitors.scale_here(x));
+  return true;
+}
+
+/// what mythic_set_scale asks for. 0 goes back to the scale from outside the program
+export fn set(self: rawptr, scale: float32) {
+  var x: MythicX11* = (MythicX11*)self;
+  if (!x->opened || x->dead) { return; }
+  x->sizing.asked = scale;
+  x->sizing.moved = true;
+  apply(x, if (scale > 0.0) scale else x->sizing.configured);
+}

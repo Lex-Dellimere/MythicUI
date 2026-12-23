@@ -17,6 +17,7 @@ struct App {
   progress: float32;
   builds: int32;
   settings_page: int32; // 0 general, 1 notifications, 2 about
+  text_size: int32;     // 0 fits the monitor, else a fixed scale
   name: MythicTextBuf;
   version: MythicTextBuf;
   output: MythicTextBuf;
@@ -167,6 +168,11 @@ fn settings_card(ui: MythicUi*, app: App*) {
         { min: 0.0, max: 1.0, step: 0.05, width: mythic_grow() }
       );
       mythic_switch(ui, "Save on build", &app->autosave);
+      var sizes: string[5] = ["Fits the monitor", "100%", "125%", "150%", "200%"];
+      var scales: float32[5] = [0.0, 1.0, 1.25, 1.5, 2.0];
+      if (mythic_select(ui, "Text size", sizes, 5, &app->text_size)) {
+        mythic_set_scale(ui, scales[app->text_size]);
+      }
     } else if (app->settings_page == 1) {
       mythic_switch(ui, "Desktop notifications", &app->notify);
       mythic_label_ex(

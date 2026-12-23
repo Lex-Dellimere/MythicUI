@@ -363,6 +363,7 @@ export struct MythicUi {
   wheel_taker: uint64;                    // the claiming node under the pointer
   drop_over: bool;                        // files are held over the window
   title_hash: uint64;                     // of the title last set
+  scale_asked: float32;                   // by the program, 0 for the platform's own
   files: rawptr;                          // the open file dialog, 0 for none
   mythic_files_free_cb: fn(rawptr) -> void;
   trace: bool;                            // MYTHIC_TRACE=1

@@ -214,7 +214,8 @@ export struct MythicW32 {
   min_w: int32;
   min_h: int32;
   p_get_dpi_for_window: int64;
-  scale_forced: bool;
+  env_scale: float32;                // MYTHIC_SCALE, 0 without
+  asked_scale: float32;              // by the program, 0 for none
   // logical min size, re-scaled on WM_DPICHANGED
   min_lw: int32;
   min_lh: int32;
@@ -604,17 +605,11 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
     }
     case 736: {  // WM_DPICHANGED: report the new scale first, then apply the suggested rect
       var ndpi: int32 = lo16(wparam);
-      if (w->scale_forced || ndpi <= 0) { return 0; }   // MYTHIC_SCALE pins the scale and size
+      if (ndpi <= 0) { return 0; }
       w->dpi = ndpi;
-      w->scale = (float32)ndpi / 96.0;
-      w->min_w = (int32)((float32)w->min_lw * w->scale + 0.5);
-      w->min_h = (int32)((float32)w->min_lh * w->scale + 0.5);
-      if (!w->creating) {
-        var ev: MythicEvent;
-        ev.kind = MYTHIC_EV_SCALE;
-        ev.scale = w->scale;
-        push_ev(w, ev);
-      }
+      // a scale from MYTHIC_SCALE or the program keeps the size too
+      if (w->env_scale > 0.0 || w->asked_scale > 0.0) { return 0; }
+      use_scale(w, (float32)ndpi / 96.0);
       var r: W32Rect* = (W32Rect*)lparam;
       mythic_w32_SetWindowPos(
         hwnd,
@@ -640,6 +635,24 @@ fn w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64
     default: { }
   }
   return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+fn use_scale(w: MythicW32*, scale: float32) {
+  var changed: bool = w->scale != scale;
+  w->scale = scale;
+  w->min_w = (int32)((float32)w->min_lw * scale + 0.5);
+  w->min_h = (int32)((float32)w->min_lh * scale + 0.5);
+  if (!changed || w->creating) { return; }
+  var ev: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: scale };
+  push_ev(w, ev);
+}
+
+fn w32_set_scale(self: rawptr, scale: float32) {
+  var w: MythicW32* = (MythicW32*)self;
+  w->asked_scale = scale;
+  if (scale > 0.0) { use_scale(w, scale); }
+  else if (w->env_scale > 0.0) { use_scale(w, w->env_scale); }
+  else { use_scale(w, (float32)w->dpi / 96.0); }
 }
 
 fn system_dpi() -> int32 {
@@ -713,14 +726,12 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   w->cursors[6] = mythic_w32_LoadCursorW(0, 32648);   // IDC_NO
   w->cursors[7] = mythic_w32_LoadCursorW(0, 32514);   // IDC_WAIT
 
+  w->creating = true;
   w->dpi = system_dpi();
-  w->scale = (float32)w->dpi / 96.0;
-  var forced: float32 = 0.0;
-  var have_forced: bool = env_scale(&forced);
-  if (have_forced) { w->scale = forced; }
-  w->scale_forced = have_forced;
   w->min_lw = desc->min_width;
   w->min_lh = desc->min_height;
+  env_scale(&w->env_scale);
+  w32_set_scale(self, 0.0);
 
   var cname: string = "MythicWindow";
   var cls: uint16* = utf16.from_utf8(cname.chars, (int64)cname.length);
@@ -741,13 +752,10 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   if (w->gl) { w->style = w->style | (uint32)0x06000000; }            // CLIPCHILDREN | CLIPSIBLINGS
   var cw: int32 = (int32)((float32)desc->width * w->scale + 0.5);
   var ch: int32 = (int32)((float32)desc->height * w->scale + 0.5);
-  w->min_w = (int32)((float32)desc->min_width * w->scale + 0.5);
-  w->min_h = (int32)((float32)desc->min_height * w->scale + 0.5);
   var ow: int32 = 0;
   var oh: int32 = 0;
   outer_size(w, cw, ch, &ow, &oh);
   var title: uint16* = utf16.from_utf8(desc->title, desc->title_len);
-  w->creating = true;
   w->opened = true;
   w->hwnd = mythic_w32_CreateWindowExW(
     0,
@@ -770,16 +778,14 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
     return 1;
   }
   accept_files(w);
-  if (w->p_get_dpi_for_window != 0 && !have_forced) {
+  if (w->p_get_dpi_for_window != 0) {
     var gd: fn(int64) -> uint32 = (fn(int64) -> uint32)w->p_get_dpi_for_window;
     var wd: int32 = (int32)gd(w->hwnd);
     if (wd > 0 && wd != w->dpi) {
       w->dpi = wd;
-      w->scale = (float32)wd / 96.0;
+      w32_set_scale(self, 0.0);
       cw = (int32)((float32)desc->width * w->scale + 0.5);
       ch = (int32)((float32)desc->height * w->scale + 0.5);
-      w->min_w = (int32)((float32)desc->min_width * w->scale + 0.5);
-      w->min_h = (int32)((float32)desc->min_height * w->scale + 0.5);
       outer_size(w, cw, ch, &ow, &oh);
       mythic_w32_SetWindowPos(w->hwnd, 0, 0, 0, ow, oh, 0x16);   // NOMOVE|NOZORDER|NOACTIVATE
     }
@@ -1180,6 +1186,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->watch_ready = &w32_watch_ready;
   p->wake = &w32_wake;
   p->take_drop = &w32_take_drop;
+  p->set_scale = &w32_set_scale;
   return p;
 }
 

@@ -15,11 +15,15 @@ fn mythic_renderer(ui: MythicUi*) -> int32
 fn mythic_frame_ms(ui: MythicUi*) -> float32
 fn mythic_set_theme(ui: MythicUi*, t: MythicTheme)
 fn mythic_set_title(ui: MythicUi*, title: string)
+fn mythic_scale(ui: MythicUi*) -> float32
+fn mythic_set_scale(ui: MythicUi*, scale: float32)
 ```
 
 `mythic_run` opens a window, calls your frame function until the window closes and returns the exit code. `mythic_quit` ends the loop after this frame. `mythic_renderer` returns `MYTHIC_RENDERER_GL` or `MYTHIC_RENDERER_CPU`, and `mythic_frame_ms` gives the milliseconds the last drawn frame took. `mythic_set_theme` switches the base theme, for example to `mythic_theme_dark()`. `mythic_set_title` changes the title of the window and may be called every frame.
 
 OpenGL draws when a graphics card does the work, and the CPU renderer otherwise. To pick a renderer, set `renderer: MYTHIC_RENDERER_CPU` in the app description, or `MYTHIC_RENDERER=cpu` or `gl` in the environment.
+
+`mythic_scale` is the number of screen pixels per logical pixel. It comes from the monitor the window is on and changes when the window moves to a monitor of another density. On Linux it is 1 at up to about 120 dpi and grows in quarters up to 3. `Xft.dpi` in the X resources goes before the monitor, and `MYTHIC_SCALE` in the environment goes before both. `mythic_set_scale` sets it from the program, between 0.5 and 8, from the next frame on. The window keeps its size, so a larger scale shows less at once. With 0 the monitor decides again. It may be called every frame.
 
 ## Layout
 

@@ -50,6 +50,30 @@ export struct MythicX11Drag {
   a_files: int64;
 }
 
+export struct MythicX11Monitor {
+  x: int64;            // root px
+  y: int64;
+  w: int64;
+  h: int64;
+  scale: float32;
+}
+
+export struct MythicX11Monitors {
+  major: int64;        // RandR opcode, 0 without RandR 1.5 or with a configured scale
+  list: MythicX11Monitor[16];
+  n: int32;
+  changed: bool;       // the list is out of date
+}
+
+export struct MythicX11Sizing {
+  min_width: int32;    // logical px
+  min_height: int32;
+  resizable: bool;
+  configured: float32; // from MYTHIC_SCALE or Xft.dpi, 0 follows the monitor
+  asked: float32;      // by the program, 0 for none
+  moved: bool;         // the window may be on another monitor
+}
+
 export struct MythicX11 {
   plat: MythicPlatform;
   fd: int32;
@@ -131,6 +155,8 @@ export struct MythicX11 {
   asked_sel: int64;                   // selection a paste or drop waits for
   drag: MythicX11Drag;
   scroll: MythicX11Scroll;
+  monitors: MythicX11Monitors;
+  sizing: MythicX11Sizing;
   mods: int32;                        // of the newest pointer event
   own_time: int64;
   last_reader: int64;                 // window that asked last, it may be gone by our answer

@@ -267,6 +267,14 @@ export fn mythic_renderer(ui: MythicUi*) -> int32 { return ui->renderer; }
 export fn mythic_frame_ms(ui: MythicUi*) -> float32 { return ui->frame_ms; }
 export fn mythic_time_us(ui: MythicUi*) -> int64 { return ui->time_us; }
 export fn mythic_scale(ui: MythicUi*) -> float32 { return ui->scale; }
+/// 0.5 to 8 device px per logical px from the next frame on, or 0 for the monitor's own scale.
+/// the window keeps its size. calling it every frame costs nothing while the scale stays the same
+export fn mythic_set_scale(ui: MythicUi*, scale: float32) {
+  var asked: float32 = if (scale > 0.0) mythic_clampf(scale, 0.5, 8.0) else 0.0;
+  if (ui->plat == 0 || ui->plat->set_scale == 0 || asked == ui->scale_asked) { return; }
+  ui->scale_asked = asked;
+  ui->plat->set_scale(ui->plat->self, asked);
+}
 /// logical px
 export fn mythic_window_size(ui: MythicUi*) -> MythicVec2 { return ui->size; }
 /// the loop wakes at the earliest request

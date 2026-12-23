@@ -290,4 +290,5 @@ export struct MythicPlatform {
   // dropped paths, each ended by a zero byte. the caller frees them, may be 0
   take_drop: fn(rawptr, MythicBytes*) -> bool;
   clipboard_failed: fn(rawptr) -> bool;                     // the last get gave up, may be 0
+  set_scale: fn(rawptr, float32) -> void;                   // 0 for the platform's own, may be 0
 }

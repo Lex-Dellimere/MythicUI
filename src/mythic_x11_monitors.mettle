@@ -1,0 +1,145 @@
+// the monitors of the desktop, from RandR, and the scale that fits each one
+import "std/mem";
+import "mythic_base";
+import "mythic_x11_state";
+import "mythic_x11_wire" as wire;
+
+const QUERY_VERSION: int64 = 0;
+const GET_MONITORS: int64 = 42;
+const STRUCTURE_EVENTS: int64 = 0x20000;
+const MOST: int64 = 16;
+
+// desktop monitors have 90 to 110 dpi and are read at scale 1
+const PLAIN_DPI: float32 = 110.0;
+
+// a television or projector gives the shape of its picture as if it were its size
+fn only_shape(mm_w: int64, mm_h: int64) -> bool {
+  if (mm_w == 160) { return mm_h == 90 || mm_h == 100; }
+  return mm_w == 16 && (mm_h == 9 || mm_h == 10);
+}
+
+/// 1 to 3 in quarters, 1 for a monitor that does not know its size
+export fn scale_for(w: int64, h: int64, mm_w: int64, mm_h: int64) -> float32 {
+  if (mm_w <= 0 || mm_h <= 0 || only_shape(mm_w, mm_h)) { return 1.0; }
+  var dpi: float32 = (float32)(w + h) * 25.4 / (float32)(mm_w + mm_h);
+  return mythic_clampf(mythic_roundf(dpi / PLAIN_DPI * 4.0) / 4.0, 1.0, 3.0);
+}
+
+/// takes the monitors out of an RRGetMonitors reply
+export fn read_list(m: MythicX11Monitors*, p: uint8*) {
+  m->n = 0;
+  var at: int64 = 32;
+  for i: int64 in 0..wire.rd32(p, 12) {
+    if (i == MOST) { return; }
+    var o: MythicX11Monitor* = &m->list[i];
+    o->x = wire.rds16(p, at + 8);
+    o->y = wire.rds16(p, at + 10);
+    o->w = wire.rd16(p, at + 12);
+    o->h = wire.rd16(p, at + 14);
+    o->scale = scale_for(o->w, o->h, wire.rd32(p, at + 16), wire.rd32(p, at + 20));
+    m->n = m->n + 1;
+    at = at + 24 + wire.rd16(p, at + 6) * 4;
+  }
+}
+
+fn load(x: MythicX11*) {
+  var r: uint8[12];
+  wire.zero(&r[0], 12);
+  wire.wr8(&r[0], 0, x->monitors.major);
+  wire.wr8(&r[0], 1, GET_MONITORS);
+  wire.wr16(&r[0], 2, 3);
+  wire.wr32(&r[0], 4, x->root);
+  wire.wr8(&r[0], 8, 1);             // only those that are on
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 12));
+  if (p == 0) { return; }
+  read_list(&x->monitors, p);
+  free(p);
+}
+
+export fn init(x: MythicX11*) {
+  var m: MythicX11Monitors* = &x->monitors;
+  var first: int64 = 0;
+  m->major = wire.query_extension(x, "RANDR", &first);
+  if (m->major == 0) { return; }
+  var r: uint8[12];
+  wire.wr8(&r[0], 0, m->major);
+  wire.wr8(&r[0], 1, QUERY_VERSION);
+  wire.wr16(&r[0], 2, 3);
+  wire.wr32(&r[0], 4, 1);
+  wire.wr32(&r[0], 8, 5);
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 12));
+  // the list of monitors came with 1.5
+  if (p == 0 || (wire.rd32(p, 8) == 1 && wire.rd32(p, 12) < 5)) { m->major = 0; }
+  if (p != 0) { free(p); }
+  if (m->major == 0) { return; }
+  // the root is told of every change of the monitors, also of one RandR sends no event for
+  wire.select_events(x, x->root, STRUCTURE_EVENTS);
+  load(x);
+}
+
+fn overlap(a: int64, a_len: int64, b: int64, b_len: int64) -> int64 {
+  var from: int64 = if (a > b) a else b;
+  var to: int64 = if (a + a_len < b + b_len) a + a_len else b + b_len;
+  return if (to > from) to - from else 0;
+}
+
+/// the monitor with the largest part of this rect in root px, or -1
+export fn holding(m: MythicX11Monitors*, x: int64, y: int64, w: int64, h: int64) -> int32 {
+  var best: int32 = -1;
+  var most: int64 = 0;
+  for i: int32 in 0..m->n {
+    var o: MythicX11Monitor* = &m->list[i];
+    var area: int64 = overlap(x, w, o->x, o->w) * overlap(y, h, o->y, o->h);
+    if (area > most) {
+      most = area;
+      best = i;
+    }
+  }
+  return best;
+}
+
+fn all_alike(m: MythicX11Monitors*) -> bool {
+  for i: int32 in 1..m->n { if (m->list[i].scale != m->list[0].scale) { return false; } }
+  return true;
+}
+
+// where the pointer is, as a rect of one px
+fn at_pointer(x: MythicX11*) -> int32 {
+  var r: uint8[8];
+  wire.wr8(&r[0], 0, 38);            // QueryPointer
+  wire.wr8(&r[0], 1, 0);
+  wire.wr16(&r[0], 2, 2);
+  wire.wr32(&r[0], 4, x->root);
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 8));
+  if (p == 0) { return -1; }
+  var on: int32 = holding(&x->monitors, wire.rds16(p, 16), wire.rds16(p, 18), 1, 1);
+  free(p);
+  return on;
+}
+
+fn at_window(x: MythicX11*) -> int32 {
+  var r: uint8[16];
+  wire.zero(&r[0], 16);
+  wire.wr8(&r[0], 0, 40);            // TranslateCoordinates
+  wire.wr16(&r[0], 2, 4);
+  wire.wr32(&r[0], 4, x->win);
+  wire.wr32(&r[0], 8, x->root);
+  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 16));
+  if (p == 0) { return -1; }
+  var left: int64 = wire.rds16(p, 12);
+  var top: int64 = wire.rds16(p, 14);
+  free(p);
+  return holding(&x->monitors, left, top, (int64)x->win_w, (int64)x->win_h);
+}
+
+/// the scale of the window's monitor, or before it opens of the pointer's, where window managers
+/// put new windows. 0 when it is on none
+export fn scale_here(x: MythicX11*) -> float32 {
+  var m: MythicX11Monitors* = &x->monitors;
+  if (m->changed) { load(x); }
+  m->changed = false;
+  if (m->n == 0) { return 0.0; }
+  if (all_alike(m)) { return m->list[0].scale; }
+  var on: int32 = if (x->win == 0) at_pointer(x) else at_window(x);
+  return if (on < 0) 0.0 else m->list[on].scale;
+}

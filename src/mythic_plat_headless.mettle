@@ -173,6 +173,15 @@ fn hl_set_cursor(self: rawptr, cursor: int32) {
   hl->cursor = cursor;
 }
 
+fn hl_set_scale(self: rawptr, scale: float32) {
+  var hl: MythicHeadless* = (MythicHeadless*)self;
+  var ev: MythicEvent = {
+    kind: MYTHIC_EV_SCALE,
+    scale: if (scale > 0.0) scale else hl->scale
+  };
+  hl_push(hl, ev);
+}
+
 fn hl_clipboard_set(self: rawptr, s: uint8*, n: int64) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   hl_copy(&hl->clip, s, n);
@@ -213,6 +222,7 @@ export fn mythic_plat_headless_create(w: int32, h: int32, scale: float32) -> Myt
   p->watch_ready = &hl_watch_ready;
   p->wake = &hl_wake;
   p->take_drop = &hl_take_drop;
+  p->set_scale = &hl_set_scale;
   return p;
 }
 

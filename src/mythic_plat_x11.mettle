@@ -14,6 +14,7 @@ import "mythic_x11_clip_save" as clip_save;
 import "mythic_x11_drop" as drop;
 import "mythic_x11_touchpad" as touchpad;
 import "mythic_x11_image" as image;
+import "mythic_x11_scale" as scale;
 
 // keys, buttons, crossing, motion, expose, visibility, structure, focus, property
 const X_EVENT_MASK = 6520959;
@@ -175,6 +176,8 @@ fn translate(x: MythicX11*, e: uint8*) {
     case 18: { if (wire.rd32(e, 8) == x->win) { x->mapped = false; } }
     case 19: { if (wire.rd32(e, 8) == x->win) { x->mapped = true; } }
     case 22: {
+      x->sizing.moved = true;
+      if (wire.rd32(e, 4) == x->root) { x->monitors.changed = true; }
       if (wire.rd32(e, 4) == x->win) {
         var nw: int32 = (int32)wire.rd16(e, 20);
         var nh: int32 = (int32)wire.rd16(e, 22);
@@ -262,23 +265,9 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var x: MythicX11* = (MythicX11*)self;
   if (!x11_connect_once(x)) { return 1; }
   x->wake_fd = syscall(290, 0, 2048 | 524288);   // eventfd2(EFD_NONBLOCK|EFD_CLOEXEC)
-  // MYTHIC_SCALE overrides Xft.dpi / 96, which defaults to 1.0
-  var scale: float32 = 1.0;
-  var dpi: float32 = connect.read_xft_dpi(x);
-  if (dpi > 0.0) { scale = dpi / 96.0; }
-  var sv: MythicBytes;
-  if (connect.env_str("MYTHIC_SCALE", &sv)) {
-    var f: float32 = connect.parse_float(sv.data, sv.len);
-    if (f > 0.0) { scale = f; }
-    free(sv.data);
-  }
-  if (scale < 0.5) { scale = 0.5; }
-  if (scale > 8.0) { scale = 8.0; }
-  x->scale = scale;
-  var w: int32 = (int32)((float32)desc->width * scale + 0.5);
-  var h: int32 = (int32)((float32)desc->height * scale + 0.5);
-  if (w < 1) { w = 1; }
-  if (h < 1) { h = 1; }
+  scale.start(x, desc);
+  var w: int32 = scale.device_px(x, desc->width);
+  var h: int32 = scale.device_px(x, desc->height);
   x->win_w = w;
   x->win_h = h;
 
@@ -357,24 +346,7 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   wire.wr32(&d[0], 0, x->a_delete);
   wire.change_property(x, x->a_protocols, 4, 32, &d[0], 4);  // WM_PROTOCOLS = [WM_DELETE_WINDOW]
   drop.announce(x);
-  var hints: uint8[72];
-  wire.zero(&hints[0], 72);
-  var flags: int64 = 16;                                // PMinSize
-  var minw: int64 = (int64)((float32)desc->min_width * scale + 0.5);
-  var minh: int64 = (int64)((float32)desc->min_height * scale + 0.5);
-  if (minw < 1) { minw = 1; }
-  if (minh < 1) { minh = 1; }
-  wire.wr32(&hints[0], 20, minw);
-  wire.wr32(&hints[0], 24, minh);
-  if (!desc->resizable) {
-    flags = flags | 32;                                 // PMaxSize
-    wire.wr32(&hints[0], 20, (int64)w);
-    wire.wr32(&hints[0], 24, (int64)h);
-    wire.wr32(&hints[0], 28, (int64)w);
-    wire.wr32(&hints[0], 32, (int64)h);
-  }
-  wire.wr32(&hints[0], 0, flags);
-  wire.change_property(x, 40, 41, 32, &hints[0], 72);        // WM_NORMAL_HINTS, WM_SIZE_HINTS
+  scale.set_size_hints(x);
 
   x->gc = wire.new_id(x);
   var g: uint8[20];
@@ -414,7 +386,7 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   x11_set_cursor((rawptr)x, MYTHIC_CURSOR_ARROW);   // left_ptr (None would show the root's cursor)
   var se: MythicEvent;
   se.kind = MYTHIC_EV_SCALE;
-  se.scale = scale;
+  se.scale = x->scale;
   wire.push_ev(x, se);
   var re: MythicEvent;
   re.kind = MYTHIC_EV_RESIZE;
@@ -490,6 +462,7 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
       translate(x, &hdr[0]);
     }
     if (x->dead || !x->opened) { break; }
+    if (scale.follow(x)) { continue; }
     if (x->eq_tail > x->eq_head) {
       // something is queued, so take the backlog the server already sent, leaving room for
       // one more packet's events. A stream that never pauses stays in the socket.
@@ -664,6 +637,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->watch_ready = &x11_watch_ready;
   p->wake = &x11_wake;
   p->take_drop = &x11_take_drop;
+  p->set_scale = &scale.set;
   return p;
 }
 
