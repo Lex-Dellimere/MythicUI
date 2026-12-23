@@ -27,6 +27,11 @@ export fn mythic_ctx_create(
   ui->fonts = fonts;
   ui->images = images;
   ui->dl = dl;
+
+  if (fonts != 0) {
+    mythic_color_glyphs_use(&fonts->colors, images);
+  }
+
   ui->theme = mythic_theme_light();
   ui->scale = 1.0;
   ui->hits_cur = &ui->hits_a;

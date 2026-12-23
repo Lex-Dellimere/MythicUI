@@ -10,6 +10,7 @@ import "mythic_text";
 import "mythic_text_types";
 import "mythic_text_caret";
 import "mythic_text_rows";
+import "mythic_text_steps";
 import "mythic_dl";
 import "mythic_image_pixels";
 import "mythic_image";

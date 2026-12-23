@@ -4,6 +4,7 @@ import "mythic_types";
 import "mythic_base";
 import "mythic_ttf";
 import "mythic_bidi";
+import "mythic_emoji";
 import "mythic_rule_tables";
 import "mythic_rule_word";
 import "mythic_font_rules";
@@ -180,6 +181,12 @@ fn glyph_of(
   return added;
 }
 
+// joiners and tags stay among pictures, where the font looks for them
+fn ties_pictures(face: MythicTtf*, code: uint32) -> bool {
+  return face->colored && (code == MYTHIC_EMOJI_JOINER || mythic_emoji_is_modifier(code))
+      && mythic_ttf_glyph_index(face, code) != 0;
+}
+
 fn load_word(
   face: MythicTtf*,
   rules: MythicFontRules*,
@@ -194,7 +201,7 @@ fn load_word(
   for i: int32 in 0..char_count {
     word->owner[i] = i;
 
-    if (!chars[i].unseen) {
+    if (!chars[i].unseen || ties_pictures(face, chars[i].code)) {
       mythic_vec_push<MythicRuleGlyph>(&word->glyphs, glyph_of(face, rules, &chars[i], i));
     }
   }

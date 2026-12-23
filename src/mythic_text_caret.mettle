@@ -89,11 +89,12 @@ fn nearest(layout: MythicTextLayout*, first: int32, end: int32, across: float32)
   return best;
 }
 
-// the place behind a glyph is in front of the next one of another character, at most at end
+// the place behind a glyph is in front of the next one that takes room, at most at end
 fn behind(layout: MythicTextLayout*, glyph_index: int32, end: int32) -> int32 {
   var next: int32 = glyph_index + 1;
 
-  while (next < end && layout->offsets[next] == layout->offsets[glyph_index]) {
+  while (next < end && (layout->offsets[next] == layout->offsets[glyph_index]
+      || layout->widths[next] <= 0.0)) {
     next = next + 1;
   }
 
@@ -145,7 +146,7 @@ export fn mythic_text_offset_at(layout: MythicTextLayout*, point: MythicVec2) ->
   var end: int32 = layout->line_first[line + 1];    // the end mark on the last line
 
   // a line feed ends its line
-  if (end > first && layout->glyphs[end - 1].glyph < 0) {
+  if (end > first && layout->glyphs[end - 1].glyph == MYTHIC_GLYPH_LINE_END) {
     end = end - 1;
   }
 
@@ -223,7 +224,8 @@ export fn mythic_text_spans(
 
   var line_end: int32 = layout->line_first[line + 1];
 
-  if (line_end > layout->line_first[line] && layout->glyphs[line_end - 1].glyph < 0) {
+  if (line_end > layout->line_first[line]
+      && layout->glyphs[line_end - 1].glyph == MYTHIC_GLYPH_LINE_END) {
     line_end = line_end - 1;
   }
 

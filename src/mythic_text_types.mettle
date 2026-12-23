@@ -1,6 +1,10 @@
 // what text is laid out from, and the result
 import "mythic_types";
 
+// in place of a glyph
+export const MYTHIC_GLYPH_LINE_END: int32 = -1;
+export const MYTHIC_GLYPH_UNSEEN: int32 = -2;     // a character that changes the one before it
+
 export struct MythicTextSpec {
   font: int32;
   size_px: float32;

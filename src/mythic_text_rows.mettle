@@ -61,8 +61,13 @@ export fn mythic_row_step(layout: MythicTextLayout*, offset: int64, to_right: bo
   var here: float32 = mythic_row_caret(layout, offset);
   var best: int32 = -1;
   var best_distance: float32 = 1.0e9;
+  var last: int32 = end_glyph(layout, row);
 
-  for i: int32 in layout->line_first[row]..end_glyph(layout, row) + 1 {
+  for i: int32 in layout->line_first[row]..last + 1 {
+    if (i < last && layout->widths[i] <= 0.0) {
+      continue;
+    }
+
     var there: float32 = mythic_text_caret_at(layout, i);
     var distance: float32 = if (to_right) there - here else here - there;
 

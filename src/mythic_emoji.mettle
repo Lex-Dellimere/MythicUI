@@ -1,0 +1,56 @@
+// tells pictures among characters, and the characters that change the one before them
+import "mythic_emoji_table";
+
+export const MYTHIC_EMOJI_JOINER: uint32 = 0x200D;
+export const MYTHIC_EMOJI_AS_TEXT: uint32 = 0xFE0E;       // shows the one before in black
+export const MYTHIC_EMOJI_AS_PICTURE: uint32 = 0xFE0F;    // shows the one before in color
+
+const FIRST_PICTURE: uint32 = 0xA9;
+
+// whether code lies in one of the ranges, of which each has its first and its end in edges
+fn is_in(edges: uint32*, edge_count: int32, code: uint32) -> bool {
+  var low: int32 = 0;
+  var high: int32 = edge_count;
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+
+    if (edges[middle] <= code) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return (low & 1) == 1;
+}
+
+/// a picture that shows in color by itself
+export fn mythic_emoji_is_colored(code: uint32) -> bool {
+  return code >= FIRST_PICTURE
+      && is_in(&MYTHIC_EMOJI_COLORED[0], MYTHIC_EMOJI_COLORED_COUNT, code);
+}
+
+/// a picture that joiners can tie to others
+export fn mythic_emoji_is_picture(code: uint32) -> bool {
+  return code >= FIRST_PICTURE
+      && is_in(&MYTHIC_EMOJI_PICTURES[0], MYTHIC_EMOJI_PICTURES_COUNT, code);
+}
+
+/// a letter of which two make a flag
+export fn mythic_emoji_is_flag_letter(code: uint32) -> bool {
+  return code >= (uint32)0x1F1E6 && code <= (uint32)0x1F1FF;
+}
+
+/// a skin tone, or one of the unseen letters in the flags of England, Scotland and Wales
+export fn mythic_emoji_is_modifier(code: uint32) -> bool {
+  return (code >= (uint32)0x1F3FB && code <= (uint32)0x1F3FF)
+      || (code >= (uint32)0xE0020 && code <= (uint32)0xE007F);
+}
+
+/// whether text with this character can need a picture made of several characters
+export fn mythic_emoji_combines(code: uint32) -> bool {
+  return code == MYTHIC_EMOJI_AS_TEXT || code == MYTHIC_EMOJI_AS_PICTURE
+      || code == MYTHIC_EMOJI_JOINER || mythic_emoji_is_modifier(code)
+      || mythic_emoji_is_flag_letter(code);
+}

@@ -157,7 +157,7 @@ fn paint_deco(
     var line_end: int32 = text->l->line_first[line + 1];
     var last: int32 = mythic_mini(to, line_end);
 
-    while (last > first && text->l->glyphs[last - 1].glyph < 0) {
+    while (last > first && text->l->glyphs[last - 1].glyph == MYTHIC_GLYPH_LINE_END) {
       last = last - 1;
     }
 

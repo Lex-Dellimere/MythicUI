@@ -71,7 +71,7 @@ fn place(breaker: Breaker*, item_index: int32, spec: MythicTextSpec*, stop: floa
   var item: MythicTextItem* = &breaker->items->list[item_index];
   var leads: bool = item_index == breaker->start;
 
-  if (item->glyph < 0) {
+  if (item->glyph == MYTHIC_GLYPH_LINE_END) {
     item->across = if (leads) 0.0 else breaker->pen - breaker->gap;
     begin_line(breaker, item_index + 1);
 
@@ -145,7 +145,7 @@ export fn mythic_text_right_edge(
   for k: int32 in 0..end_item - first_item {
     var item: MythicTextItem* = &items[end_item - 1 - k];
 
-    if (item->glyph >= 0 && !(hang && mythic_break_is_space(item->code))) {
+    if (item->glyph != MYTHIC_GLYPH_LINE_END && !(hang && mythic_break_is_space(item->code))) {
       return item->across + item->advance;
     }
   }

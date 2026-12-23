@@ -1,0 +1,356 @@
+// colored glyphs, drawn once per size and kept side by side in a few images
+import "std/mem";
+import "mythic_memory";
+import "mythic_types";
+import "mythic_base";
+import "mythic_ttf";
+import "mythic_glyph";
+import "mythic_glyph_ink";
+import "mythic_image";
+import "mythic_color_font";
+import "mythic_color_bitmap";
+
+const PAGE_SIZE: int32 = 512;
+const PAGES: int64 = 8;                // more only while one frame needs them
+const GAP: int32 = 1;                  // clear px between glyphs, so that none shows beside another
+const LARGEST: float32 = 256.0;        // px of the em. larger text scales the glyph up
+
+export struct MythicColorGlyph {
+  image: int32;                        // -1 when the font has no colors for the glyph
+  room: MythicRect;                    // device px from the pen at the baseline
+  part: MythicRect;                    // of the image, in shares of its size
+  tinted: bool;                        // holds the color of the text
+  page: int32;
+  turn: int32;                         // of the page when it was drawn there
+}
+
+struct Page {
+  image: int32;
+  turn: int32;                         // counts how often it was emptied
+  used: int64;                         // frame
+  across: int32;                       // where the next glyph goes
+  down: int32;
+  row_height: int32;
+}
+
+export struct MythicColorGlyphs {
+  images: MythicImages*;               // of the app, 0 for none, and then nothing has colors
+  map: MythicMap<MythicColorGlyph>;
+  pages: MythicVec<Page>;
+  frame: int64;
+  ink: MythicGlyphInk;
+  cover: MythicVec<uint8>;
+}
+
+/// where the glyphs are kept from here on
+export fn mythic_color_glyphs_use(colors: MythicColorGlyphs*, images: MythicImages*) {
+  if (colors->images == images) {
+    return;
+  }
+
+  colors->images = images;
+  mythic_map_clear<MythicColorGlyph>(&colors->map);
+  mythic_vec_clear<Page>(&colors->pages);
+}
+
+fn has_room(page: Page*, pixel_width: int32, pixel_height: int32) -> bool {
+  if (page->across + pixel_width > PAGE_SIZE) {
+    return page->down + page->row_height + pixel_height <= PAGE_SIZE;
+  }
+
+  return page->down + pixel_height <= PAGE_SIZE;
+}
+
+fn empty_page(colors: MythicColorGlyphs*, page: Page*) {
+  var image: MythicImage* = mythic_images_get(colors->images, page->image);
+  var whole: MythicRectI = { w: PAGE_SIZE, h: PAGE_SIZE };
+
+  if (image == 0) {
+    return;
+  }
+
+  memset((rawptr)image->px, 0, (int64)PAGE_SIZE * (int64)PAGE_SIZE * 4);
+  mythic_image_mark(image, whole);
+  page->turn = page->turn + 1;
+  page->across = 0;
+  page->down = 0;
+  page->row_height = 0;
+}
+
+// a page that has room, the one unused for longest once there are enough, or a further one
+fn page_for(colors: MythicColorGlyphs*, pixel_width: int32, pixel_height: int32) -> int32 {
+  var oldest: int64 = -1;
+
+  for i: int64 in 0..colors->pages.len {
+    var page: Page* = &colors->pages.data[i];
+
+    if (has_room(page, pixel_width, pixel_height)) {
+      return (int32)i;
+    }
+
+    if (page->used < colors->frame
+        && (oldest < 0 || page->used < colors->pages.data[oldest].used)) {
+      oldest = i;
+    }
+  }
+
+  if (colors->pages.len >= PAGES && oldest >= 0) {
+    empty_page(colors, &colors->pages.data[oldest]);
+
+    return (int32)oldest;
+  }
+
+  var added: Page = { used: colors->frame };
+  added.image = mythic_images_add(colors->images, PAGE_SIZE, PAGE_SIZE, (uint8*)0);
+  mythic_vec_push<Page>(&colors->pages, added);
+
+  return (int32)colors->pages.len - 1;
+}
+
+fn copy_to(image: MythicImage*, bitmap: MythicColorBitmap*, left: int32, top: int32) {
+  var area: MythicRectI = { x: left, y: top, w: bitmap->w, h: bitmap->h };
+
+  for row: int64 in 0..(int64)bitmap->h {
+    memcpy(
+      (rawptr)(image->px + ((int64)top + row) * (int64)image->w + (int64)left),
+      (rawptr)(bitmap->px + row * (int64)bitmap->w),
+      (int64)bitmap->w * 4
+    );
+  }
+
+  mythic_image_mark(image, area);
+}
+
+fn fits(pixel_width: int32, pixel_height: int32) -> bool {
+  return pixel_width <= PAGE_SIZE - GAP * 2 && pixel_height <= PAGE_SIZE - GAP * 2;
+}
+
+// puts the bitmap on a page and notes where
+fn keep(colors: MythicColorGlyphs*, glyph: MythicColorGlyph*, bitmap: MythicColorBitmap*) {
+  var width: int32 = bitmap->w + GAP * 2;
+  var height: int32 = bitmap->h + GAP * 2;
+
+  if (!fits(bitmap->w, bitmap->h)) {
+    return;
+  }
+
+  glyph->page = page_for(colors, width, height);
+  var page: Page* = &colors->pages.data[glyph->page];
+
+  if (page->across + width > PAGE_SIZE) {
+    page->across = 0;
+    page->down = page->down + page->row_height;
+    page->row_height = 0;
+  }
+
+  var left: int32 = page->across + GAP;
+  var top: int32 = page->down + GAP;
+  var share: float32 = 1.0 / (float32)PAGE_SIZE;
+  copy_to(mythic_images_get(colors->images, page->image), bitmap, left, top);
+  page->across = page->across + width;
+  page->row_height = mythic_maxi(page->row_height, height);
+  glyph->image = page->image;
+  glyph->turn = page->turn;
+  glyph->part.x = (float32)left * share;
+  glyph->part.y = (float32)top * share;
+  glyph->part.w = (float32)bitmap->w * share;
+  glyph->part.h = (float32)bitmap->h * share;
+}
+
+fn draw_png(
+  colors: MythicColorGlyphs*,
+  glyph: MythicColorGlyph*,
+  png: MythicGlyphPng,
+  size: float32
+) {
+  var scale: float32 = size / png.text_size;
+  var kept: float32 = mythic_minf(scale, 1.0);
+  var bitmap: MythicColorBitmap = mythic_color_bitmap_from_png(png.data, png.len, kept);
+
+  if (bitmap.px == 0) {
+    return;
+  }
+
+  glyph->room.x = mythic_roundf((float32)png.left * scale);
+  glyph->room.y = -mythic_roundf((float32)png.up * scale);
+  glyph->room.w = mythic_roundf((float32)bitmap.w * scale / kept);
+  glyph->room.h = mythic_roundf((float32)bitmap.h * scale / kept);
+  keep(colors, glyph, &bitmap);
+  mythic_color_bitmap_free(&bitmap);
+}
+
+fn join(first: MythicRectI, second: MythicRectI) -> MythicRectI {
+  if (first.w == 0 || second.w == 0) {
+    return if (first.w == 0) second else first;
+  }
+
+  var both: MythicRectI = { x: mythic_mini(first.x, second.x), y: mythic_mini(first.y, second.y) };
+  both.w = mythic_maxi(first.x + first.w, second.x + second.w) - both.x;
+  both.h = mythic_maxi(first.y + first.h, second.y + second.h) - both.y;
+
+  return both;
+}
+
+// one drawing made of layers
+struct Drawing {
+  face: MythicTtf*;
+  layers: MythicGlyphLayers;
+  scale: float32;                      // px per font unit
+  text_color: uint32;
+}
+
+fn measure(ink: MythicGlyphInk*, drawing: Drawing*) -> MythicRectI {
+  var whole: MythicRectI;
+
+  for i: int32 in 0..drawing->layers.count {
+    var layer: MythicGlyphLayer = mythic_color_font_layer(drawing->face, &drawing->layers, i);
+    var room: MythicRectI = mythic_ink_load(ink, drawing->face, layer.glyph, drawing->scale, 0.0);
+    whole = join(whole, room);
+  }
+
+  return whole;
+}
+
+fn draw_layer(
+  colors: MythicColorGlyphs*,
+  drawing: Drawing*,
+  layer: MythicGlyphLayer,
+  whole: MythicRectI,
+  bitmap: MythicColorBitmap*
+) {
+  var ink: MythicGlyphInk* = &colors->ink;
+  var room: MythicRectI = mythic_ink_load(ink, drawing->face, layer.glyph, drawing->scale, 0.0);
+  var color: uint32 = if (layer.as_text) drawing->text_color else layer.color;
+
+  if (room.w <= 0 || room.h <= 0) {
+    return;
+  }
+
+  mythic_vec_reserve<uint8>(&colors->cover, (int64)room.w * (int64)room.h);
+  mythic_ink_draw(ink, room, colors->cover.data, room.w);
+  mythic_color_bitmap_paint(
+    bitmap,
+    colors->cover.data,
+    room.w,
+    room.h,
+    room.x - whole.x,
+    room.y - whole.y,
+    color
+  );
+}
+
+fn draw_layers(
+  colors: MythicColorGlyphs*,
+  glyph: MythicColorGlyph*,
+  drawing: Drawing*,
+  grown: float32
+) {
+  var whole: MythicRectI = measure(&colors->ink, drawing);
+
+  if (whole.w <= 0 || whole.h <= 0 || !fits(whole.w, whole.h)) {
+    return;
+  }
+
+  var bitmap: MythicColorBitmap = mythic_color_bitmap(whole.w, whole.h);
+
+  for i: int32 in 0..drawing->layers.count {
+    var layer: MythicGlyphLayer = mythic_color_font_layer(drawing->face, &drawing->layers, i);
+    glyph->tinted = glyph->tinted || layer.as_text;
+    draw_layer(colors, drawing, layer, whole, &bitmap);
+  }
+
+  glyph->room.x = mythic_roundf((float32)whole.x * grown);
+  glyph->room.y = mythic_roundf((float32)whole.y * grown);
+  glyph->room.w = mythic_roundf((float32)whole.w * grown);
+  glyph->room.h = mythic_roundf((float32)whole.h * grown);
+  keep(colors, glyph, &bitmap);
+  mythic_color_bitmap_free(&bitmap);
+}
+
+fn draw(
+  colors: MythicColorGlyphs*,
+  face: MythicTtf*,
+  glyph_index: int32,
+  size: float32,
+  text_color: uint32
+) -> MythicColorGlyph {
+  var glyph: MythicColorGlyph = { image: -1 };
+  var png: MythicGlyphPng = mythic_color_font_png(face, glyph_index, size);
+
+  if (png.data != 0) {
+    draw_png(colors, &glyph, png, size);
+
+    return glyph;
+  }
+
+  var drawing: Drawing = { face: face, text_color: text_color };
+  var kept: float32 = mythic_minf(size, LARGEST);
+  drawing.layers = mythic_color_font_layers(face, glyph_index);
+  drawing.scale = kept / (float32)face->upem;
+
+  if (drawing.layers.count > 0) {
+    draw_layers(colors, &glyph, &drawing, size / kept);
+  }
+
+  return glyph;
+}
+
+// a glyph drawn before that is still on its page, or 0
+fn known(colors: MythicColorGlyphs*, key: uint64) -> MythicColorGlyph* {
+  var glyph: MythicColorGlyph* = mythic_map_get<MythicColorGlyph>(&colors->map, key, false);
+
+  if (glyph == 0 || glyph->image < 0) {
+    return glyph;
+  }
+
+  var page: Page* = &colors->pages.data[glyph->page];
+
+  if (page->turn != glyph->turn) {
+    return (MythicColorGlyph*)0;
+  }
+
+  page->used = colors->frame;
+
+  return glyph;
+}
+
+/// a glyph of a font with colors for text of size px. text_color is opaque. valid until the next
+/// call
+export fn mythic_color_glyphs_get(
+  colors: MythicColorGlyphs*,
+  face: MythicTtf*,
+  font: int32,
+  glyph_index: int32,
+  size: float32,
+  text_color: uint32
+) -> MythicColorGlyph* {
+  var key: uint64 = mythic_glyph_key(font, glyph_index, (int32)(size * 4.0 + 0.5), 0);
+  var glyph: MythicColorGlyph* = known(colors, key);
+
+  if (glyph != 0 && glyph->tinted) {
+    key = mythic_hash_u64(key, (uint64)text_color);
+    glyph = known(colors, key);
+  }
+
+  if (glyph != 0) {
+    return glyph;
+  }
+
+  var drawn: MythicColorGlyph = draw(colors, face, glyph_index, size, text_color);
+  var slot: MythicColorGlyph* = mythic_map_get<MythicColorGlyph>(&colors->map, key, true);
+  *slot = drawn;
+
+  if (drawn.image >= 0) {
+    colors->pages.data[drawn.page].used = colors->frame;
+  }
+
+  return slot;
+}
+
+/// the images stay with the app
+export fn mythic_color_glyphs_free(colors: MythicColorGlyphs*) {
+  mythic_map_free<MythicColorGlyph>(&colors->map);
+  mythic_vec_free<Page>(&colors->pages);
+  mythic_vec_free<uint8>(&colors->cover);
+  mythic_ink_free(&colors->ink);
+}

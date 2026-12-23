@@ -2,7 +2,7 @@
 import "mythic_memory";
 import "mythic_types";
 import "mythic_ttf";
-import "mythic_raster_path";
+import "mythic_glyph_ink";
 
 export const MYTHIC_ATLAS_SIZE: int32 = 1024;
 export const MYTHIC_ATLAS_MAX_PAGES: int32 = 4;
@@ -34,8 +34,7 @@ export struct MythicGlyphCache {
   pages: MythicVec<MythicAtlasPage>;
   live_pages: int32;                 // pages in use, with spare buffers kept for reuse
   gen: int32;
-  acc: MythicAccum;
-  outline: MythicOutline;
+  ink: MythicGlyphInk;
 }
 
 export fn mythic_glyph_key(font: int32, glyph: int32, size_q: int32, xbin: int32) -> uint64 {
@@ -114,106 +113,6 @@ fn atlas_alloc(
   return false;
 }
 
-// draws a contour into the accumulator. points off the curve bend it, and between two of them lies
-// one on it
-struct ContourPen {
-  accum: MythicAccum*;
-  scale: float32;
-  ox: float32;
-  oy: float32;
-  at: MythicVec2;       // font units
-  bend: MythicVec2;
-  bends: bool;
-}
-
-fn draw_to(pen: ContourPen*, to: MythicVec2) {
-  var x0: float32 = pen->at.x * pen->scale + pen->ox;
-  var y0: float32 = pen->oy - pen->at.y * pen->scale;
-  var x1: float32 = to.x * pen->scale + pen->ox;
-  var y1: float32 = pen->oy - to.y * pen->scale;
-
-  if (pen->bends) {
-    var bend_x: float32 = pen->bend.x * pen->scale + pen->ox;
-    var bend_y: float32 = pen->oy - pen->bend.y * pen->scale;
-    mythic_r_acc_quad(pen->accum, x0, y0, bend_x, bend_y, x1, y1);
-  } else {
-    mythic_r_acc_line(pen->accum, x0, y0, x1, y1);
-  }
-
-  pen->at = to;
-  pen->bends = false;
-}
-
-fn middle_of(first: MythicVec2, second: MythicVec2) -> MythicVec2 {
-  var middle: MythicVec2 = { x: (first.x + second.x) * 0.5, y: (first.y + second.y) * 0.5 };
-
-  return middle;
-}
-
-fn add_point(pen: ContourPen*, point: MythicOutlinePt*) {
-  var to: MythicVec2 = { x: point->x, y: point->y };
-
-  if (point->on != 0) {
-    draw_to(pen, to);
-
-    return;
-  }
-
-  if (pen->bends) {
-    draw_to(pen, middle_of(pen->bend, to));
-  }
-
-  pen->bend = to;
-  pen->bends = true;
-}
-
-// points first_point to last_point, both inclusive
-fn emit_contour(
-  cache: MythicGlyphCache*,
-  first_point: int64,
-  last_point: int64,
-  sc: float32,
-  ox: float32,
-  oy: float32
-) {
-  if (last_point <= first_point) {
-    return;
-  }
-
-  var points: MythicOutlinePt* = cache->outline.pts.data;
-  var first: MythicVec2 = { x: points[first_point].x, y: points[first_point].y };
-  var last: MythicVec2 = { x: points[last_point].x, y: points[last_point].y };
-  var from: int64 = first_point;
-  var end: int64 = last_point + 1;
-  var start: MythicVec2 = middle_of(first, last);
-
-  if (points[first_point].on != 0) {
-    start = first;
-    from = first_point + 1;
-  } else if (points[last_point].on != 0) {
-    start = last;
-    end = last_point;
-  }
-
-  var pen: ContourPen = { accum: &cache->acc, scale: sc, ox: ox, oy: oy, at: start };
-
-  for i: int64 in from..end {
-    add_point(&pen, &points[i]);
-  }
-
-  draw_to(&pen, start);
-}
-
-fn ifloor(across: float32) -> int32 {
-  var whole: int32 = (int32)across;
-
-  if ((float32)whole > across) {
-    whole = whole - 1;
-  }
-
-  return whole;
-}
-
 /// size_q = round(size_px * 4). width == 0 means no ink, and the pointer is valid until the next
 /// mythic_glyph_get.
 export fn mythic_glyph_get(
@@ -232,75 +131,23 @@ export fn mythic_glyph_get(
   }
 
   var ent: MythicGlyphEntry;
-  mythic_vec_clear<MythicOutlinePt>(&cache->outline.pts);
-  mythic_vec_clear<int32>(&cache->outline.ends);
-  mythic_ttf_outline(face, glyph, &cache->outline);
-  var np: int64 = cache->outline.pts.len;
+  var scale: float32 = (float32)size_q * 0.25 / (float32)face->upem;
+  var room: MythicRectI = mythic_ink_load(&cache->ink, face, glyph, scale, (float32)xbin * 0.25);
+  var fits: bool = room.w > 0 && room.h > 0
+      && atlas_alloc(cache, room.w, room.h, &ent.page, &ent.x, &ent.y);
 
-  if (np > 0) {
-    var sc: float32 = (float32)size_q * 0.25 / (float32)face->upem;
-    var sub: float32 = (float32)xbin * 0.25;
-    var mnx: float32 = 1.0e9;
-    var mny: float32 = 1.0e9;
-    var mxx: float32 = -1.0e9;
-    var mxy: float32 = -1.0e9;
-
-    for k: int64 in 0..np {
-      var point: MythicOutlinePt = cache->outline.pts.data[k];
-
-      if (point.x < mnx) {
-        mnx = point.x;
-      }
-
-      if (point.x > mxx) {
-        mxx = point.x;
-      }
-
-      if (point.y < mny) {
-        mny = point.y;
-      }
-
-      if (point.y > mxy) {
-        mxy = point.y;
-      }
-    }
-
-    var x0: int32 = ifloor(mnx * sc + sub);
-    var x1: int32 = ifloor(mxx * sc + sub) + 1;
-    var y0: int32 = ifloor(-mxy * sc);
-    var y1: int32 = ifloor(-mny * sc) + 1;
-    var width: int32 = x1 - x0;
-    var height: int32 = y1 - y0;
-    var page: int32 = 0;
-    var ax: int32 = 0;
-    var ay: int32 = 0;
-
-    if (width > 0 && height > 0 && atlas_alloc(cache, width, height, &page, &ax, &ay)) {
-      mythic_r_acc_reset(&cache->acc, width, height);
-      var ox: float32 = sub - (float32)x0;
-      var oy: float32 = -(float32)y0;
-      var cs: int64 = 0;
-
-      for ci: int64 in 0..cache->outline.ends.len {
-        var ce: int64 = (int64)cache->outline.ends.data[ci];
-        emit_contour(cache, cs, ce, sc, ox, oy);
-        cs = ce + 1;
-      }
-
-      var pg: MythicAtlasPage* = &cache->pages.data[page];
-      mythic_r_acc_to_a8(
-        &cache->acc,
-        pg->px + (int64)ay * (int64)MYTHIC_ATLAS_SIZE + (int64)ax,
-        MYTHIC_ATLAS_SIZE
-      );
-      ent.page = page;
-      ent.x = ax;
-      ent.y = ay;
-      ent.w = width;
-      ent.h = height;
-      ent.left = x0;
-      ent.top = y0;
-    }
+  if (fits) {
+    var page: MythicAtlasPage* = &cache->pages.data[ent.page];
+    mythic_ink_draw(
+      &cache->ink,
+      room,
+      page->px + (int64)ent.y * (int64)MYTHIC_ATLAS_SIZE + (int64)ent.x,
+      MYTHIC_ATLAS_SIZE
+    );
+    ent.w = room.w;
+    ent.h = room.h;
+    ent.left = room.x;
+    ent.top = room.y;
   }
 
   var slot: MythicGlyphEntry* = mythic_map_get<MythicGlyphEntry>(&cache->map, key, true);
@@ -335,14 +182,6 @@ export fn mythic_glyph_cache_free(cache: MythicGlyphCache*) {
 
   mythic_vec_free<MythicAtlasPage>(&cache->pages);
   mythic_map_free<MythicGlyphEntry>(&cache->map);
-
-  if (cache->acc.acc != 0) {
-    free((rawptr)cache->acc.acc);
-  }
-
-  cache->acc.acc = 0;
-  cache->acc.cap = 0;
-  mythic_vec_free<MythicOutlinePt>(&cache->outline.pts);
-  mythic_vec_free<int32>(&cache->outline.ends);
+  mythic_ink_free(&cache->ink);
   cache->live_pages = 0;
 }

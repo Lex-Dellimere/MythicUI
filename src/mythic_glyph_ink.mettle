@@ -1,0 +1,179 @@
+// draws the outline of one glyph as coverage from 0 to 255
+import "mythic_base";
+import "mythic_types";
+import "mythic_outline";
+import "mythic_raster_path";
+import "mythic_ttf";
+
+/// an outline on its way to pixels
+export struct MythicGlyphInk {
+  accum: MythicAccum;
+  outline: MythicOutline;
+  scale: float32;       // px per font unit
+  shift: float32;       // px between a whole pixel and the pen
+}
+
+// draws a contour into the accumulator. points off the curve bend it, and between two of them lies
+// one on it
+struct ContourPen {
+  accum: MythicAccum*;
+  scale: float32;
+  ox: float32;
+  oy: float32;
+  at: MythicVec2;       // font units
+  bend: MythicVec2;
+  bends: bool;
+}
+
+fn draw_to(pen: ContourPen*, to: MythicVec2) {
+  var x0: float32 = pen->at.x * pen->scale + pen->ox;
+  var y0: float32 = pen->oy - pen->at.y * pen->scale;
+  var x1: float32 = to.x * pen->scale + pen->ox;
+  var y1: float32 = pen->oy - to.y * pen->scale;
+
+  if (pen->bends) {
+    var bend_x: float32 = pen->bend.x * pen->scale + pen->ox;
+    var bend_y: float32 = pen->oy - pen->bend.y * pen->scale;
+    mythic_r_acc_quad(pen->accum, x0, y0, bend_x, bend_y, x1, y1);
+  } else {
+    mythic_r_acc_line(pen->accum, x0, y0, x1, y1);
+  }
+
+  pen->at = to;
+  pen->bends = false;
+}
+
+fn middle_of(first: MythicVec2, second: MythicVec2) -> MythicVec2 {
+  var middle: MythicVec2 = { x: (first.x + second.x) * 0.5, y: (first.y + second.y) * 0.5 };
+
+  return middle;
+}
+
+fn add_point(pen: ContourPen*, point: MythicOutlinePt*) {
+  var to: MythicVec2 = { x: point->x, y: point->y };
+
+  if (point->on != 0) {
+    draw_to(pen, to);
+
+    return;
+  }
+
+  if (pen->bends) {
+    draw_to(pen, middle_of(pen->bend, to));
+  }
+
+  pen->bend = to;
+  pen->bends = true;
+}
+
+// points first_point to last_point, both inclusive
+fn draw_contour(ink: MythicGlyphInk*, first_point: int64, last_point: int64, room: MythicRectI) {
+  if (last_point <= first_point) {
+    return;
+  }
+
+  var points: MythicOutlinePt* = ink->outline.pts.data;
+  var first: MythicVec2 = { x: points[first_point].x, y: points[first_point].y };
+  var last: MythicVec2 = { x: points[last_point].x, y: points[last_point].y };
+  var from: int64 = first_point;
+  var end: int64 = last_point + 1;
+  var start: MythicVec2 = middle_of(first, last);
+
+  if (points[first_point].on != 0) {
+    start = first;
+    from = first_point + 1;
+  } else if (points[last_point].on != 0) {
+    start = last;
+    end = last_point;
+  }
+
+  var pen: ContourPen = { accum: &ink->accum, scale: ink->scale, at: start };
+  pen.ox = ink->shift - (float32)room.x;
+  pen.oy = -(float32)room.y;
+
+  for i: int64 in from..end {
+    add_point(&pen, &points[i]);
+  }
+
+  draw_to(&pen, start);
+}
+
+fn ifloor(across: float32) -> int32 {
+  var whole: int32 = (int32)across;
+
+  if ((float32)whole > across) {
+    whole = whole - 1;
+  }
+
+  return whole;
+}
+
+/// the px the glyph covers, from the pen at the baseline. no width for one without ink
+export fn mythic_ink_load(
+  ink: MythicGlyphInk*,
+  face: MythicTtf*,
+  glyph: int32,
+  scale: float32,
+  shift: float32
+) -> MythicRectI {
+  var room: MythicRectI;
+  ink->scale = scale;
+  ink->shift = shift;
+  mythic_vec_clear<MythicOutlinePt>(&ink->outline.pts);
+  mythic_vec_clear<int32>(&ink->outline.ends);
+  mythic_ttf_outline(face, glyph, &ink->outline);
+
+  if (ink->outline.pts.len == 0) {
+    return room;
+  }
+
+  var left: float32 = 1.0e9;
+  var right: float32 = -1.0e9;
+  var low: float32 = 1.0e9;
+  var high: float32 = -1.0e9;
+
+  for i: int64 in 0..ink->outline.pts.len {
+    var point: MythicOutlinePt = ink->outline.pts.data[i];
+    left = mythic_minf(left, point.x);
+    right = mythic_maxf(right, point.x);
+    low = mythic_minf(low, point.y);
+    high = mythic_maxf(high, point.y);
+  }
+
+  room.x = ifloor(left * scale + shift);
+  room.y = ifloor(-high * scale);
+  room.w = ifloor(right * scale + shift) + 1 - room.x;
+  room.h = ifloor(-low * scale) + 1 - room.y;
+
+  return room;
+}
+
+/// draws what mythic_ink_load read. room is its answer, and cover has room for that much
+export fn mythic_ink_draw(
+  ink: MythicGlyphInk*,
+  room: MythicRectI,
+  cover: uint8*,
+  cover_stride: int32
+) {
+  var first: int64 = 0;
+  mythic_r_acc_reset(&ink->accum, room.w, room.h);
+
+  for i: int64 in 0..ink->outline.ends.len {
+    var last: int64 = (int64)ink->outline.ends.data[i];
+    draw_contour(ink, first, last, room);
+    first = last + 1;
+  }
+
+  mythic_r_acc_to_a8(&ink->accum, cover, cover_stride);
+}
+
+export fn mythic_ink_free(ink: MythicGlyphInk*) {
+  mythic_vec_free<MythicOutlinePt>(&ink->outline.pts);
+  mythic_vec_free<int32>(&ink->outline.ends);
+
+  if (ink->accum.acc != 0) {
+    free((rawptr)ink->accum.acc);
+    ink->accum.acc = (float32*)0;
+    ink->accum.cap = 0;
+  }
+}

@@ -85,7 +85,7 @@ fn new_layout(items: MythicTextItems*, line_count: int32) -> MythicTextLayout* {
 }
 
 fn ends_with_feed(placer: Placer*, first: int32, end: int32) -> bool {
-  return end > first && placer->items->list[end - 1].glyph < 0;
+  return end > first && placer->items->list[end - 1].glyph == MYTHIC_GLYPH_LINE_END;
 }
 
 // keeps as many items as fit before an ellipsis
@@ -212,7 +212,7 @@ fn add_line(placer: Placer*, line: Line*, baseline: float32) -> float32 {
   for i: int32 in line->first..line->kept {
     var item: MythicTextItem* = &items[i];
 
-    if (item->glyph < 0) {
+    if (item->glyph == MYTHIC_GLYPH_LINE_END) {
       item->across = feed;
     }
 
@@ -232,7 +232,11 @@ fn add_line(placer: Placer*, line: Line*, baseline: float32) -> float32 {
 fn add_end(placer: Placer*, across: float32) {
   var layout: MythicTextLayout* = placer->layout;
   var last_baseline: float32 = layout->line_baseline[layout->line_count - 1];
-  layout->glyphs[layout->glyph_count] = { glyph: -1, x: across, y: last_baseline };
+  layout->glyphs[layout->glyph_count] = {
+    glyph: MYTHIC_GLYPH_LINE_END,
+    x: across,
+    y: last_baseline
+  };
   layout->offsets[layout->glyph_count] = placer->text_end;
 
   if (layout->levels != 0) {

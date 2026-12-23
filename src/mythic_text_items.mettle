@@ -9,7 +9,7 @@ import "mythic_text_breaks";
 import "mythic_text_types";
 
 export struct MythicTextItem {
-  glyph: int32;        // -1 for a line feed
+  glyph: int32;        // below 0 for one of MYTHIC_GLYPH_*
   font: int32;
   code: uint32;
   offset: int32;       // byte in the text
@@ -110,7 +110,7 @@ export fn mythic_text_step(shaper: MythicTextShaper*, item: MythicTextItem*) {
 }
 
 fn shape_line_feed(shaper: MythicTextShaper*, item: MythicTextItem*) {
-  item->glyph = -1;
+  item->glyph = MYTHIC_GLYPH_LINE_END;
   mythic_text_end_word(shaper);
   shaper->previous = -1;
   shaper->pen = 0.0;

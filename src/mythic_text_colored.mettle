@@ -1,0 +1,57 @@
+// draws the glyphs of a run that have colors as pictures
+import "mythic_types";
+import "mythic_base";
+import "mythic_dl";
+import "mythic_ttf";
+import "mythic_fonts";
+import "mythic_color_glyphs";
+
+const OPAQUE: uint32 = 0xFF000000;
+
+fn draw_picture(
+  dl: MythicDrawList*,
+  glyph: MythicColorGlyph*,
+  pen: MythicGlyphPos,
+  alpha: float32
+) {
+  var square: MythicCorners;
+  var place: MythicRect = glyph->room;
+  place.x = place.x + mythic_roundf(pen.x);
+  place.y = place.y + mythic_roundf(pen.y);
+  mythic_dl_image_part(dl, place, square, glyph->image, alpha, glyph->part);
+}
+
+/// takes the glyphs with colors out of those pushed to dl from first on, all in spec.font, and
+/// draws them. the rest stay
+export fn mythic_text_emit_colored(
+  dl: MythicDrawList*,
+  fonts: MythicFonts*,
+  first: int32,
+  spec: MythicTextSpec,
+  color: uint32
+) {
+  var face: MythicTtf* = mythic_fonts_ttf(fonts, spec.font);
+  var alpha: float32 = (float32)(int32)(color >> (uint32)24) / 255.0;
+  var kept: int64 = (int64)first;
+
+  for i: int64 in (int64)first..dl->glyphs.len {
+    var pen: MythicGlyphPos = dl->glyphs.data[i];
+    var glyph: MythicColorGlyph* = mythic_color_glyphs_get(
+      &fonts->colors,
+      face,
+      spec.font,
+      pen.glyph,
+      spec.size_px,
+      color | OPAQUE
+    );
+
+    if (glyph->image >= 0) {
+      draw_picture(dl, glyph, pen, alpha);
+    } else {
+      dl->glyphs.data[kept] = pen;
+      kept = kept + 1;
+    }
+  }
+
+  dl->glyphs.len = kept;
+}

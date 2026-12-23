@@ -1,0 +1,166 @@
+// a small picture of premultiplied 0xAARRGGBB pixels, and what makes one: a PNG or flat layers
+import "std/mem";
+import "mythic_memory";
+import "mythic_png_read";
+
+export struct MythicColorBitmap {
+  px: uint32*;           // freed by whoever holds it, 0 for none
+  w: int32;
+  h: int32;
+}
+
+struct Sum {
+  alpha: float32;
+  red: float32;
+  green: float32;
+  blue: float32;
+}
+
+export fn mythic_color_bitmap(pixel_width: int32, pixel_height: int32) -> MythicColorBitmap {
+  var bitmap: MythicColorBitmap = { w: pixel_width, h: pixel_height };
+  bitmap.px = (uint32*)mythic_calloc((int64)pixel_width * (int64)pixel_height, 4);
+
+  return bitmap;
+}
+
+export fn mythic_color_bitmap_free(bitmap: MythicColorBitmap*) {
+  if (bitmap->px != 0) {
+    free((rawptr)bitmap->px);
+    bitmap->px = (uint32*)0;
+  }
+}
+
+// how much of the pixel at place lies between from and end
+fn share_of(place: int32, from: float32, end: float32) -> float32 {
+  var left: float32 = if ((float32)place > from) (float32)place else from;
+  var right: float32 = if ((float32)(place + 1) < end) (float32)(place + 1) else end;
+
+  return if (right > left) right - left else 0.0;
+}
+
+fn add_pixel(sum: Sum*, rgba: uint8*, share: float32) {
+  var alpha: float32 = share * (float32)(int32)rgba[3] / 255.0;
+  sum->alpha = sum->alpha + alpha * 255.0;
+  sum->red = sum->red + alpha * (float32)(int32)rgba[0];
+  sum->green = sum->green + alpha * (float32)(int32)rgba[1];
+  sum->blue = sum->blue + alpha * (float32)(int32)rgba[2];
+}
+
+fn level_of(sum: float32, area: float32) -> uint32 {
+  return (uint32)(int32)(sum / area + 0.5);
+}
+
+fn pixel_of(sum: Sum*, area: float32) -> uint32 {
+  return (level_of(sum->alpha, area) << (uint32)24) | (level_of(sum->red, area) << (uint32)16)
+      | (level_of(sum->green, area) << (uint32)8) | level_of(sum->blue, area);
+}
+
+// each pixel is the mean of the ones it covers in rgba, which is as large or larger
+fn shrink(bitmap: MythicColorBitmap*, rgba: uint8*, full_width: int32, full_height: int32) {
+  var across: float32 = (float32)full_width / (float32)bitmap->w;
+  var down: float32 = (float32)full_height / (float32)bitmap->h;
+
+  for row: int32 in 0..bitmap->h {
+    var top: float32 = (float32)row * down;
+    var bottom: float32 = top + down;
+
+    for column: int32 in 0..bitmap->w {
+      var left: float32 = (float32)column * across;
+      var right: float32 = left + across;
+      var sum: Sum;
+
+      for from_row: int32 in (int32)top..least((int32)bottom + 1, full_height) {
+        var height: float32 = share_of(from_row, top, bottom);
+        var line: uint8* = rgba + (int64)from_row * (int64)full_width * 4;
+
+        for from_column: int32 in (int32)left..least((int32)right + 1, full_width) {
+          var share: float32 = height * share_of(from_column, left, right);
+          add_pixel(&sum, line + (int64)from_column * 4, share);
+        }
+      }
+
+      bitmap->px[row * bitmap->w + column] = pixel_of(&sum, across * down);
+    }
+  }
+}
+
+fn least(first: int32, second: int32) -> int32 {
+  return if (first < second) first else second;
+}
+
+/// a PNG at scale times its size, at most 1. no pixels when the PNG is damaged
+export fn mythic_color_bitmap_from_png(
+  bytes: uint8*,
+  byte_count: int64,
+  scale: float32
+) -> MythicColorBitmap {
+  var none: MythicColorBitmap;
+  var full_width: int32 = 0;
+  var full_height: int32 = 0;
+  var rgba: uint8* = mythic_png_read(bytes, byte_count, &full_width, &full_height);
+
+  if (rgba == 0) {
+    return none;
+  }
+
+  var bitmap: MythicColorBitmap = mythic_color_bitmap(
+    scaled(full_width, scale),
+    scaled(full_height, scale)
+  );
+  shrink(&bitmap, rgba, full_width, full_height);
+  free((rawptr)rgba);
+
+  return bitmap;
+}
+
+fn scaled(length: int32, scale: float32) -> int32 {
+  var most: int32 = (int32)((float32)length * scale + 0.5);
+
+  return if (most < 1) 1 else most;
+}
+
+// one channel of two premultiplied pixels, where rest is what the upper one lets through
+fn over(upper: uint32, lower: uint32, shift: uint32, rest: uint32) -> uint32 {
+  var level: uint32 = ((lower >> shift) & (uint32)255) * rest + (uint32)127;
+
+  return ((((upper >> shift) & (uint32)255) + level / (uint32)255) & (uint32)255) << shift;
+}
+
+fn premultiplied(color: uint32, cover: uint32) -> uint32 {
+  var alpha: uint32 = ((color >> (uint32)24) * cover + (uint32)127) / (uint32)255;
+  var red: uint32 = (((color >> (uint32)16) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+  var green: uint32 = (((color >> (uint32)8) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+  var blue: uint32 = ((color & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+
+  return (alpha << (uint32)24) | (red << (uint32)16) | (green << (uint32)8) | blue;
+}
+
+/// draws color, straight 0xAARRGGBB, where cover says so. cover has a byte for each of its
+/// cover_width by cover_height pixels, which all lie in the bitmap from left and top on
+export fn mythic_color_bitmap_paint(
+  bitmap: MythicColorBitmap*,
+  cover: uint8*,
+  cover_width: int32,
+  cover_height: int32,
+  left: int32,
+  top: int32,
+  color: uint32
+) {
+  for row: int32 in 0..cover_height {
+    var line: uint32* = bitmap->px + (int64)(top + row) * (int64)bitmap->w + (int64)left;
+
+    for column: int32 in 0..cover_width {
+      var strength: uint32 = (uint32)cover[row * cover_width + column];
+
+      if (strength == (uint32)0) {
+        continue;
+      }
+
+      var upper: uint32 = premultiplied(color, strength);
+      var rest: uint32 = (uint32)255 - (upper >> (uint32)24);
+      var lower: uint32 = line[column];
+      line[column] = over(upper, lower, 24, rest) | over(upper, lower, 16, rest)
+          | over(upper, lower, 8, rest) | over(upper, lower, 0, rest);
+    }
+  }
+}

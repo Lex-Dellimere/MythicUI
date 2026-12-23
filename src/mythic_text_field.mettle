@@ -10,7 +10,7 @@ import "mythic_text_types";
 import "mythic_text";
 import "mythic_text_rows";
 import "mythic_text_caret";
-import "mythic_utf8";
+import "mythic_text_steps";
 import "mythic_text_buf";
 import "mythic_text_edit";
 
@@ -207,10 +207,10 @@ fn turned_target(field: MythicField*, layout: MythicTextLayout*, press: MythicKe
   }
 
   if (onward) {
-    return mythic_utf8_next(buf->data, buf->len, at);
+    return mythic_text_step_next(buf->data, buf->len, at);
   }
 
-  return mythic_utf8_prev(buf->data, buf->len, at);
+  return mythic_text_step_prev(buf->data, buf->len, at);
 }
 
 // the left and right arrows in text that turns. false for other keys and other text

@@ -1,0 +1,131 @@
+// steps over what a reader takes for one character: a letter with its marks, a flag, a family
+import "mythic_bidi";
+import "mythic_emoji";
+import "mythic_text_breaks";
+import "mythic_utf8";
+
+const LOOK_BACK: int32 = 64;         // characters read before the one a step to the left ends at
+
+/// what a step has read so far
+export struct MythicTextStep {
+  last: uint32;                      // 0 before the first character
+  flag_letters: int32;               // in a row
+  picture: bool;                     // a picture and nothing but marks behind it
+  tied: bool;                        // the last one is a joiner behind a picture
+}
+
+fn sits_on_letter(code: uint32) -> bool {
+  return mythic_bidi_is_mark(code) || mythic_break_is_unseen(code)
+      || mythic_emoji_is_modifier(code);
+}
+
+// a line feed and others that no mark can sit on
+fn is_control(code: uint32) -> bool {
+  return code < (uint32)32 || (code >= (uint32)127 && code < (uint32)160);
+}
+
+/// whether the next character belongs to the ones read so far
+export fn mythic_text_step_holds(step: MythicTextStep*, code: uint32) -> bool {
+  if (step->last == (uint32)0) {
+    return true;
+  }
+
+  if (is_control(step->last) || is_control(code)) {
+    return false;
+  }
+
+  if (sits_on_letter(code) || (step->tied && mythic_emoji_is_picture(code))) {
+    return true;
+  }
+
+  return mythic_emoji_is_flag_letter(code) && step->flag_letters == 1;
+}
+
+export fn mythic_text_step_add(step: MythicTextStep*, code: uint32) {
+  var is_picture: bool = mythic_emoji_is_picture(code) && !mythic_emoji_is_modifier(code);
+  step->tied = code == MYTHIC_EMOJI_JOINER && step->picture;
+  step->picture = is_picture || (step->picture && sits_on_letter(code));
+
+  step->flag_letters = if (mythic_emoji_is_flag_letter(code)) step->flag_letters + 1 else 0;
+  step->last = code;
+}
+
+/// the byte behind what a reader takes for one character at byte_index, or len at the end
+export fn mythic_text_step_next(bytes: uint8*, len: int64, byte_index: int64) -> int64 {
+  var step: MythicTextStep;
+  var at: int64 = byte_index;
+
+  while (at < len) {
+    var code: uint32 = 0;
+    var next: int64 = mythic_utf8_decode(bytes, len, at, &code);
+
+    if (!mythic_text_step_holds(&step, code)) {
+      return at;
+    }
+
+    mythic_text_step_add(&step, code);
+    at = next;
+  }
+
+  return len;
+}
+
+fn is_plain(code: uint32) -> bool {
+  return code < (uint32)0xA9;
+}
+
+// a place at or before byte_index - 1 where a step starts for sure
+fn sure_start(bytes: uint8*, len: int64, byte_index: int64) -> int64 {
+  var at: int64 = mythic_utf8_prev(bytes, len, byte_index);
+  var read: int32 = 0;
+
+  while (at > 0 && read < LOOK_BACK) {
+    var code: uint32 = 0;
+    mythic_utf8_decode(bytes, len, at, &code);
+
+    if (is_plain(code)) {
+      return at;
+    }
+
+    at = mythic_utf8_prev(bytes, len, at);
+    read = read + 1;
+  }
+
+  return at;
+}
+
+/// the byte where what a reader takes for one character before byte_index starts, or 0
+export fn mythic_text_step_prev(bytes: uint8*, len: int64, byte_index: int64) -> int64 {
+  if (byte_index <= 0) {
+    return 0;
+  }
+
+  var at: int64 = sure_start(bytes, len, byte_index);
+  var next: int64 = mythic_text_step_next(bytes, len, at);
+
+  while (next < byte_index && next < len) {
+    at = next;
+    next = mythic_text_step_next(bytes, len, at);
+  }
+
+  return at;
+}
+
+/// where Backspace deletes from: the whole of a picture, and else the last character alone, so that
+/// a mark can go by itself
+export fn mythic_text_step_erase(bytes: uint8*, len: int64, byte_index: int64) -> int64 {
+  var from: int64 = mythic_text_step_prev(bytes, len, byte_index);
+  var last: int64 = mythic_utf8_prev(bytes, len, byte_index);
+  var code: uint32 = 0;
+  var at: int64 = from;
+
+  while (at < last) {
+    at = mythic_utf8_decode(bytes, len, at, &code);
+
+    if (mythic_emoji_is_picture(code) || mythic_emoji_combines(code)) {
+      return from;
+    }
+  }
+
+  return last;
+}

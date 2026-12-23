@@ -9,6 +9,7 @@ import "mythic_dl";
 import "mythic_text_types";
 import "mythic_text_place";
 import "mythic_text_caret";
+import "mythic_text_colored";
 
 // colors and decorations do not move glyphs, so they stay out of the key
 fn layout_key(
@@ -198,13 +199,18 @@ export fn mythic_text_emit_pushed(
   color: uint32,
   darken: bool
 ) {
+  var face: MythicTtf* = mythic_fonts_ttf(fonts, spec.font);
+
+  if (face->colored && fonts->colors.images != 0) {
+    mythic_text_emit_colored(dl, fonts, first, spec, color);
+  }
+
   var count: int32 = (int32)dl->glyphs.len - first;
 
   if (count == 0) {
     return;
   }
 
-  var face: MythicTtf* = mythic_fonts_ttf(fonts, spec.font);
   var sc: float32 = spec.size_px / (float32)face->upem;
   var x0: float32 = 1.0e9;
   var x1: float32 = -1.0e9;

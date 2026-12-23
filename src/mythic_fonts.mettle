@@ -5,6 +5,8 @@ import "mythic_types";
 import "mythic_folder";
 import "mythic_ttf";
 import "mythic_glyph";
+import "mythic_color_glyphs";
+import "mythic_emoji";
 import "mythic_system_fonts";
 import "mythic_rule_tables";
 
@@ -46,6 +48,7 @@ export struct MythicFonts {
   frame: int64;
   ttfs: MythicVec<MythicTtf>;
   glyphs: MythicGlyphCache;
+  colors: MythicColorGlyphs;
   // text layout arenas, alternating per frame
   arena0: MythicArena;
   arena1: MythicArena;
@@ -58,7 +61,7 @@ export struct MythicFonts {
   files: MythicVec<uint8*>;                 // bytes of loaded files
   system: MythicSystemFonts;
   found: MythicVec<MythicFoundFont>;        // fonts of the system in use
-  answers: MythicMap<int32>;                // per character + 1: a font, or -1 for none yet
+  answers: MythicMap<int32>;                // per character and kind: a font, or -1 for none yet
   answered: bool;                           // a character drawn as a box has a font now
   layouts: MythicMap<MythicTextCacheEnt>;     // text layout cache (mythic_text)
 }
@@ -279,11 +282,13 @@ export fn mythic_fonts_fallback_last(fonts: MythicFonts*, font: int32, other: in
   return true;
 }
 
-fn found_with(fonts: MythicFonts*, cp: uint32) -> int32 {
+// a font in use with cp, colored or plain
+fn found_with(fonts: MythicFonts*, cp: uint32, colored: bool) -> int32 {
   for i: int64 in 0..fonts->found.len {
     var id: int32 = fonts->found.data[i].font;
+    var face: MythicTtf* = mythic_fonts_ttf(fonts, id);
 
-    if (mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, id), cp) != 0) {
+    if (face->colored == colored && mythic_ttf_glyph_index(face, cp) != 0) {
       return id;
     }
   }
@@ -291,60 +296,78 @@ fn found_with(fonts: MythicFonts*, cp: uint32) -> int32 {
   return -1;
 }
 
-fn answer(fonts: MythicFonts*, cp: uint32) -> int32* {
-  return mythic_map_get<int32>(&fonts->answers, (uint64)cp + 1, true);
+fn answer(fonts: MythicFonts*, cp: uint32, colored: bool) -> int32* {
+  var key: uint64 = (uint64)cp * 2 + (if (colored) 2 else 1);
+
+  return mythic_map_get<int32>(&fonts->answers, key, true);
+}
+
+// takes a font the search came back with into use. -1 when it has none
+fn use_found(fonts: MythicFonts*, got: MythicFoundFont*) -> int32 {
+  if (got->font >= 0 || got->data == 0) {
+    return got->font;
+  }
+
+  got->font = add_face(fonts, got->data, got->len, got->index);
+  mythic_vec_push<MythicFoundFont>(&fonts->found, *got);
+  mythic_system_fonts_name(&fonts->system, got);
+
+  return got->font;
 }
 
 // takes over what the search found so far
 fn take_found(fonts: MythicFonts*) {
   while (mythic_system_fonts_busy(&fonts->system)) {
     var cp: uint32 = mythic_system_fonts_first(&fonts->system);
-    var id: int32 = found_with(fonts, cp);
+    var colored: bool = mythic_system_fonts_first_colored(&fonts->system);
+    var id: int32 = found_with(fonts, cp, colored);
     var got: MythicFoundFont;
 
     if (id >= 0) {
       mythic_system_fonts_drop(&fonts->system);
     } else if (!mythic_system_fonts_next(&fonts->system, &got)) {
       return;
-    } else if (got.data != 0) {
-      id = add_face(fonts, got.data, got.len, got.index);
-      got.font = id;
-      mythic_vec_push<MythicFoundFont>(&fonts->found, got);
+    } else {
+      id = use_found(fonts, &got);
     }
 
     if (id < 0) {
       continue;
     }
 
-    *answer(fonts, cp) = id;
+    *answer(fonts, cp, colored) = id;
     fonts->answered = true;
   }
 }
 
 // a font of the system with cp, below 0 when there is none or the search still runs
-fn from_system(fonts: MythicFonts*, cp: uint32) -> int32 {
-  var known: int32* = mythic_map_get<int32>(&fonts->answers, (uint64)cp + 1, false);
+fn from_system(fonts: MythicFonts*, cp: uint32, colored: bool) -> int32 {
+  if (!fonts->system.on) {
+    return -1;
+  }
 
-  if (known != 0) {
+  var known: int32* = answer(fonts, cp, colored);
+
+  if (*known != 0) {
     return *known;
   }
 
-  var id: int32 = found_with(fonts, cp);
-  *answer(fonts, cp) = id;
+  var id: int32 = found_with(fonts, cp, colored);
+  *known = id;
 
   if (id >= 0) {
     return id;
   }
 
   var waiting: bool = fonts->answered || mythic_system_fonts_busy(&fonts->system);
-  mythic_system_fonts_want(&fonts->system, cp);
+  mythic_system_fonts_want(&fonts->system, cp, colored);
   take_found(fonts);
 
   if (!waiting) {
     fonts->answered = false;
   }
 
-  return *answer(fonts, cp);
+  return *answer(fonts, cp, colored);
 }
 
 /// true while text may get more fonts, so that another frame is due
@@ -430,37 +453,75 @@ export fn mythic_fonts_face_set(fonts: MythicFonts*, font: int32, flags: int32, 
   fonts->chain_version = fonts->chain_version + 1;
 }
 
+fn has_glyph(fonts: MythicFonts*, font: int32, cp: uint32) -> bool {
+  return mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, font), cp) != 0;
+}
+
+// the first fallback of a font by itself that has cp, or -1
+fn from_fallbacks(fonts: MythicFonts*, font: int32, cp: uint32) -> int32 {
+  var fallbacks: MythicFallbacks = fonts->fallbacks.data[font];
+
+  for i: int32 in 0..fallbacks.n {
+    if (has_glyph(fonts, fallbacks.font[i], cp)) {
+      return fallbacks.font[i];
+    }
+  }
+
+  return -1;
+}
+
 /// the font that draws cp for text set in font: itself, a fallback in the same face, or itself when
 /// none has it
 export fn mythic_fonts_pick(fonts: MythicFonts*, font: int32, cp: uint32) -> int32 {
-  if (mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, font), cp) != 0) {
+  if (has_glyph(fonts, font, cp) || !is_font(fonts, font)) {
     return font;
   }
 
-  if (!is_font(fonts, font)) {
-    return font;
-  }
-
-  var flags: int32 = fonts->faces.data[font].flags;
   var from: int32 = plain_font(fonts, font);
 
-  if (from != font && mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, from), cp) != 0) {
+  if (from != font && has_glyph(fonts, from, cp)) {
     return from;
   }
 
-  var fallbacks: MythicFallbacks = fonts->fallbacks.data[from];
+  var other: int32 = from_fallbacks(fonts, from, cp);
 
-  for i: int32 in 0..fallbacks.n {
-    if (mythic_ttf_glyph_index(mythic_fonts_ttf(fonts, fallbacks.font[i]), cp) == 0) {
-      continue;
-    }
-
-    return mythic_fonts_face(fonts, fallbacks.font[i], flags);
+  if (other < 0) {
+    other = from_system(fonts, cp, mythic_emoji_is_colored(cp));
   }
 
-  var other: int32 = if (fonts->system.on) from_system(fonts, cp) else -1;
+  return if (other < 0) font else face_like(fonts, other, font);
+}
 
-  return if (other < 0) font else mythic_fonts_face(fonts, other, flags);
+// the face of a font that goes with text set in font. pictures have only one
+fn face_like(fonts: MythicFonts*, other: int32, font: int32) -> int32 {
+  if (mythic_fonts_ttf(fonts, other)->colored) {
+    return other;
+  }
+
+  return mythic_fonts_face(fonts, other, fonts->faces.data[font].flags);
+}
+
+/// the same for a character that the one behind it asks to be in color, or not to be
+export fn mythic_fonts_pick_kind(
+  fonts: MythicFonts*,
+  font: int32,
+  cp: uint32,
+  colored: bool
+) -> int32 {
+  var own: bool = has_glyph(fonts, font, cp)
+      && mythic_fonts_ttf(fonts, font)->colored == colored;
+
+  if (own || !is_font(fonts, font)) {
+    return font;
+  }
+
+  var other: int32 = from_fallbacks(fonts, plain_font(fonts, font), cp);
+
+  if (other < 0 || mythic_fonts_ttf(fonts, other)->colored != colored) {
+    other = from_system(fonts, cp, colored);
+  }
+
+  return if (other < 0) mythic_fonts_pick(fonts, font, cp) else face_like(fonts, other, font);
 }
 
 /// font 0 for unknown ids
@@ -516,6 +577,7 @@ export fn mythic_fonts_frame_begin(fonts: MythicFonts*, frame_number: int64) {
   mythic_arena_reset(mythic_fonts_arena(fonts));
   mythic_glyph_frame_begin(&fonts->glyphs);
   mythic_system_fonts_frame_begin(&fonts->system);
+  fonts->colors.frame = frame_number;
   take_found(fonts);
 
   if (fonts->answered) {
@@ -567,6 +629,7 @@ export fn mythic_fonts_destroy(fonts: MythicFonts*) {
 
   mythic_map_free<MythicTextCacheEnt>(&fonts->layouts);
   mythic_glyph_cache_free(&fonts->glyphs);
+  mythic_color_glyphs_free(&fonts->colors);
   mythic_vec_free<MythicTtf>(&fonts->ttfs);
   mythic_vec_free<int32>(&fonts->tnum);
   mythic_vec_free<MythicFontRules>(&fonts->rules);

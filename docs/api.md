@@ -736,9 +736,22 @@ fn mythic_font_face_set(ui: MythicUi*, font: int32, flags: int32, face: int32)
 
 `mythic_font_face` gives the bold or italic face of a font, for `MYTHIC_FACE_BOLD`, `MYTHIC_FACE_ITALIC` or both added up. It goes where a font ID goes, for example into a run of styled text. The face is made from the font's own outlines and keeps the width of every letter, so columns of a code font stay in line. `mythic_font_face_set` puts a font you loaded in its place.
 
-A character a font lacks comes from another font. The built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, `mythic_font_fallback` puts a font of yours in front of them and `mythic_font_fallback_last` behind them. A font takes 12. For any other character, such as Japanese, a window looks through the fonts of the system. That takes a few frames, and a box shows until then. `mythic_font_system(ui, false)` turns the search off. Arabic letters are not joined, Hebrew and Arabic are drawn from left to right, and color emoji are not drawn.
+A character a font lacks comes from another font. The built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, `mythic_font_fallback` puts a font of yours in front of them and `mythic_font_fallback_last` behind them. A font takes 12. For any other character, such as Japanese, a window looks through the fonts of the system. That takes a few frames, and a box shows until then. `mythic_font_system(ui, false)` turns the search off.
 
 A tab character moves to the next multiple of 4 spaces, or of `MythicTextStyle.tab` spaces when that is set.
+
+## Emoji
+
+Emoji are drawn in color in every label, field and styled text, with the emoji font of the system or one you add with `mythic_font_fallback`. Flags, families, skin tones and keys such as 1️⃣ are one picture. The caret, the arrow keys, the mouse and Backspace take each of them as one character, and a line can end between two of them. A sign that has both forms, such as ☎, is drawn like a letter unless U+FE0F follows it, and U+FE0E asks for the letter form.
+
+Fonts with PNG pictures (CBDT) and with flat layers of color (COLR version 0) work. Gradients of COLR version 1, SVG and the pictures of Apple fonts do not.
+
+```mettle
+fn mythic_text_step_next(bytes: uint8*, len: int64, byte_index: int64) -> int64
+fn mythic_text_step_prev(bytes: uint8*, len: int64, byte_index: int64) -> int64
+```
+
+These are for an editor of your own. They give the end of the character at `byte_index` and the start of the one before it, as a reader counts them: a letter with its marks, or a whole emoji.
 
 ## Arabic and Hebrew
 

@@ -28,6 +28,7 @@ export struct MythicTtf {
   glyf: int64;
   glyf_len: int64;
   cff: MythicCff;       // outlines of an .otf, len 0 for a font with glyf
+  colored: bool;        // has pictures or outlines in colors
   // subtable offsets (0 = absent)
   cmap4: int64;
   cmap12: int64;
@@ -136,8 +137,15 @@ fn find_outlines(face: MythicTtf*) -> bool {
   }
 
   face->cff.len = 0;
+  face->glyf_len = 0;
 
   return false;
+}
+
+fn has_colors(face: MythicTtf*) -> bool {
+  var ln: int64 = 0;
+
+  return mythic_ttf_table(face, "CBDT", &ln) != 0 || mythic_ttf_table(face, "COLR", &ln) != 0;
 }
 
 /// false when the data is not a usable font
@@ -263,8 +271,10 @@ export fn mythic_ttf_init_at(face: MythicTtf*, data: uint8*, len: int64, index: 
     face->dir = (int64)rd32(face, 12 + (int64)index * 4);
   }
 
-  if (!is_font_kind(rd32(face, face->dir)) || !find_outlines(face) || !read_metrics(face)
-      || !find_maps(face)) {
+  face->colored = has_colors(face);
+
+  if (!is_font_kind(rd32(face, face->dir)) || (!find_outlines(face) && !face->colored)
+      || !read_metrics(face) || !find_maps(face)) {
     return false;
   }
 

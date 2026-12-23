@@ -6,6 +6,7 @@ import "mythic_ui";
 import "mythic_ctx";
 import "mythic_input";
 import "mythic_utf8";
+import "mythic_text_steps";
 import "mythic_text_buf";
 
 // edits of one kind in a row are one undo step
@@ -242,14 +243,14 @@ fn take_caret_key(edit: MythicEditState*, buf: MythicTextBuf*, press: MythicKeyE
   var to: int64 = 0;
 
   if (press.key == MYTHIC_KEY_LEFT) {
-    to = if (whole_words) mythic_textbuf_word_left(buf, at) else mythic_utf8_prev(
+    to = if (whole_words) mythic_textbuf_word_left(buf, at) else mythic_text_step_prev(
       buf->data,
       buf->len,
       at
     );
     to = if (leaves) mythic_edit_low(edit) else to;
   } else if (press.key == MYTHIC_KEY_RIGHT) {
-    to = if (whole_words) mythic_textbuf_word_right(buf, at) else mythic_utf8_next(
+    to = if (whole_words) mythic_textbuf_word_right(buf, at) else mythic_text_step_next(
       buf->data,
       buf->len,
       at
@@ -281,14 +282,14 @@ fn erase(ui: MythicUi*, buf: MythicTextBuf*, press: MythicKeyEvent) -> bool {
       return edit_delete(ui, buf, mythic_textbuf_word_left(buf, lo), lo, MYTHIC_RUN_NONE);
     }
 
-    return edit_delete(ui, buf, mythic_utf8_prev(buf->data, buf->len, lo), lo, RUN_BACK);
+    return edit_delete(ui, buf, mythic_text_step_erase(buf->data, buf->len, lo), lo, RUN_BACK);
   }
 
   if (whole_words) {
     return edit_delete(ui, buf, hi, mythic_textbuf_word_right(buf, hi), MYTHIC_RUN_NONE);
   }
 
-  return edit_delete(ui, buf, hi, mythic_utf8_next(buf->data, buf->len, hi), RUN_DEL);
+  return edit_delete(ui, buf, hi, mythic_text_step_next(buf->data, buf->len, hi), RUN_DEL);
 }
 
 fn undo(edit: MythicEditState*, buf: MythicTextBuf*) -> bool {

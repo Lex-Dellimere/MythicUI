@@ -1,0 +1,208 @@
+// finds the colored form of a glyph: a PNG in CBDT, or outlines in colors in COLR
+import "mythic_types";
+import "mythic_ttf";
+import "mythic_rule_tables";
+
+const STRIKE_BYTES: int64 = 48;
+const PNG_SMALL: int32 = 17;             // image formats, by how much they say about the place
+const PNG_LARGE: int32 = 18;
+const LAYER_BYTES: int64 = 4;
+const TEXT_COLOR: int32 = 0xFFFF;        // the place in the palette that stands for it
+
+/// a PNG of a glyph and its place from the pen, for text of one size
+export struct MythicGlyphPng {
+  data: uint8*;                          // in the bytes of the font, 0 without a picture
+  len: int64;
+  text_size: float32;                    // px of the em the picture is made for
+  left: int32;                           // px
+  up: int32;                             // from the baseline to its top
+}
+
+/// the outlines of a glyph, drawn over each other
+export struct MythicGlyphLayers {
+  table: MythicRuleTable;
+  at: int64;
+  count: int32;                          // 0 for a glyph without
+}
+
+export struct MythicGlyphLayer {
+  glyph: int32;
+  color: uint32;                         // 0xAARRGGBB
+  as_text: bool;                         // takes the color of the text
+}
+
+fn table_of(face: MythicTtf*, tag: string) -> MythicRuleTable {
+  var table: MythicRuleTable;
+  var length: int64 = 0;
+  var at: int64 = mythic_ttf_table(face, tag, &length);
+
+  if (at != 0) {
+    table.data = face->data + at;
+    table.len = length;
+  }
+
+  return table;
+}
+
+fn byte_at(table: MythicRuleTable*, at: int64) -> int32 {
+  return if (at < 0 || at >= table->len) 0 else (int32)table->data[at];
+}
+
+fn signed_byte_at(table: MythicRuleTable*, at: int64) -> int32 {
+  var value: int32 = byte_at(table, at);
+
+  return if (value > 127) value - 256 else value;
+}
+
+// the smallest set of pictures that is large enough for text of size px, else the largest. 0 when
+// the font has none
+fn strike_for(index: MythicRuleTable*, glyph: int32, size: float32) -> int64 {
+  var best: int64 = 0;
+  var best_size: int32 = 0;
+
+  for i: int64 in 0..mythic_rule_u32(index, 4) {
+    var strike: int64 = 8 + i * STRIKE_BYTES;
+
+    if (strike + STRIKE_BYTES > index->len) {
+      break;
+    }
+
+    var strike_size: int32 = byte_at(index, strike + 45);
+    var enough: bool = (float32)strike_size >= size;
+    var better: bool = if ((float32)best_size >= size)
+        enough && strike_size < best_size else strike_size > best_size;
+
+    if (better && glyph >= mythic_rule_u16(index, strike + 40)
+        && glyph <= mythic_rule_u16(index, strike + 42)) {
+      best = strike;
+      best_size = strike_size;
+    }
+  }
+
+  return best;
+}
+
+// where the picture of a glyph is in CBDT, with its image format. 0 when it has none
+fn picture_at(index: MythicRuleTable*, strike: int64, glyph: int32, format: int32*) -> int64 {
+  var list: int64 = mythic_rule_u32(index, strike);
+
+  for i: int64 in 0..mythic_rule_u32(index, strike + 8) {
+    var range: int64 = list + i * 8;
+    var first: int32 = mythic_rule_u16(index, range);
+
+    if (range + 8 > index->len) {
+      break;
+    }
+
+    if (glyph < first || glyph > mythic_rule_u16(index, range + 2)) {
+      continue;
+    }
+
+    var part: int64 = list + mythic_rule_u32(index, range + 4);
+    var place: int64 = (int64)(glyph - first);
+    var kind: int32 = mythic_rule_u16(index, part);
+    var from: int64 = 0;
+    var end: int64 = 0;
+
+    if (kind == 1) {
+      from = mythic_rule_u32(index, part + 8 + place * 4);
+      end = mythic_rule_u32(index, part + 12 + place * 4);
+    } else if (kind == 3) {
+      from = (int64)mythic_rule_u16(index, part + 8 + place * 2);
+      end = (int64)mythic_rule_u16(index, part + 10 + place * 2);
+    }
+
+    *format = mythic_rule_u16(index, part + 2);
+
+    return if (end > from) mythic_rule_u32(index, part + 4) + from else 0;
+  }
+
+  return 0;
+}
+
+/// size is that of the text, in px
+export fn mythic_color_font_png(face: MythicTtf*, glyph: int32, size: float32) -> MythicGlyphPng {
+  var png: MythicGlyphPng;
+  var index: MythicRuleTable = table_of(face, "CBLC");
+  var pictures: MythicRuleTable = table_of(face, "CBDT");
+  var strike: int64 = strike_for(&index, glyph, size);
+  var format: int32 = 0;
+
+  if (strike == 0) {
+    return png;
+  }
+
+  var at: int64 = picture_at(&index, strike, glyph, &format);
+  var bytes: int64 = at + (if (format == PNG_SMALL) 5 else 8);
+
+  if (at == 0 || (format != PNG_SMALL && format != PNG_LARGE)) {
+    return png;
+  }
+
+  var length: int64 = mythic_rule_u32(&pictures, bytes);
+
+  if (bytes + 4 + length > pictures.len) {
+    return png;
+  }
+
+  png.data = pictures.data + bytes + 4;
+  png.len = length;
+  png.text_size = (float32)byte_at(&index, strike + 45);
+  png.left = signed_byte_at(&pictures, at + 2);
+  png.up = signed_byte_at(&pictures, at + 3);
+
+  return png;
+}
+
+export fn mythic_color_font_layers(face: MythicTtf*, glyph: int32) -> MythicGlyphLayers {
+  var layers: MythicGlyphLayers = { table: table_of(face, "COLR") };
+  var glyphs: int64 = mythic_rule_u32(&layers.table, 4);
+  var low: int32 = 0;
+  var high: int32 = mythic_rule_u16(&layers.table, 2);
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+    var entry: int64 = glyphs + (int64)middle * 6;
+    var found: int32 = mythic_rule_u16(&layers.table, entry);
+
+    if (found == glyph) {
+      var first: int64 = (int64)mythic_rule_u16(&layers.table, entry + 2);
+      layers.at = mythic_rule_u32(&layers.table, 8) + first * LAYER_BYTES;
+      layers.count = mythic_rule_u16(&layers.table, entry + 4);
+
+      break;
+    }
+
+    if (found < glyph) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return layers;
+}
+
+export fn mythic_color_font_layer(
+  face: MythicTtf*,
+  layers: MythicGlyphLayers*,
+  layer_index: int32
+) -> MythicGlyphLayer {
+  var at: int64 = layers->at + (int64)layer_index * LAYER_BYTES;
+  var place: int32 = mythic_rule_u16(&layers->table, at + 2);
+  var layer: MythicGlyphLayer = { as_text: place == TEXT_COLOR };
+  layer.glyph = mythic_rule_u16(&layers->table, at);
+
+  if (layer.as_text) {
+    return layer;
+  }
+
+  var palette: MythicRuleTable = table_of(face, "CPAL");
+  var first: int64 = (int64)mythic_rule_u16(&palette, 12);
+  var color: int64 = mythic_rule_u32(&palette, 8) + (first + (int64)place) * 4;
+  layer.color = ((uint32)byte_at(&palette, color + 3) << (uint32)24)
+      | ((uint32)byte_at(&palette, color + 2) << (uint32)16)
+      | ((uint32)byte_at(&palette, color + 1) << (uint32)8) | (uint32)byte_at(&palette, color);
+
+  return layer;
+}

@@ -18,12 +18,15 @@ export struct MythicFontFile {
   name: int64;                   // where the file name starts, in names
   rank: int32;
   read: bool;
+  colored: bool;                 // named as one with pictures in color
+  font: int32;                   // the id it was given plus 1, 0 while it is not in use
   blocks: MythicFontBlocks;
 }
 
 struct Wanted {
   cp: uint32;
-  next: int64;                   // file to try
+  colored: bool;
+  next: int64;                   // file to try. behind the last one come those of the other kind
 }
 
 export struct MythicSystemFonts {
@@ -39,10 +42,12 @@ export struct MythicSystemFonts {
 
 export struct MythicFoundFont {
   cp: uint32;
+  colored: bool;                 // asked for in color
+  file: int32;
   data: uint8*;                  // 0 when no font has cp
   len: int64;
   index: int32;
-  font: int32;                   // the id it was given
+  font: int32;                   // the id it was given, -1 for none yet
 }
 
 struct Listing {
@@ -146,7 +151,8 @@ fn add_entry(data: rawptr, name: uint8*, len: int64, folder: bool) {
       path: at,
       len: library->names.len - at,
       name: library->names.len - len,
-      rank: rank_of(name, len)
+      rank: rank_of(name, len),
+      colored: count_of(name, len, ["emoji", "seguiemj", "joypixels"]) > 0
     };
     mythic_vec_push<int32>(&library->order, (int32)library->files.len);
     mythic_vec_push<MythicFontFile>(&library->files, file);
@@ -273,8 +279,9 @@ fn try_file(
   return false;
 }
 
-/// asks for a font with cp. mythic_system_fonts_next gives the answer
-export fn mythic_system_fonts_want(library: MythicSystemFonts*, cp: uint32) {
+/// asks for a font with cp, colored or plain, and for one of the other kind when there is none.
+/// mythic_system_fonts_next gives the answer
+export fn mythic_system_fonts_want(library: MythicSystemFonts*, cp: uint32, colored: bool) {
   if (!library->listed) {
     library->listed = true;
     library->region = places.region();
@@ -282,13 +289,23 @@ export fn mythic_system_fonts_want(library: MythicSystemFonts*, cp: uint32) {
     sort(library);
   }
 
-  var wanted: Wanted = { cp: cp };
+  var wanted: Wanted = { cp: cp, colored: colored };
   mythic_vec_push<Wanted>(&library->wanted, wanted);
 }
 
 /// the first character in line. ask only while busy
 export fn mythic_system_fonts_first(library: MythicSystemFonts*) -> uint32 {
   return library->wanted.data[0].cp;
+}
+
+/// whether the first one in line is wanted in color
+export fn mythic_system_fonts_first_colored(library: MythicSystemFonts*) -> bool {
+  return library->wanted.data[0].colored;
+}
+
+/// says which id the font of an answer was given
+export fn mythic_system_fonts_name(library: MythicSystemFonts*, found: MythicFoundFont*) {
+  library->files.data[found->file].font = found->font + 1;
 }
 
 export fn mythic_system_fonts_drop(library: MythicSystemFonts*) {
@@ -314,7 +331,17 @@ export fn mythic_system_fonts_frame_begin(library: MythicSystemFonts*) {
   library->budget = PER_FRAME;
 }
 
-/// the answer for the first character in line. false when there is none yet in this frame
+// the file whose turn it is, or -1 when this round is for files of the other kind
+fn file_to_try(library: MythicSystemFonts*, wanted: Wanted*) -> int32 {
+  var count: int64 = library->order.len;
+  var file: int32 = library->order.data[wanted->next % count];
+  var same_kind: bool = library->files.data[file].colored == wanted->colored;
+
+  return if (same_kind == (wanted->next < count)) file else -1;
+}
+
+/// the answer for the first character in line. false when there is none yet in this frame. a font
+/// in use comes back with its id and without data
 export fn mythic_system_fonts_next(library: MythicSystemFonts*, out: MythicFoundFont*) -> bool {
   if (library->wanted.len == 0) {
     return false;
@@ -322,13 +349,16 @@ export fn mythic_system_fonts_next(library: MythicSystemFonts*, out: MythicFound
 
   var wanted: Wanted* = &library->wanted.data[0];
   out->cp = wanted->cp;
+  out->colored = wanted->colored;
   out->data = 0;
+  out->font = -1;
   var found: bool = false;
 
-  while (!found && wanted->next < library->order.len) {
-    var file: MythicFontFile* = &library->files.data[library->order.data[wanted->next]];
+  while (!found && wanted->next < library->order.len * 2) {
+    var index: int32 = file_to_try(library, wanted);
+    var file: MythicFontFile* = &library->files.data[mythic_maxi(index, 0)];
 
-    if (!file->read || mythic_font_blocks_have(&file->blocks, wanted->cp)) {
+    if (index >= 0 && (!file->read || mythic_font_blocks_have(&file->blocks, wanted->cp))) {
       if (library->budget <= 0) {
         to_the_end(library);
 
@@ -336,6 +366,13 @@ export fn mythic_system_fonts_next(library: MythicSystemFonts*, out: MythicFound
       }
 
       found = try_file(library, file, wanted->cp, out);
+      out->file = index;
+    }
+
+    if (found && file->font > 0) {
+      os.unmap_file(out->data, out->len);
+      out->data = 0;
+      out->font = file->font - 1;
     }
 
     wanted->next = wanted->next + 1;

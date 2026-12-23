@@ -1,4 +1,7 @@
 // where a line may end, and which characters show nothing
+import "mythic_emoji";
+
+const FIRST_PICTURE: uint32 = 0x231A;      // from here on lines may end beside any
 
 export fn mythic_break_is_space(cp: uint32) -> bool {
   return cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0;
@@ -19,13 +22,17 @@ export fn mythic_break_is_unseen(cp: uint32) -> bool {
     return true;
   }
 
-  return cp >= (uint32)0xE0100 && cp <= (uint32)0xE01EF;
+  return cp >= (uint32)0xE0000 && cp <= (uint32)0xE0FFF;
 }
 
-/// Chinese characters and Japanese syllables, which are written without spaces
+/// Chinese characters, Japanese syllables and pictures, which are written without spaces
 export fn mythic_break_is_unspaced(cp: uint32) -> bool {
-  if (cp < (uint32)0x2E80) {
+  if (cp < FIRST_PICTURE) {
     return false;
+  }
+
+  if (cp < (uint32)0x2E80 || (cp >= (uint32)0x1F000 && cp < (uint32)0x20000)) {
+    return mythic_emoji_is_picture(cp) || mythic_emoji_is_flag_letter(cp);
   }
 
   if (cp <= (uint32)0x312F || (cp >= (uint32)0x3190 && cp <= (uint32)0x9FFF)) {
