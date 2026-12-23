@@ -8,6 +8,7 @@ import "mythic_anim";
 import "mythic_paint";
 import "mythic_layout";
 import "mythic_icons";
+import "mythic_w_tooltip";
 import "mythic_w_popup";
 import "mythic_w_menu";
 
@@ -87,6 +88,10 @@ export fn mythic_doc_tab_width(ui: MythicUi*, label: string) -> float32 {
   var text: float32 = mythic_text_size(ui, label, mythic_theme(ui)->type.label).x;
   text = mythic_clampf(text, LABEL_MIN, LABEL_MAX);
   return mythic_ceilf(PAD + text + SLOT_GAP + SLOT + SLOT_GAP);
+}
+
+fn is_cut(ui: MythicUi*, label: string) -> bool {
+  return mythic_text_size(ui, label, mythic_theme(ui)->type.label).x > LABEL_MAX;
 }
 
 fn measure(ui: MythicUi*, s: Strip*) {
@@ -268,6 +273,10 @@ fn tab_node(
   look->ring = colors->focus_ring;
   if (changed && !hot) { look->mark = colors->text_secondary; }
   mythic_node_paint(ui, &paint_tab, (rawptr)look);
+  if (is_cut(ui, s->tabs[i].label) && !lifted && !away) {
+    ui->last = out.r;
+    mythic_tooltip(ui, s->tabs[i].label);
+  }
   return out;
 }
 

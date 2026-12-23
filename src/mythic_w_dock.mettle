@@ -1,4 +1,5 @@
 // draws a dock: stacks of tabs, the lines between them, and a panel on its way to another place
+import "std/mem";
 import "mythic_base";
 import "mythic_types";
 import "mythic_theme";
@@ -17,6 +18,9 @@ import "mythic_dock_drop" as drop;
 
 const GRAB: float32 = 7.0;
 const DROP_TAU: float32 = 45.0;
+const HELD_HEIGHT: float32 = 28.0;
+const HELD_PAD: float32 = 10.0;
+const HELD_OFF: float32 = 12.0;    // from the pointer
 
 struct Run {
   id: uint64;
@@ -26,11 +30,13 @@ struct Run {
   rect: MythicRect;  // of the dock in the window
   stack: int32*;     // the stacks to show
   count: int32;
+  line: room.Divider*;
+  lines: int64;
   at: int32;
   open: bool;
   held: uint64;      // panel pulled out of its tabs in this pass
   over: drop.Target;
-  move: drop.Target;      // done at the end, since it can change every stack
+  move: drop.Target; // done at the end, since it can change every stack
   moved: uint64;
   shut: uint64;
   ev: MythicDockEvent;
@@ -122,6 +128,11 @@ fn lay_out(ui: MythicUi*, r: Run*) {
   }
   room.arrange(d, d->root, all, ui->scale, &g_mythic_dock_lines);
   collect(r, d->root);
+  // a copy, because a panel may hold a dock of its own
+  r->lines = g_mythic_dock_lines.len;
+  var bytes: int64 = r->lines * sizeof(room.Divider);
+  r->line = (room.Divider*)mythic_arena_alloc_zero(ui->arena, bytes + 8);
+  if (bytes > 0) { memcpy((rawptr)r->line, (rawptr)g_mythic_dock_lines.data, bytes); }
 }
 
 fn in_window(r: Run*, part: MythicRect) -> MythicRect {
@@ -335,10 +346,9 @@ fn divider(ui: MythicUi*, r: Run*, line: room.Divider) {
   if (hit.press_count > 0) {
     st->f[0] = tree.extent(tree.pane_at(r->d, line.left)->rect, kind);
   }
-  if (!hit.pressed && !hit.released) { return; }
+  if ((!hit.pressed && !hit.released) || !hit.dragging) { return; }
   var way: float32 = hit.pointer.y - hit.drag_start.y;
   if (line.row) { way = hit.pointer.x - hit.drag_start.x; }
-  if (!hit.dragging) { return; }
   if (room.slide(r->d, line.left, line.right, st->f[0] + way)) { ui->repass = true; }
 }
 
@@ -354,22 +364,29 @@ fn show_target(ui: MythicUi*, r: Run*, t: drop.Target*) {
   mythic_ctx_drop_mark(ui, { x: x, y: y, w: w, h: h });
 }
 
+// the name of the held panel beside the pointer, inside the dock
 fn show_held(ui: MythicUi*, r: Run*, p: MythicVec2) {
   var at: MythicDockPlace = tree.find(r->d, r->held);
   if (at.pane == 0 || tree.tab_at(r->d, at)->listed <= 0) { return; }
   var theme: MythicTheme* = mythic_theme(ui);
+  var title: string = title_of(&r->panels[tree.tab_at(r->d, at)->listed - 1]);
+  var w: float32 = mythic_ceilf(mythic_text_size(ui, title, theme->type.label).x) + 2.0 * HELD_PAD;
+  var x: float32 = p.x + HELD_OFF;
+  var y: float32 = p.y + HELD_OFF;
+  if (x + w > r->rect.w) { x = p.x - HELD_OFF - w; }
+  if (y + HELD_HEIGHT > r->rect.h) { y = p.y - HELD_OFF - HELD_HEIGHT; }
   var b: MythicBox = {
-    height: mythic_fixed(28.0),
-    pad: mythic_pad_xy(10.0, 0.0),
+    width: mythic_fixed(w),
+    height: mythic_fixed(HELD_HEIGHT),
+    pad: mythic_pad_xy(HELD_PAD, 0.0),
     bg: theme->colors.bg_surface_raised,
     border_color: theme->colors.border_strong,
     border_width: 1.0,
     radius: mythic_radius(theme->radius.sm)
   };
-  mythic_overlay_begin(ui, b, { x: p.x + 12.0, y: p.y + 12.0 });
+  mythic_overlay_begin(ui, b, { x: x, y: y });
   mythic_row_begin(ui, { height: mythic_grow(), align_y: MYTHIC_ALIGN_CENTER });
-  var panel: MythicPanel* = &r->panels[tree.tab_at(r->d, at)->listed - 1];
-  mythic_text(ui, title_of(panel), theme->type.label, theme->colors.text_primary);
+  mythic_text(ui, title, theme->type.label, theme->colors.text_primary);
   mythic_end(ui);
   mythic_end(ui);
   mythic_set_cursor(ui, MYTHIC_CURSOR_MOVE);
@@ -413,9 +430,7 @@ fn apply(ui: MythicUi*, r: Run*) {
 export fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent {
   var r: Run* = (Run*)ui->cur->ext;
   close_panel(ui, r);
-  for i: int64 in 0..g_mythic_dock_lines.len {
-    divider(ui, r, g_mythic_dock_lines.data[i]);
-  }
+  for i: int64 in 0..r->lines { divider(ui, r, r->line[i]); }
   drag(ui, r);
   apply(ui, r);
   mythic_end(ui);

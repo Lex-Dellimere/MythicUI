@@ -9,6 +9,7 @@ fn project() {
   mb_import_root("src");
   mb_agents(false);
   mb_bin("showcase", "examples/showcase/showcase.mettle");
+  mb_bin("docking", "examples/docking/docking.mettle");
   mb_on("linux");
   mb_link_libs("c");          // Glint loads libEGL and libGL with dlopen at run time
   mb_on("");

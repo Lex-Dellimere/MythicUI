@@ -121,7 +121,7 @@ fn mythic_doc_tabs(
 ) -> MythicDocTabsEvent
 ```
 
-A strip of tabs for open files. A [dock](#docking) has such strips built in. Your app owns the list: each `MythicDocTab` has an `id` of its own, a `label` and `changed`, which shows a dot until the file is saved. Tabs that do not fit scroll with the wheel, and the selected one comes into view. A button at the end lists them all.
+A strip of tabs for open files. A [dock](#docking) has such strips built in. Your app owns the list: each `MythicDocTab` has an `id` of its own, a `label` and `changed`, which shows a dot until the file is saved. Tabs that do not fit scroll with the wheel, and the selected one comes into view. A button at the end lists them all. A label that is cut shows in full in a tooltip.
 
 The result tells what the user did. `selected` is true when `*selected` changed. `close` is the tab to close, or -1: the user clicked its cross, middle-clicked it or pressed Delete. `from` and `to` ask you to move a tab to a new place in your list, or are -1. `*selected` already fits the list after the move. `menu` and `twice` are the tab that was right clicked or double-clicked, or -1.
 

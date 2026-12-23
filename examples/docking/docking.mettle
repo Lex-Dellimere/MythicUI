@@ -1,0 +1,117 @@
+// panels the user can drag, stack, close and bring back, in an arrangement that outlives the window
+import "std/io";
+import "std/mem";
+import "mythic/mythic";
+
+const SAVED: string = "docking.layout";
+const FIRST: string =
+  "dock1 (c 0 (r 640 (t 220 *\"files\" +\"outline\") (m 0)) (t 180 *\"output\" +\"problems\"))";
+
+struct App {
+  dock: MythicDock;
+  panels: MythicPanel[8];
+  count: int32;
+  open: bool[4];
+}
+
+fn file_name(i: int32) -> string {
+  var names: string[4] = ["main.mettle", "board.mettle", "motor.mettle", "README.md"];
+  return names[i];
+}
+
+fn add(app: App*, p: MythicPanel) {
+  app->panels[app->count] = p;
+  app->count += 1;
+}
+
+fn list_panels(app: App*) {
+  app->count = 0;
+  add(app, { name: "files", title: "Files", side: MYTHIC_SIDE_LEFT });
+  add(app, { name: "outline", title: "Outline", side: MYTHIC_SIDE_LEFT });
+  add(app, { name: "output", title: "Output", side: MYTHIC_SIDE_BOTTOM });
+  add(app, { name: "problems", title: "Problems", side: MYTHIC_SIDE_BOTTOM });
+  for i: int32 in 0..4 { if (app->open[i]) { add(app, { name: file_name(i), file: true }); } }
+}
+
+fn load(app: App*) {
+  var text: uint8[8192];
+  var f: cstring = fopen(SAVED, "rb");
+  var n: int64 = 0;
+  if (f != 0) {
+    n = fread((cstring)&text[0], 1, 8192, f);
+    fclose(f);
+  }
+  if (!mythic_dock_load(&app->dock, mythic_str_view(&text[0], n))) {
+    mythic_dock_load(&app->dock, FIRST);
+  }
+}
+
+fn save(ui: MythicUi*, app: App*) {
+  var text: string = mythic_dock_text(ui, &app->dock);
+  var f: cstring = fopen(SAVED, "wb");
+  if (f == 0) { return; }
+  fwrite(text.chars, 1, text.length, f);
+  fclose(f);
+}
+
+fn menus(ui: MythicUi*, app: App*) {
+  mythic_menubar_begin(ui);
+  if (mythic_menu_begin(ui, "View")) {
+    for i: int32 in 0..4 {
+      var shown: bool = mythic_dock_is_open(&app->dock, app->panels[i].name);
+      var mark: int32 = if (shown) MYTHIC_ICON_CHECK else MYTHIC_ICON_NONE;
+      if (!mythic_menu_item(ui, app->panels[i].title, "", mark)) { continue; }
+      if (shown) { mythic_dock_close(&app->dock, app->panels[i].name); }
+      else { mythic_dock_show(&app->dock, app->panels[i].name); }
+    }
+    mythic_menu_separator(ui);
+    if (mythic_menu_item(ui, "First arrangement", "", MYTHIC_ICON_NONE)) {
+      mythic_dock_load(&app->dock, FIRST);
+    }
+    mythic_end(ui);
+  }
+  mythic_end(ui);
+}
+
+fn panel(ui: MythicUi*, app: App*, at: int32) {
+  var b: MythicBox = { width: mythic_grow(), height: mythic_grow(), pad: mythic_pad(12), gap: 8 };
+  b.bg = mythic_theme(ui)->colors.bg_surface;
+  mythic_column_begin(ui, b);
+  if (at < 0) { mythic_label(ui, "Open a file on the left"); }
+  else if (at == 0) {
+    for i: int32 in 0..4 {
+      if (mythic_button(ui, file_name(i))) {
+        app->open[i] = true;
+        mythic_dock_show(&app->dock, file_name(i));
+      }
+    }
+  } else { mythic_label(ui, app->panels[at].name); }
+  mythic_end(ui);
+}
+
+fn frame(ui: MythicUi*, ud: rawptr) {
+  var app: App* = (App*)ud;
+  var all: MythicBox = { width: mythic_grow(), height: mythic_grow() };
+  list_panels(app);
+  mythic_column_begin(ui, all);
+  menus(ui, app);
+  mythic_dock_begin(ui, "dock", &app->dock, &app->panels[0], app->count, all);
+  var at: int32 = 0;
+  while (mythic_dock_next(ui, &at)) { panel(ui, app, at); }
+  var ev: MythicDockEvent = mythic_dock_end(ui);
+  mythic_end(ui);
+  for i: int32 in 0..4 {
+    if (ev.close >= 0 && app->panels[ev.close].name == file_name(i)) { app->open[i] = false; }
+  }
+  if (ev.changed) { save(ui, app); }
+}
+
+fn main() -> int32 {
+  var app: App* = new App;
+  app->open[0] = true;
+  app->open[1] = true;
+  load(app);
+  var code: int32 = mythic_run({ title: "Docking", width: 1100, height: 700 }, &frame, (rawptr)app);
+  mythic_dock_free(&app->dock);
+  return code;
+}
