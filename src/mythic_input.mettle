@@ -35,7 +35,7 @@ fn drop_clear(ui: MythicUi*) {
   ui->dropped.len = 0;
 }
 
-fn drop_event(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
+fn drop_event(ui: MythicUi*, ev: MythicEvent*) {
   ui->drop_over = ev->kind == MYTHIC_EV_DROP_MOVE;
   ui->in.mouse_inside = ev->kind != MYTHIC_EV_DROP_LEAVE;
 
@@ -43,8 +43,7 @@ fn drop_event(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
     return;
   }
 
-  ui->in.mouse.x = ev->x / scale;
-  ui->in.mouse.y = ev->y / scale;
+  ui->in.mouse = mythic_ctx_window_point(ui, ev);
 
   if (ev->kind != MYTHIC_EV_DROP || ui->plat->take_drop == 0) {
     return;
@@ -74,12 +73,6 @@ fn any_button_down(ui: MythicUi*) -> bool {
   }
 
   return false;
-}
-
-fn scaled(point: MythicVec2, factor: float32) -> MythicVec2 {
-  var moved: MythicVec2 = { x: point.x * factor, y: point.y * factor };
-
-  return moved;
 }
 
 fn key_push(ui: MythicUi*, press: MythicKeyEvent) {
@@ -147,9 +140,8 @@ fn typed_anything(ui: MythicUi*) -> bool {
   return ui->in.keys.len > 0 || ui->in.text.len > 0;
 }
 
-fn move_pointer(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
-  ui->in.mouse.x = ev->x / scale;
-  ui->in.mouse.y = ev->y / scale;
+fn move_pointer(ui: MythicUi*, ev: MythicEvent*) {
+  ui->in.mouse = mythic_ctx_window_point(ui, ev);
   ui->in.mouse_inside = true;
   ui->pointer_window = ev->window;
 }
@@ -167,7 +159,7 @@ fn count_click(ui: MythicUi*, ev: MythicEvent*) {
   ui->last_click_pos = ui->in.mouse;
 }
 
-fn feed_button(ui: MythicUi*, ev: MythicEvent*, scale: float32) -> bool {
+fn feed_button(ui: MythicUi*, ev: MythicEvent*) -> bool {
   var button: int32 = ev->button;
   var down: bool = ev->kind == MYTHIC_EV_MOUSE_DOWN;
 
@@ -182,7 +174,7 @@ fn feed_button(ui: MythicUi*, ev: MythicEvent*, scale: float32) -> bool {
     return false;
   }
 
-  move_pointer(ui, ev, scale);
+  move_pointer(ui, ev);
   ui->in.mods = ev->mods;
 
   if (down) {
@@ -279,24 +271,6 @@ fn feed_text(ui: MythicUi*, ev: MythicEvent*) -> bool {
   return true;
 }
 
-fn feed_scale(ui: MythicUi*, new_scale: float32, scale: float32) {
-  if (new_scale <= 0.0) {
-    return;
-  }
-
-  var factor: float32 = scale / new_scale;
-  ui->in.mouse = scaled(ui->in.mouse, factor);
-  ui->mouse_prev = scaled(ui->mouse_prev, factor);
-  ui->last_click_pos = scaled(ui->last_click_pos, factor);
-  ui->scale = new_scale;
-  ui->size.x = (float32)ui->dev_w / new_scale;
-  ui->size.y = (float32)ui->dev_h / new_scale;
-
-  for i: int64 in 0..ui->windows.len {
-    ui->windows.data[i]->size = scaled(ui->windows.data[i]->size, factor);
-  }
-}
-
 fn feed_focus_out(ui: MythicUi*) {
   ui->in.mouse_inside = false;
   ui->alt_alone = false;
@@ -320,7 +294,7 @@ fn feed_window(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
     }
 
     case MYTHIC_EV_SCALE: {
-      feed_scale(ui, ev->scale, scale);
+      mythic_ctx_window_rescale(ui, 0, ev->scale);
     }
 
     case MYTHIC_EV_FOCUS_IN: {
@@ -354,7 +328,7 @@ fn is_press(kind: int32) -> bool {
 /// when the event must wait for the next frame, and the caller keeps it.
 export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   var kind: int32 = ev->kind;
-  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var scale: float32 = mythic_ctx_window_scale(ui, ev->window);
   var drops: bool = kind >= MYTHIC_EV_DROP && kind <= MYTHIC_EV_DROP_LEAVE;
   var moves: bool = kind == MYTHIC_EV_MOUSE_MOVE || kind == MYTHIC_EV_MOUSE_LEAVE;
 
@@ -375,7 +349,7 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
 
   switch (kind) {
     case MYTHIC_EV_MOUSE_MOVE: {
-      move_pointer(ui, ev, scale);
+      move_pointer(ui, ev);
       ui->in.moved = true;
     }
 
@@ -387,7 +361,7 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
 
     case MYTHIC_EV_MOUSE_DOWN:
     case MYTHIC_EV_MOUSE_UP: {
-      return feed_button(ui, ev, scale);
+      return feed_button(ui, ev);
     }
 
     case MYTHIC_EV_WHEEL: {
@@ -426,7 +400,7 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   }
 
   if (drops) {
-    drop_event(ui, ev, scale);
+    drop_event(ui, ev);
   }
 
   return true;

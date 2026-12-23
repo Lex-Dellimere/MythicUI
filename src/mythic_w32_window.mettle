@@ -133,8 +133,8 @@ export fn mythic_w32_create_window(
   return window->opened;
 }
 
-// the window may have opened on a monitor with another scale
-export fn mythic_w32_fit_monitor(window: MythicW32*, desc: MythicWindowDesc*) {
+// the window may be on a monitor with another scale than the first one
+fn fit_scale(window: MythicW32*, desc: MythicWindowDesc*) {
   if (window->p_get_dpi_for_window == 0) {
     return;
   }
@@ -213,32 +213,42 @@ export fn mythic_w32_move_window(window: MythicW32*, across: int32, down: int32)
   mythic_w32_SetWindowPos(window->hwnd, 0, across, down, 0, 0, 0x15);
 }
 
-/// moves the window so that the corner of what it shows is at the place asked for, or as near as
-/// its monitor allows
-export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
-  if (!desc->placed) {
-    return;
-  }
-
+// the corner of what it shows goes to the place asked for
+fn go_to_place(window: MythicW32*, desc: MythicWindowDesc*) {
   var corner: MythicW32Point;
   var frame: MythicW32Rect;
   mythic_w32_ClientToScreen(window->hwnd, &corner);
   mythic_w32_GetWindowRect(window->hwnd, &frame);
-  var across: int32 = desc->x - corner.x;
-  var down: int32 = desc->y - corner.y;
-  frame.left = frame.left + across;
-  frame.right = frame.right + across;
-  frame.top = frame.top + down;
-  frame.bottom = frame.bottom + down;
+  mythic_w32_move_window(
+    window,
+    frame.left + desc->x - corner.x,
+    frame.top + desc->y - corner.y
+  );
+}
 
-  if (desc->marker) {
-    mythic_w32_move_window(window, frame.left, frame.top);
+fn stay_on_monitor(window: MythicW32*) {
+  var frame: MythicW32Rect;
+  mythic_w32_GetWindowRect(window->hwnd, &frame);
+  var place: MythicRectI = fit_frame(&frame);
+  mythic_w32_SetWindowPos(window->hwnd, 0, place.x, place.y, place.w, place.h, 0x14);
+}
+
+/// puts the window where it was asked to be, in the size for the monitor there, or as near as that
+/// monitor allows
+export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
+  if (!desc->placed) {
+    fit_scale(window, desc);
 
     return;
   }
 
-  var place: MythicRectI = fit_frame(&frame);
-  mythic_w32_SetWindowPos(window->hwnd, 0, place.x, place.y, place.w, place.h, 0x14);
+  go_to_place(window, desc);
+  fit_scale(window, desc);
+  go_to_place(window, desc);    // another scale has another frame
+
+  if (!desc->marker) {
+    stay_on_monitor(window);
+  }
 }
 
 fn take_keyboard(window: MythicW32*) {

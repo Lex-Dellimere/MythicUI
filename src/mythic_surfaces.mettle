@@ -44,7 +44,7 @@ fn describe(ui: MythicUi*, window: MythicWindow*, main: MythicPlatform*) -> Myth
     min_width: mythic_iround(window->least.x),
     min_height: mythic_iround(window->least.y),
     resizable: true,
-    scale: ui->scale,
+    scale: ui->scale_asked,
     placed: window->placed,
     x: mythic_iround(window->place.x),
     y: mythic_iround(window->place.y),
@@ -239,7 +239,7 @@ fn move_across(
   }
 }
 
-/// puts an event of the main window, or of another with from, at its place in the plane
+/// gives an event of the main window, or of another with from, to the window it is for
 export fn mythic_surfaces_place(
   surfaces: MythicSurfaces*,
   ui: MythicUi*,
@@ -255,8 +255,6 @@ export fn mythic_surfaces_place(
   if (ui->drag_across && event->kind != MYTHIC_EV_DROP && event->kind != MYTHIC_EV_DROP_MOVE) {
     move_across(surfaces, ui, from, event);
   }
-
-  event->x = event->x + (float32)mythic_ctx_window_left(event->window);
 }
 
 /// appends what the windows beside the main one got to queue
@@ -295,8 +293,16 @@ fn draw_surface(surface: MythicSurface*, ui: MythicUi*, painter: MythicPainter) 
     return;
   }
 
+  // it was declared for the scale of the main window
+  if (!surface->window->ready) {
+    surface->force_full = true;
+    mythic_request_frame_in(ui, 1);
+
+    return;
+  }
+
   var fb: MythicFramebuffer = plat->framebuffer(plat->self);
-  var left: int32 = mythic_ctx_window_left(surface->window->slot);
+  var left: int32 = mythic_ctx_window_left(ui, surface->window->slot);
   var resized: bool = fb.w != surface->width || fb.h != surface->height;
   surface->width = fb.w;
   surface->height = fb.h;
@@ -307,7 +313,10 @@ fn draw_surface(surface: MythicSurface*, ui: MythicUi*, painter: MythicPainter) 
 
   painter.dl = &surface->dl;
   mythic_dl_clear_at(&surface->dl, left, fb.w, fb.h);
+  mythic_ctx_window_enter(ui, surface->window->slot);
+  painter.scale = ui->scale;
   mythic_lay_paint(ui, &painter, surface->window->slot);
+  mythic_ctx_window_enter(ui, 0);
   mythic_dl_shift(&surface->dl, (float32)-left);
   var full: bool = surface->force_full || resized;
   var count: int32 = mythic_renderer_render(surface->renderer, &surface->dl, fb, full);

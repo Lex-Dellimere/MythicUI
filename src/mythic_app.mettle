@@ -129,9 +129,10 @@ fn open_other(owner: rawptr, desc: MythicWindowDesc*) -> MythicPlatform* {
   var plat: MythicPlatform* = 0;
 
   if (app->headless) {
-    var width: int32 = mythic_iround((float32)desc->width * desc->scale);
-    var height: int32 = mythic_iround((float32)desc->height * desc->scale);
-    plat = mythic_plat_headless_create(width, height, desc->scale);
+    var scale: float32 = if (desc->scale > 0.0) desc->scale else app->ui->scale;
+    var width: int32 = mythic_iround((float32)desc->width * scale);
+    var height: int32 = mythic_iround((float32)desc->height * scale);
+    plat = mythic_plat_headless_create(width, height, scale);
   } else {
     plat = mythic_plat_native_create();
   }

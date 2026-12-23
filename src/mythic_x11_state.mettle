@@ -82,6 +82,8 @@ export struct MythicX11Place {
   marker: bool;        // the program moves it, and the window manager leaves it alone
   across: int32;
   down: int32;
+  width: int32;        // logical px
+  height: int32;
 }
 
 export struct MythicX11Sizing {

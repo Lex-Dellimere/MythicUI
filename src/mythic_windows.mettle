@@ -4,13 +4,8 @@ import "mythic_base";
 import "mythic_types";
 import "mythic_ui";
 
-const PLANE_STEP: int32 = 32768;    // device px along x from one window's place to the next
+const PLANE_STEP: int32 = 16384;    // logical px along x from one window's place to the next
 const MARKER_SLOT: int32 = 8;       // the first for markers, which take no place from a window
-
-/// left edge of a window's place in the plane, in device px, 0 for the main window
-export fn mythic_ctx_window_left(window_slot: int32) -> int32 {
-  return window_slot * PLANE_STEP;
-}
 
 /// 0 for the main window, and for a slot nobody has
 export fn mythic_ctx_window_at(ui: MythicUi*, window_slot: int32) -> MythicWindow* {
@@ -45,6 +40,7 @@ export fn mythic_ctx_window_add(ui: MythicUi*, id: uint64, marker: bool) -> Myth
   window->id = id;
   window->slot = window_slot;
   window->marker = marker;
+  window->scale = ui->scale;
   mythic_vec_push<MythicWindow*>(&ui->windows, window);
 
   return window;
@@ -76,15 +72,106 @@ export fn mythic_ctx_window_drop(ui: MythicUi*, window: MythicWindow*) {
   free((rawptr)window);
 }
 
+/// device px per logical px in a window
+export fn mythic_ctx_window_scale(ui: MythicUi*, window_slot: int32) -> float32 {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  var scale: float32 = if (ui->window_here != 0) ui->main_scale else ui->scale;
+
+  if (window != 0) {
+    scale = window->scale;
+  }
+
+  return if (scale > 0.0) scale else 1.0;
+}
+
+/// what is declared or painted from here on is in this window and has its scale
+export fn mythic_ctx_window_enter(ui: MythicUi*, window_slot: int32) {
+  if (ui->window_here == 0) {
+    ui->main_scale = ui->scale;
+  }
+
+  ui->scale = if (window_slot == 0) ui->main_scale else mythic_ctx_window_scale(ui, window_slot);
+  ui->window_here = window_slot;
+}
+
+/// left edge of a window's place in the plane, in its device px, 0 for the main window
+export fn mythic_ctx_window_left(ui: MythicUi*, window_slot: int32) -> int32 {
+  var left: float32 = (float32)(window_slot * PLANE_STEP);
+
+  return mythic_iround(left * mythic_ctx_window_scale(ui, window_slot));
+}
+
 /// in the plane, logical px
 export fn mythic_ctx_window_rect(ui: MythicUi*, window_slot: int32) -> MythicRect {
-  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var scale: float32 = mythic_ctx_window_scale(ui, window_slot);
   var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
-  var rect: MythicRect = { x: (float32)mythic_ctx_window_left(window_slot) / scale };
+  var rect: MythicRect = { x: (float32)mythic_ctx_window_left(ui, window_slot) / scale };
   rect.w = if (window != 0) window->size.x else ui->size.x;
   rect.h = if (window != 0) window->size.y else ui->size.y;
 
   return rect;
+}
+
+/// where in the plane an event happened, in logical px
+export fn mythic_ctx_window_point(ui: MythicUi*, event: MythicEvent*) -> MythicVec2 {
+  var scale: float32 = mythic_ctx_window_scale(ui, event->window);
+  var point: MythicVec2 = {
+    x: ((float32)mythic_ctx_window_left(ui, event->window) + event->x) / scale,
+    y: event->y / scale
+  };
+
+  return point;
+}
+
+struct PlaceChange {
+  from_left: float32;    // of the window in the plane
+  to_left: float32;
+  factor: float32;
+}
+
+fn follow_change(point: MythicVec2*, change: PlaceChange*) {
+  point->x = change->to_left + (point->x - change->from_left) * change->factor;
+  point->y = point->y * change->factor;
+}
+
+/// a window shows the same px at another scale, and the pointer in it stays where it is
+export fn mythic_ctx_window_rescale(ui: MythicUi*, window_slot: int32, scale: float32) {
+  if (scale <= 0.0) {
+    return;
+  }
+
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  var change: PlaceChange = { from_left: mythic_ctx_window_rect(ui, window_slot).x };
+  change.factor = mythic_ctx_window_scale(ui, window_slot) / scale;
+
+  if (window == 0) {
+    ui->scale = scale;
+    ui->size.x = (float32)ui->dev_w / scale;
+    ui->size.y = (float32)ui->dev_h / scale;
+  } else {
+    window->scale = scale;
+    window->ready = true;
+    measure_window(window);
+  }
+
+  if (ui->pointer_window != window_slot) {
+    return;
+  }
+
+  change.to_left = mythic_ctx_window_rect(ui, window_slot).x;
+  follow_change(&ui->in.mouse, &change);
+  follow_change(&ui->mouse_prev, &change);
+  follow_change(&ui->last_click_pos, &change);
+}
+
+// one that is not open yet keeps the size it was asked to have
+fn measure_window(window: MythicWindow*) {
+  if (window->dev_w <= 0) {
+    return;
+  }
+
+  window->size.x = (float32)window->dev_w / window->scale;
+  window->size.y = (float32)window->dev_h / window->scale;
 }
 
 /// of what a window shows, in px of the screen. false where the platform does not know it
@@ -261,8 +348,11 @@ export fn mythic_ctx_window_event(ui: MythicUi*, event: MythicEvent*) -> bool {
   }
 
   if (event->kind == MYTHIC_EV_RESIZE) {
-    window->size.x = (float32)event->width / ui->scale;
-    window->size.y = (float32)event->height / ui->scale;
+    window->dev_w = event->width;
+    window->dev_h = event->height;
+    measure_window(window);
+  } else if (event->kind == MYTHIC_EV_SCALE) {
+    mythic_ctx_window_rescale(ui, window->slot, event->scale);
   } else if (event->kind == MYTHIC_EV_CLOSE) {
     window->close_asked = true;
   }

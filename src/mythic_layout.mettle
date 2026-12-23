@@ -287,7 +287,9 @@ export fn mythic_lay_run(ui: MythicUi*) {
 
   // in declaration order, so a nested floating root finds its target already placed
   for i: int64 in 0..ui->floats.len {
-    mythic_lay_float_lay(ui, ui->floats.data[i], sc);
+    var float: MythicNode* = ui->floats.data[i];
+    var float_scale: float32 = mythic_ctx_window_scale(ui, mythic_ctx_window_of(float));
+    mythic_lay_float_lay(ui, float, float_scale);
   }
 
   mythic_lay_float_sort(ui);

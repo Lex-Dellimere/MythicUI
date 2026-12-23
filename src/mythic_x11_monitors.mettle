@@ -218,8 +218,29 @@ fn at_window(x11: MythicX11*) -> int32 {
   );
 }
 
-/// the scale of the window's monitor, or before it opens of the pointer's, where window managers
-/// put new windows. 0 when it is on none
+// the one that holds the corner the program asked for
+fn at_place(x11: MythicX11*) -> int32 {
+  var place: MythicX11Place* = &x11->place;
+
+  return mythic_x11_mon_holding(&x11->monitors, (int64)place->across, (int64)place->down, 1, 1);
+}
+
+fn find_here(x11: MythicX11*) -> int32 {
+  if (x11->place.marker) {
+    return at_place(x11);
+  }
+
+  if (x11->win != 0) {
+    return at_window(x11);
+  }
+
+  var on: int32 = if (x11->place.wanted) at_place(x11) else -1;
+
+  return if (on < 0) at_pointer(x11) else on;
+}
+
+/// the scale of the window's monitor. before it opens that of the place asked for, or of the
+/// pointer, where window managers put new windows. 0 when it is on none
 export fn mythic_x11_mon_scale_here(x11: MythicX11*) -> float32 {
   var monitors: MythicX11Monitors* = &x11->monitors;
 
@@ -237,7 +258,7 @@ export fn mythic_x11_mon_scale_here(x11: MythicX11*) -> float32 {
     return monitors->list[0].scale;
   }
 
-  var on: int32 = if (x11->win == 0) at_pointer(x11) else at_window(x11);
+  var on: int32 = find_here(x11);
 
   return if (on < 0) 0.0 else monitors->list[on].scale;
 }

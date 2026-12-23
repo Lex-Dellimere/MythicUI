@@ -16,6 +16,7 @@ export struct MythicDockPart {
   id: uint64;                      // of its window
   root: int32;
   rect: MythicRect;                // of the room for the panes, in the plane of all windows
+  scale: float32;                  // of the window
   stacks: int32*;                  // those to show
   count: int32;
   lines: MythicDockRoomDivider*;
@@ -153,7 +154,7 @@ fn arrange(ui: MythicUi*, dock: MythicDock*, part: MythicDockPart*) {
   }
 
   mythic_vec_clear<MythicDockRoomDivider>(&g_mythic_dock_lines);
-  mythic_dock_room_arrange(dock, part->root, all, ui->scale, &g_mythic_dock_lines);
+  mythic_dock_room_arrange(dock, part->root, all, part->scale, &g_mythic_dock_lines);
   collect(dock, part, part->root);
   // a copy, because a panel may hold a dock of its own
   part->line_count = g_mythic_dock_lines.len;
@@ -195,6 +196,7 @@ fn add_window(ui: MythicUi*, run: MythicDockRun*, window_index: int32) {
   part->rect = window->rect;
   var state: MythicWindow* = mythic_ctx_window_find(ui, part->id);
   part->rect.x = if (state != 0) mythic_ctx_window_rect(ui, state->slot).x else 0.0;
+  part->scale = if (state != 0) mythic_ctx_window_scale(ui, state->slot) else ui->scale;
   part->rect.y = 0.0;
   arrange(ui, run->d, part);
   run->part_count = run->part_count + 1;
@@ -211,6 +213,7 @@ export fn mythic_dock_run_lay_out(ui: MythicUi*, run: MythicDockRun*, rect: Myth
   main->id = run->id;
   main->root = dock->root;
   main->rect = rect;
+  main->scale = ui->scale;
   run->part_count = 1;
   mythic_dock_room_measure(dock, dock->root);
   arrange(ui, dock, main);

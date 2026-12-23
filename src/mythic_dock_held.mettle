@@ -3,6 +3,7 @@ import "mythic_base";
 import "mythic_types";
 import "mythic_theme";
 import "mythic_ctx";
+import "mythic_windows";
 import "mythic_layout";
 import "mythic_w_window";
 import "mythic_dock_types";
@@ -127,6 +128,7 @@ export fn mythic_dock_held_outside(ui: MythicUi*, run: MythicDockRun*, pointer: 
   }
 
   var width: float32 = width_of(ui, &held);
+  var scale: float32 = mythic_ctx_window_scale(ui, ui->pointer_window);
   var options: MythicWindowOpts = {
     title: held.title,
     width: width,
@@ -134,8 +136,8 @@ export fn mythic_dock_held_outside(ui: MythicUi*, run: MythicDockRun*, pointer: 
     min_width: 1.0,
     min_height: 1.0,
     marker: true,
-    x: pointer.x + OFF * ui->scale,
-    y: pointer.y + OFF * ui->scale,
+    x: pointer.x + OFF * scale,
+    y: pointer.y + OFF * scale,
     box: new_box(ui, width)
   };
   mythic_ctx_window_begin(ui, run->id ^ (uint64)0x68656C64, options);

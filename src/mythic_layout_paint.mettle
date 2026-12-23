@@ -179,7 +179,7 @@ export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*, window_slot: 
   var corners: MythicCorners;
   var bg: uint32 = mythic_paint_color(painter, mythic_theme(ui)->colors.bg_window);
   var rect: MythicRect = {
-    x: (float32)mythic_ctx_window_left(window_slot),
+    x: (float32)mythic_ctx_window_left(ui, window_slot),
     w: (float32)painter->dl->width,
     h: (float32)painter->dl->height
   };

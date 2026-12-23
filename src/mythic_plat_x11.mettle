@@ -88,8 +88,8 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   }
 
   x11->wake_fd = syscall(290, 0, NONBLOCK_CLOEXEC);    // eventfd2
-  mythic_x11_scale_start(x11, desc);
   mythic_x11_place_start(x11, desc);
+  mythic_x11_scale_start(x11, desc);
   x11->win_w = mythic_x11_scale_device_px(x11, desc->width);
   x11->win_h = mythic_x11_scale_device_px(x11, desc->height);
   mythic_x11_place_fit(x11);

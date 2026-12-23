@@ -390,10 +390,11 @@ const TAB_DOWN: float32 = 16.0;
 // in px of the screen
 fn pointer_on_screen(ui: MythicUi*) -> MythicVec2 {
   var origin: MythicRect = mythic_ctx_window_rect(ui, ui->pointer_window);
+  var scale: float32 = mythic_ctx_window_scale(ui, ui->pointer_window);
   var place: MythicVec2;
   mythic_ctx_window_corner(ui, ui->pointer_window, &place);
-  place.x = place.x + (ui->in.mouse.x - origin.x) * ui->scale;
-  place.y = place.y + ui->in.mouse.y * ui->scale;
+  place.x = place.x + (ui->in.mouse.x - origin.x) * scale;
+  place.y = place.y + ui->in.mouse.y * scale;
 
   return place;
 }
@@ -403,9 +404,10 @@ fn window_at_pointer(ui: MythicUi*, run: MythicDockRun*) -> MythicDockWindow {
   var from: MythicDockPlace = mythic_dock_tree_find(run->d, run->held);
   var had: MythicRect = mythic_dock_tree_pane_at(run->d, from.pane)->rect;
   var pointer: MythicVec2 = pointer_on_screen(ui);
+  var scale: float32 = mythic_ctx_window_scale(ui, ui->pointer_window);
   var window: MythicDockWindow = { placed: true };
-  window.rect.x = pointer.x - TAB_ACROSS * ui->scale;
-  window.rect.y = pointer.y - TAB_DOWN * ui->scale;
+  window.rect.x = pointer.x - TAB_ACROSS * scale;
+  window.rect.y = pointer.y - TAB_DOWN * scale;
   window.rect.w = mythic_maxf(had.w, 320.0);
   window.rect.h = mythic_maxf(had.h, 240.0);
 

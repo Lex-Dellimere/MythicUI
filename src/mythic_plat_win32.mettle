@@ -35,7 +35,6 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
 
   mythic_w32_accept_files(window);
   g_mythic_w32_opening = (MythicW32*)0;
-  mythic_w32_fit_monitor(window, desc);
   mythic_w32_place_window(window, desc);
   mythic_w32_show_window(window, desc);
   mythic_w32_push_first_events(window);

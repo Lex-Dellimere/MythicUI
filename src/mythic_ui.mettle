@@ -57,7 +57,11 @@ export struct MythicWindow {
   declared: bool;         // in the latest pass. the loop closes one that is not
   title: MythicBytes;
   title_hash: uint64;
+  scale: float32;         // of the monitor it is on, or what the program asked for
+  ready: bool;            // the platform has told its scale
   size: MythicVec2;       // logical px, as the user made it
+  dev_w: int32;           // the same in device px, 0 until it is open
+  dev_h: int32;
   least: MythicVec2;
   placed: bool;           // it opens at place
   place: MythicVec2;      // on the screen, in its px, of the corner of what the window shows
@@ -359,7 +363,8 @@ export struct MythicUi {
   scale: float32;
   size: MythicVec2;                       // size of the main window, logical px
   windows: MythicVec<MythicWindow*>;      // those beside it
-  window_here: int32;                     // slot of the window that is being declared
+  window_here: int32;                     // slot of the window that is being declared or painted
+  main_scale: float32;                    // of the main window, while scale is that of another
   key_window: int32;                      // of the one with the keyboard
   pointer_window: int32;                  // of the one the pointer was in last
   // of the main window while another has the keyboard

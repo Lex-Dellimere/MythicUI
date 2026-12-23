@@ -56,7 +56,7 @@ fn new_window(ui: MythicUi*, id: uint64, options: MythicWindowOpts*) -> MythicWi
 }
 
 fn leave_window(ui: MythicUi*, node: MythicNode*) {
-  ui->window_here = mythic_ctx_window_of(node->parent);
+  mythic_ctx_window_enter(ui, mythic_ctx_window_of(node->parent));
 }
 
 /// opens a window for as long as it is declared in every frame. close it with mythic_end, also
@@ -90,7 +90,7 @@ export fn mythic_ctx_window_begin(ui: MythicUi*, id: uint64, options: MythicWind
   mythic_box_begin(ui, box);
   ui->cur->window = window->slot;
   ui->cur->end_cb = &leave_window;
-  ui->window_here = window->slot;
+  mythic_ctx_window_enter(ui, window->slot);
   var stays: bool = !window->close_asked;
 
   window->close_asked = false;

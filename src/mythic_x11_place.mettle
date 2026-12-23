@@ -7,6 +7,7 @@ import "mythic_x11_monitors";
 
 const CONFIGURE_WINDOW: int64 = 12;
 const ACROSS_AND_DOWN: int64 = 3;
+const WIDTH_AND_HEIGHT: int64 = 12;
 const CHANGE_ATTRIBUTES: int64 = 2;
 const OVERRIDE_REDIRECT: int64 = 512;
 
@@ -14,6 +15,8 @@ export fn mythic_x11_place_start(x11: MythicX11*, desc: MythicWindowDesc*) {
   x11->place.wanted = desc->placed;
   x11->place.across = desc->x;
   x11->place.down = desc->y;
+  x11->place.width = desc->width;
+  x11->place.height = desc->height;
   x11->place.marker = desc->marker;
   x11->place.checked = desc->marker;
 }
@@ -86,16 +89,28 @@ export fn mythic_x11_place_free(x11: MythicX11*) {
   mythic_x11_send_req(x11, &request[0], 16);
 }
 
-export fn mythic_x11_place_move(x11: MythicX11*, across: int32, down: int32) {
+// what tells which two values these are
+fn configure(x11: MythicX11*, what: int64, first_value: int32, second_value: int32) {
   var request: uint8[20];
   mythic_x11_zero(&request[0], 20);
   mythic_x11_wr8(&request[0], 0, CONFIGURE_WINDOW);
   mythic_x11_wr16(&request[0], 2, 5);
   mythic_x11_wr32(&request[0], 4, x11->win);
-  mythic_x11_wr16(&request[0], 8, ACROSS_AND_DOWN);
-  mythic_x11_wr32(&request[0], 12, (int64)across & 0xFFFFFFFF);
-  mythic_x11_wr32(&request[0], 16, (int64)down & 0xFFFFFFFF);
+  mythic_x11_wr16(&request[0], 8, what);
+  mythic_x11_wr32(&request[0], 12, (int64)first_value & 0xFFFFFFFF);
+  mythic_x11_wr32(&request[0], 16, (int64)second_value & 0xFFFFFFFF);
   mythic_x11_send_req(x11, &request[0], 20);
+}
+
+export fn mythic_x11_place_move(x11: MythicX11*, across: int32, down: int32) {
+  x11->place.across = across;
+  x11->place.down = down;
+  configure(x11, ACROSS_AND_DOWN, across, down);
+}
+
+/// in device px
+export fn mythic_x11_place_resize(x11: MythicX11*, width: int32, height: int32) {
+  configure(x11, WIDTH_AND_HEIGHT, width, height);
 }
 
 /// asks again for a place the window did not get, as i3 puts its frame there. waits for a reply, so

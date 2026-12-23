@@ -6,6 +6,7 @@ import "mythic_x11_state";
 import "mythic_x11_wire";
 import "mythic_x11_connect";
 import "mythic_x11_monitors";
+import "mythic_x11_place";
 
 const MIN_SIZE: int64 = 16;
 const MAX_SIZE: int64 = 32;
@@ -89,6 +90,13 @@ fn apply(x11: MythicX11*, scale: float32) {
 
   x11->scale = scale;
   mythic_x11_scale_set_size_hints(x11);
+
+  if (x11->place.marker) {
+    var width: int32 = mythic_x11_scale_device_px(x11, x11->place.width);
+    var height: int32 = mythic_x11_scale_device_px(x11, x11->place.height);
+    mythic_x11_place_resize(x11, width, height);
+  }
+
   var ev: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: scale };
   mythic_x11_push_ev(x11, ev);
 }
