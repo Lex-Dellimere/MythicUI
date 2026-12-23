@@ -1,0 +1,134 @@
+// keeps copied text after the window closed, where no clipboard manager does. a small process owns
+// the clipboard until another program copies something or the X server ends
+import "std/mem";
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire" as wire;
+import "mythic_x11_connect" as connect;
+import "mythic_x11_clipboard" as clip;
+import "mythic_x11_detach" as detach;
+
+extern fn mettle_rt_startup(argc: int64, argv: rawptr) = "mettle_rt_startup";
+
+const NAME: string = "mythic-clipboard";
+const SOCKET: int32 = 3;
+const STATE: int64 = 4;
+const LAST_READER_US: int64 = 10000000;   // for a copy under way when the clipboard is lost
+
+// events wait for the process that will answer them
+fn leave_it(x: MythicX11*, e: uint8*) -> bool { return false; }
+
+fn make_window(y: MythicX11*) {
+  y->win = wire.new_id(y);
+  var r: uint8[32];
+  wire.zero(&r[0], 32);
+  wire.wr8(&r[0], 0, 1);                  // CreateWindow
+  wire.wr16(&r[0], 2, 8);
+  wire.wr32(&r[0], 4, y->win);
+  wire.wr32(&r[0], 8, y->root);
+  wire.wr16(&r[0], 16, 1);
+  wire.wr16(&r[0], 18, 1);
+  wire.wr16(&r[0], 22, 2);                // InputOnly
+  wire.send_req(y, &r[0], 32);
+}
+
+fn share_atoms(y: MythicX11*, x: MythicX11*) {
+  y->a_utf8 = x->a_utf8;
+  y->a_clipboard = x->a_clipboard;
+  y->a_targets = x->a_targets;
+  y->a_timestamp = x->a_timestamp;
+  y->a_text = x->a_text;
+  y->a_incr = x->a_incr;
+  y->a_multiple = x->a_multiple;
+  y->a_save_targets = x->a_save_targets;
+}
+
+// takes the selections over from x, so that they are never without an owner
+fn take_over(y: MythicX11*, x: MythicX11*) -> bool {
+  make_window(y);
+  share_atoms(y, x);
+  y->own_time = x->own_time;
+  y->clip_len = x->clip_len;
+  if (clip.get_owner(x, x->a_clipboard) != x->win) { return false; }
+  y->own_clip = clip.take(y, y->a_clipboard, y->own_time);
+  if (y->own_clip && x->own_primary) { y->own_primary = clip.take(y, 1, y->own_time); }
+  return y->own_clip;
+}
+
+fn put(fd: int64, p: uint8*, n: int64) -> bool {
+  var done: int64 = 0;
+  while (done < n) {
+    var sent: int64 = syscall(1, fd, &p[done], n - done);
+    if (sent <= 0) { return false; }
+    done = done + sent;
+  }
+  return true;
+}
+
+// the connection, the text, then the events that came in meanwhile, oldest first
+fn write_state(fd: int64, y: MythicX11*, text: uint8*) -> bool {
+  var parked: int64 = (y->rq_tail - y->rq_head) * 32;
+  var unread: int64 = y->rlen - y->rpos;
+  if (parked + unread > wire.X_RBUF) { return false; }
+  var out: MythicX11 = *y;
+  out.fd = SOCKET;
+  out.rpos = 0;
+  out.rlen = parked + unread;
+  if (!put(fd, (uint8*)&out, sizeof(MythicX11)) || !put(fd, text, y->clip_len)) { return false; }
+  var e: uint8[32];
+  while (wire.rq_pop(y, &e[0])) { if (!put(fd, &e[0], 32)) { return false; } }
+  return put(fd, &y->rbuf[y->rpos], unread);
+}
+
+fn read_state() -> MythicX11* {
+  var n: int64 = syscall(8, STATE, 0, 2);
+  var at: int64 = syscall(9, 0, n, 3, 2, STATE, 0);   // mmap, private
+  if (n <= 0 || at < 0) { return 0; }
+  syscall(3, STATE);
+  var y: MythicX11* = (MythicX11*)at;
+  y->clip = (uint8*)at + sizeof(MythicX11);
+  y->rbuf = (uint8*)mythic_malloc(wire.X_RBUF);
+  y->rq = (uint8*)mythic_malloc(wire.X_RQCAP * 32);
+  for i: int64 in 0..y->rlen { y->rbuf[i] = y->clip[y->clip_len + i]; }
+  y->take_packet_cb = &clip.take_packet;
+  return y;
+}
+
+fn serve(stack: int64*) {
+  mettle_rt_startup(stack[0], (rawptr)&stack[1]);
+  syscall(157, 15, NAME.chars);                       // the name ps shows
+  var y: MythicX11* = read_state();
+  var e: uint8[32];
+  while (y != 0 && (y->own_clip || clip.is_sending(y))) {
+    var until: int64 = if (y->own_clip) (int64)-1 else wire.now_mono_us() + LAST_READER_US;
+    if (!clip.next_event(y, until, &e[0])) { break; }
+    clip.answer(y, &e[0]);
+  }
+  syscall(231, 0);
+}
+
+@naked fn entry() {
+  asm {
+    mov rdi, rsp
+    and rsp, -16
+    call serve
+  }
+}
+
+/// call it before the window goes. without a copy of ours that may stay it does nothing
+export fn stay(x: MythicX11*) {
+  if (x->dead || !x->own_clip || !x->clip_stays || x->clip_len == 0) { return; }
+  var y: MythicX11* = new MythicX11;
+  y->take_packet_cb = &leave_it;
+  if (connect.open(y)) {
+    var state: int64 = detach.memory_file(NAME, false);
+    if (state >= 0) {
+      if (take_over(y, x) && write_state(state, y, x->clip)) {
+        detach.start((rawptr)&entry, NAME, (int64)y->fd, state);
+      }
+      syscall(3, state);
+    }
+  }
+  connect.shut(y);
+  free((rawptr)y);
+}

@@ -156,7 +156,7 @@ fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
   return best > 0;
 }
 
-export fn handshake(x: MythicX11*) -> bool {
+fn handshake(x: MythicX11*) -> bool {
   var disp: MythicBytes;
   if (!env_str("DISPLAY", &disp) || disp.len == 0) {
     wire.err_str("DISPLAY is not set; cannot open an X11 window");
@@ -286,6 +286,28 @@ export fn handshake(x: MythicX11*) -> bool {
     return false;
   }
   return true;
+}
+
+/// connects x, which holds nothing but zeros and callbacks. call shut in any case
+export fn open(x: MythicX11*) -> bool {
+  x->fd = -1;
+  x->quiet_seq = -1;
+  x->rbuf = (uint8*)mythic_malloc(wire.X_RBUF);
+  x->rq = (uint8*)mythic_malloc(wire.X_RQCAP * 32);
+  x->id_next = 1;
+  return handshake(x);
+}
+
+export fn shut(x: MythicX11*) {
+  if (x->fd >= 0) { syscall(3, (int64)x->fd); }
+  x->fd = -1;
+  free(x->rbuf);
+  free(x->rq);
+  free(x->setup);
+  x->rbuf = (uint8*)0;
+  x->rq = (uint8*)0;
+  x->setup = (uint8*)0;
+  x->rq_head = x->rq_tail;
 }
 
 // Xft.dpi from the root RESOURCE_MANAGER property, 0 when absent

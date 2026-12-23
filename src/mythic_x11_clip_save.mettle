@@ -35,31 +35,9 @@ fn ask_to_save(x: MythicX11*, manager: int64) {
   wire.send_req(x, &r[0], 24);
 }
 
-// the next event, or false once the time is up. replies nobody waits for give no more time
-fn next_event(x: MythicX11*, until_us: int64, e: uint8*) -> bool {
-  while (!x->dead) {
-    if (wire.rq_pop(x, e)) { return true; }
-    if (x->rpos == x->rlen) {
-      var left: int64 = (until_us - wire.now_mono_us() + 999) / 1000;
-      if (left <= 0) { return false; }
-      var ready: int64 = wire.poll_fd(x, left);
-      if (ready == -4) { continue; }
-      if (ready <= 0) { return false; }
-    }
-    var reply: uint8* = wire.read_packet(x, e);
-    if (reply != 0) {
-      free(reply);
-      continue;
-    }
-    if (x->dead) { return false; }
-    return true;
-  }
-  return false;
-}
-
 /// waits while the manager reads the text. nothing to do without a copy of ours or a manager
 export fn hand_over(x: MythicX11*) {
-  if (!x->own_clip || x->clip_len == 0) { return; }
+  if (!x->own_clip || !x->clip_stays || x->clip_len == 0) { return; }
   var manager: int64 = wire.intern_atom(x, "CLIPBOARD_MANAGER", true);
   if (manager == 0 || clip.get_owner(x, manager) == 0) { return; }
   hide_window(x);
@@ -69,10 +47,9 @@ export fn hand_over(x: MythicX11*) {
   while (true) {
     var until: int64 = wire.now_mono_us() + QUIET_US;
     if (until > end) { until = end; }
-    if (!next_event(x, until, &e[0])) { return; }
-    if (clip.take_packet(x, &e[0])) { continue; }
-    var code: int64 = wire.rd8(&e[0], 0) & 127;
-    if (code == 30) { clip.answer_multiple(x, &e[0]); }
-    if (code == 31 && wire.rd32(&e[0], 12) == manager) { return; }
+    if (!clip.next_event(x, until, &e[0])) { return; }
+    if (clip.answer(x, &e[0])) { continue; }
+    var done: bool = (wire.rd8(&e[0], 0) & 127) == 31;
+    if (done && wire.rd32(&e[0], 12) == manager) { return; }
   }
 }

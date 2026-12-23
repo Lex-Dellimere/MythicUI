@@ -11,6 +11,7 @@ import "mythic_x11_connect" as connect;
 import "mythic_x11_keymap" as keymap;
 import "mythic_x11_clipboard" as clip;
 import "mythic_x11_clip_save" as clip_save;
+import "mythic_x11_clip_keep" as clip_keep;
 import "mythic_x11_drop" as drop;
 import "mythic_x11_touchpad" as touchpad;
 import "mythic_x11_image" as image;
@@ -244,19 +245,13 @@ fn set_title_props(x: MythicX11*, s: uint8*, n: int64) {
 fn x11_connect_once(x: MythicX11*) -> bool {
   if (x->connected != 0) { return x->connected > 0; }
   x->connected = -1;
-  x->fd = -1;
-  x->quiet_seq = -1;
-  x->rbuf = (uint8*)mythic_malloc(wire.X_RBUF);
-  x->rq = (uint8*)mythic_malloc(wire.X_RQCAP * 32);
   x->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * wire.X_EQCAP);
   x->send = (uint8*)mythic_malloc(image.X_STRIP_BYTES);
   x->cursor_shape = -1;
-  if (!connect.handshake(x)) {
-    if (x->fd >= 0) { syscall(3, (int64)x->fd); }
-    x->fd = -1;
+  if (!connect.open(x)) {
+    connect.shut(x);
     return false;
   }
-  x->id_next = 1;
   x->connected = 1;
   return true;
 }
@@ -397,19 +392,12 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
 }
 
 fn free_buffers(x: MythicX11*) {
-  free(x->rbuf);
-  free(x->rq);
   free(x->eq);
   free(x->send);
-  free(x->setup);
   free(x->keymap);
-  x->rbuf = (uint8*)0;
-  x->rq = (uint8*)0;
   x->eq = (MythicEvent*)0;
   x->send = (uint8*)0;
-  x->setup = (uint8*)0;
   x->keymap = (uint8*)0;
-  x->rq_head = x->rq_tail;
   x->eq_head = x->eq_tail;
 }
 
@@ -421,6 +409,7 @@ fn x11_close(self: rawptr) {
     if (x->shm_pending) { image.wait_shm_completion(x); }
     if (x->shm_ok) { image.shm_release(x); }
     clip_save.hand_over(x);
+    clip_keep.stay(x);
     var dr: uint8[8];
     wire.wr8(&dr[0], 0, 4);
     wire.wr8(&dr[0], 1, 0);
@@ -439,8 +428,7 @@ fn x11_close(self: rawptr) {
   x->clip_len = 0;
   x->own_clip = false;
   x->own_primary = false;
-  if (x->fd >= 0) { syscall(3, (int64)x->fd); }
-  x->fd = -1;
+  connect.shut(x);
   if (x->wake_fd >= 0) { syscall(3, x->wake_fd); }
   x->wake_fd = -1;
   x->connected = 0;
@@ -632,6 +620,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->clipboard_set = &clip.set;
   p->clipboard_get = &clip.get;
   p->clipboard_failed = &clip.paste_failed;
+  p->clipboard_keep = &clip.keep;
   p->getenv = &x11_getenv;
   p->watch = &x11_watch;
   p->watch_ready = &x11_watch_ready;

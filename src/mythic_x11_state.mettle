@@ -148,6 +148,8 @@ export struct MythicX11 {
   a_sel: int64;
   clip: uint8*;
   clip_len: int64;
+  clip_stays: bool;                   // this copy may outlive the program
+  ends_with_us: bool;                 // copies from now on may not
   own_clip: bool;
   own_primary: bool;
   sends: MythicX11Send[8];

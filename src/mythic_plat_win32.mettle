@@ -174,6 +174,7 @@ extern fn mythic_w32_GetDeviceCaps(hdc: int64, index: int32) -> int32 = "GetDevi
 extern fn mythic_w32_OpenClipboard(hwnd: int64) -> int32 = "OpenClipboard";
 extern fn mythic_w32_CloseClipboard() -> int32 = "CloseClipboard";
 extern fn mythic_w32_EmptyClipboard() -> int32 = "EmptyClipboard";
+extern fn mythic_w32_GetClipboardOwner() -> int64 = "GetClipboardOwner";
 extern fn mythic_w32_SetClipboardData(format: uint32, mem: int64) -> int64 = "SetClipboardData";
 extern fn mythic_w32_GetClipboardData(format: uint32) -> int64 = "GetClipboardData";
 extern fn mythic_w32_GlobalAlloc(flags: uint32, size: int64) -> int64 = "GlobalAlloc";
@@ -226,6 +227,8 @@ export struct MythicW32 {
   shell32: int64;                    // loaded for file drops, 0 without
   drop: MythicBytes;                 // paths not taken yet
   paste_failed: bool;                // another program kept the clipboard open
+  ends_with_us: bool;                // copies from now on go with the program
+  clip_ends: bool;                   // the last one does
 }
 
 var g_mythic_w32: MythicW32* = 0;
@@ -823,6 +826,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
 fn w32_close(self: rawptr) {
   var w: MythicW32* = (MythicW32*)self;
   if (w->hwnd != 0) {
+    drop_own_copy(w);
     w->opened = false;
     mythic_w32_DestroyWindow(w->hwnd);
     w->hwnd = 0;
@@ -1091,6 +1095,7 @@ fn w32_clipboard_set(self: rawptr, s: uint8*, n: int64) {
     return;
   }
   mythic_w32_EmptyClipboard();
+  w->clip_ends = w->ends_with_us;
   // CF_UNICODETEXT
   if (mythic_w32_SetClipboardData((uint32)13, mem) == 0) { mythic_w32_GlobalFree(mem); }
   mythic_w32_CloseClipboard();
@@ -1143,6 +1148,15 @@ fn w32_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
 
 fn w32_clipboard_failed(self: rawptr) -> bool { return ((MythicW32*)self)->paste_failed; }
 
+fn w32_clipboard_keep(self: rawptr, on: bool) { ((MythicW32*)self)->ends_with_us = !on; }
+
+// Windows keeps copied text after we end, so a copy that may not stay is emptied
+fn drop_own_copy(w: MythicW32*) {
+  if (!w->clip_ends || mythic_w32_GetClipboardOwner() != w->hwnd || !open_clipboard(w)) { return; }
+  mythic_w32_EmptyClipboard();
+  mythic_w32_CloseClipboard();
+}
+
 fn w32_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
   var cname: uint8* = (uint8*)mythic_malloc(n + 1);
   for i: int64 in 0..n { cname[i] = name[i]; }
@@ -1181,6 +1195,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   p->clipboard_set = &w32_clipboard_set;
   p->clipboard_get = &w32_clipboard_get;
   p->clipboard_failed = &w32_clipboard_failed;
+  p->clipboard_keep = &w32_clipboard_keep;
   p->getenv = &w32_getenv;
   p->watch = &w32_watch;
   p->watch_ready = &w32_watch_ready;

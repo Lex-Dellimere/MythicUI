@@ -301,6 +301,12 @@ export fn mythic_clipboard_get(ui: MythicUi*) -> string {
   }
   return out;
 }
+/// copied text stays available after the program ends. false ends copies made from now on with it,
+/// for a password
+export fn mythic_clipboard_keep(ui: MythicUi*, on: bool) {
+  if (ui->plat == 0 || ui->plat->clipboard_keep == 0) { return; }
+  ui->plat->clipboard_keep(ui->plat->self, on);
+}
 /// true when the last mythic_clipboard_get gave up on the program that holds the text
 export fn mythic_clipboard_failed(ui: MythicUi*) -> bool {
   if (ui->plat == 0 || ui->plat->clipboard_failed == 0) { return false; }

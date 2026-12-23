@@ -1,0 +1,118 @@
+// runs a function of this program as a program of its own, which outlives it and holds none of its
+// memory, files or terminal
+import "std/mem";
+
+const PHDR: int64 = 56;
+const HEAD: int64 = 4096;
+
+fn rd64(b: uint8*, at: int64) -> int64 { return *(int64*)&b[at]; }
+fn rd32(b: uint8*, at: int64) -> int32 { return *(int32*)&b[at]; }
+
+/// a nameless file in memory, or below 0
+export fn memory_file(name: string, runs: bool) -> int64 {
+  var close_on_exec: int64 = 1;
+  var exec: int64 = if (runs) (int64)0x10 else (int64)0x8;
+  var fd: int64 = syscall(319, name.chars, close_on_exec | exec);
+  // kernels before 6.3 know neither flag
+  return if (fd == -22) syscall(319, name.chars, close_on_exec) else fd;
+}
+
+fn send_file(to: int64, from: int64, n: int64) -> bool {
+  var done: int64 = 0;
+  while (done < n) {
+    var sent: int64 = syscall(40, to, from, 0, n - done);
+    if (sent <= 0) { return false; }
+    done = done + sent;
+  }
+  return true;
+}
+
+// a program that is already placed in memory needs no loader, so its two headers go
+fn start_at(head: uint8*, entry: rawptr) -> int64 {
+  var end: int64 = 0;
+  *(int64*)&head[24] = (int64)entry;
+  for i: int64 in 0..(int64)head[56] {
+    var p: int64 = rd64(head, 32) + i * PHDR;
+    if (p + PHDR > HEAD) { return 0; }
+    var kind: int32 = rd32(head, p);
+    if (kind == 1) {                          // LOAD
+      var last: int64 = rd64(head, p + 8) + rd64(head, p + 32);
+      if (last > end) { end = last; }
+    }
+    if (kind == 2 || kind == 3) { *(int32*)&head[p] = 0; }   // DYNAMIC, INTERP
+  }
+  return end;
+}
+
+// this program with another entry point. a copy, because a running program's file cannot be rebuilt
+fn program_from(entry: rawptr, name: string) -> int64 {
+  var path: string = "/proc/self/exe";
+  var from: int64 = syscall(2, path.chars, 0x80000, 0);
+  if (from < 0) { return -1; }
+  var head: uint8[4096];
+  var got: int64 = syscall(17, from, &head[0], HEAD, 0);
+  var fixed_place: bool = got == HEAD && head[4] == 2 && head[16] == 2 && head[17] == 0;
+  var to: int64 = if (fixed_place) memory_file(name, true) else (int64)-1;
+  if (to >= 0) {
+    var end: int64 = start_at(&head[0], entry);
+    if (end < HEAD || !send_file(to, from, end) || syscall(18, to, &head[0], HEAD, 0) != HEAD) {
+      syscall(3, to);
+      to = -1;
+    }
+  }
+  syscall(3, from);
+  return to;
+}
+
+// handles 0 to 2 lead nowhere, 3 and 4 are a and b, all others close
+fn keep_two(a: int64, b: int64) {
+  var dup_above: int64 = 1030;                // F_DUPFD_CLOEXEC
+  var a_up: int64 = syscall(72, a, dup_above, 10);
+  var b_up: int64 = syscall(72, b, dup_above, 10);
+  var path: string = "/dev/null";
+  var nowhere: int64 = syscall(2, path.chars, 2, 0);
+  for i: int64 in 0..3 { if (nowhere < 0) { syscall(3, i); } else { syscall(33, nowhere, i); } }
+  syscall(33, a_up, 3);
+  syscall(33, b_up, 4);
+}
+
+fn default_signals() {
+  var none: uint8[32];
+  for i: int64 in 0..32 { none[i] = 0; }
+  for s: int64 in 1..32 { syscall(13, s, &none[0], 0, 8); }
+  syscall(14, 2, &none[0], 0, 8);
+}
+
+// runs between fork and exec, so it must not allocate
+fn become(program: int64, name: string, a: int64, b: int64) {
+  var here: string = "";
+  var root: string = "/";
+  var args: int64[2];
+  args[0] = (int64)name.chars;
+  args[1] = 0;
+  var env: int64 = 0;
+  var up: int64 = syscall(72, program, 1030, 10);
+  keep_two(a, b);
+  syscall(80, root.chars);
+  default_signals();
+  // close_range that waits for the exec, or one by one before 5.11
+  if (syscall(436, 5, 0xFFFFFFFF, 4) < 0) { for fd: int64 in 5..4096 { syscall(72, fd, 2, 1); } }
+  syscall(322, up, here.chars, &args[0], &env, 0x1000);
+}
+
+/// starts entry with only the handles a and b, as 3 and 4. entry is a naked function that finds the
+/// arguments on the stack. false when the system does not allow it
+export fn start(entry: rawptr, name: string, a: int64, b: int64) -> bool {
+  var program: int64 = program_from(entry, name);
+  if (program < 0) { return false; }
+  // twice, so that it has no parent to wait for it. without a signal, as the app may handle those
+  var first: int64 = syscall(56, 0, 0, 0, 0, 0);
+  if (first == 0) {
+    syscall(112);
+    if (syscall(56, 0, 0, 0, 0, 0) == 0) { become(program, name, a, b); }
+    syscall(231, 0);
+  }
+  if (first > 0) { syscall(61, first, 0, 0x40000000, 0); }
+  syscall(3, program);
+  return first > 0;
+}
