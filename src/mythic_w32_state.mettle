@@ -2,6 +2,7 @@
 import "std/mem";
 import "std/io";
 import "mythic_types";
+import "mythic_hold";
 import "mythic_watch_set";
 import "mythic_w32_api";
 
@@ -31,7 +32,8 @@ export struct MythicW32 {
   tracking: bool;
   buttons: int32;
   cursor_shape: int32;
-  cursors: int64[8];
+  cursors: int64[9];                 // the last is none
+  hold: MythicHold;
   style: uint32;
   min_w: int32;
   min_h: int32;

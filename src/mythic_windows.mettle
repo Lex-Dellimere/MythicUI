@@ -162,6 +162,16 @@ export fn mythic_ctx_edit_free(edit: MythicEditState*) {
   *edit = none;
 }
 
+/// gives the pointer to the window that asked for it in this frame, or lets it go
+export fn mythic_ctx_window_hold(ui: MythicUi*) {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, ui->hold_from);
+  var plat: MythicPlatform* = if (window != 0) window->plat else ui->plat;
+
+  if (ui->hold_asked != ui->held && plat != 0 && plat->hold != 0) {
+    ui->held = plat->hold(plat->self, ui->hold_asked);
+  }
+}
+
 /// takes events that are about a window beside the main one and nothing else
 export fn mythic_ctx_window_event(ui: MythicUi*, event: MythicEvent*) -> bool {
   var window: MythicWindow* = mythic_ctx_window_at(ui, event->window);

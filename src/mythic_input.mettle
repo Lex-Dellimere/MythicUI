@@ -16,6 +16,8 @@ export fn mythic_ctx_input_begin(ui: MythicUi*) {
   ui->in.wheel.y = 0.0;
   ui->in.wheel_px.x = 0.0;
   ui->in.wheel_px.y = 0.0;
+  ui->in.turn.x = 0.0;
+  ui->in.turn.y = 0.0;
   mythic_vec_clear<MythicKeyEvent>(&ui->in.keys);
   mythic_vec_clear<MythicStroke>(&ui->in.strokes);
   mythic_vec_clear<uint32>(&ui->in.text);
@@ -299,6 +301,7 @@ fn feed_focus_out(ui: MythicUi*) {
   ui->in.mouse_inside = false;
   ui->alt_alone = false;
   ui->deactivated = true;
+  ui->held = false;
   ui->in.mods = 0;
 
   for i: int32 in 0..4 {
@@ -341,6 +344,12 @@ fn feed_window(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
   }
 }
 
+// a key or a button went down or up
+fn is_press(kind: int32) -> bool {
+  return kind == MYTHIC_EV_KEY_DOWN || kind == MYTHIC_EV_KEY_UP || kind == MYTHIC_EV_STROKE
+      || kind == MYTHIC_EV_MODS || kind == MYTHIC_EV_MOUSE_DOWN || kind == MYTHIC_EV_MOUSE_UP;
+}
+
 /// takes one button change per frame, so a press hit-tests where it happened. It returns false
 /// when the event must wait for the next frame, and the caller keeps it.
 export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
@@ -361,6 +370,8 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   if (mythic_ctx_window_event(ui, ev)) {
     return true;
   }
+
+  ui->pressed_any = ui->pressed_any || is_press(kind);
 
   switch (kind) {
     case MYTHIC_EV_MOUSE_MOVE: {
@@ -397,6 +408,11 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
 
     case MYTHIC_EV_MODS: {
       ui->in.mods = ev->mods;
+    }
+
+    case MYTHIC_EV_TURN: {
+      ui->in.turn.x = ui->in.turn.x + ev->x;
+      ui->in.turn.y = ui->in.turn.y + ev->y;
     }
 
     case MYTHIC_EV_STROKE: {

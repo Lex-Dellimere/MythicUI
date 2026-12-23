@@ -256,6 +256,7 @@ export const MYTHIC_EV_DROP_MOVE: int32 = 17;   // files held over x, y
 export const MYTHIC_EV_MODS: int32 = 19;         // modifier keys changed, mods holds them now
 export const MYTHIC_EV_DROP_LEAVE: int32 = 18;  // the drag left or was given up
 export const MYTHIC_EV_STROKE: int32 = 20;       // any key went down (button 1) or up (button 0)
+export const MYTHIC_EV_TURN: int32 = 21;         // a held pointer moved by x and y
 export const MYTHIC_MOD_SHIFT: int32 = 1;
 export const MYTHIC_MOD_CTRL: int32 = 2;
 export const MYTHIC_MOD_ALT: int32 = 4;
@@ -288,6 +289,8 @@ export const MYTHIC_CURSOR_RESIZE_V: int32 = 4;
 export const MYTHIC_CURSOR_MOVE: int32 = 5;
 export const MYTHIC_CURSOR_NOT_ALLOWED: int32 = 6;
 export const MYTHIC_CURSOR_WAIT: int32 = 7;
+export const MYTHIC_CURSOR_NONE: int32 = 8;    // no pointer shows
+export const MYTHIC_CURSOR_COUNT: int32 = 9;
 
 // sizes in logical px
 export struct MythicWindowDesc {
@@ -341,4 +344,7 @@ export struct MythicPlatform {
   // to watch for events of this window. 0 when any window's wait takes them, may be 0
   source: fn(rawptr) -> int64;
   hidden: fn(rawptr) -> bool;                               // nobody sees it, may be 0
+  // keeps the pointer in the window and sends TURN for its motion. ends with the keyboard focus.
+  // true while it is held, may be 0
+  hold: fn(rawptr, bool) -> bool;
 }

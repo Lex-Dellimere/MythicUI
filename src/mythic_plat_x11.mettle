@@ -19,6 +19,8 @@ import "mythic_x11_scale";
 import "mythic_x11_monitors";
 import "mythic_x11_events";
 import "mythic_x11_window";
+import "mythic_x11_cursors";
+import "mythic_x11_hold";
 
 // connects once, from open or an earlier mythic_plat_gl_connect
 fn x11_connect_once(x11: MythicX11*) -> bool {
@@ -107,7 +109,7 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   }
 
   x11->opened = true;
-  x11_set_cursor((rawptr)x11, MYTHIC_CURSOR_ARROW);    // no cursor would show the root's
+  mythic_x11_set_cursor((rawptr)x11, MYTHIC_CURSOR_ARROW);    // no cursor would show the root's
   push_first_events(x11);
 
   return 0;
@@ -368,102 +370,19 @@ fn x11_ask_attention(self: rawptr) {
   mythic_x11_send_req(x11, &request[0], 44);
 }
 
-fn cursor_glyph(shape: int32) -> int64 {
-  switch (shape) {
-    case 1: {  // xterm
-      return 152;
-    }
-
-    case 2: {  // hand2
-      return 60;
-    }
-
-    case 3: {  // sb_h_double_arrow
-      return 108;
-    }
-
-    case 4: {  // sb_v_double_arrow
-      return 116;
-    }
-
-    case 5: {  // fleur
-      return 52;
-    }
-
-    case 6: {  // X_cursor
-      return 0;
-    }
-
-    case 7: {  // watch
-      return 150;
-    }
-
-    default: {  // left_ptr
-      return 68;
-    }
-  }
-
-  return 68;
-}
-
-fn x11_set_cursor(self: rawptr, cursor: int32) {
+// the pointer must be hidden first, or a Wayland desktop does not let us hold it
+fn x11_hold(self: rawptr, on: bool) -> bool {
   var x11: MythicX11* = (MythicX11*)self;
 
-  if (!x11->opened || x11->dead || cursor == x11->cursor_shape || cursor < 0 || cursor > 7) {
-    return;
+  if (!x11->opened || x11->dead || (on && !x11->focused)) {
+    return false;
   }
 
-  x11->cursor_shape = cursor;
-
-  if (x11->cursors[cursor] == 0) {
-    var font: int64 = mythic_x11_new_id(x11);
-    var name: string = "cursor";
-    var open: uint8[20];
-    mythic_x11_zero(&open[0], 20);
-    mythic_x11_wr8(&open[0], 0, 45);
-    mythic_x11_wr16(&open[0], 2, 5);
-    mythic_x11_wr32(&open[0], 4, font);
-    mythic_x11_wr16(&open[0], 8, 6);
-
-    for i: int64 in 0..6 {
-      open[12 + i] = name.chars[i];
-    }
-
-    mythic_x11_send_req(x11, &open[0], 20);                          // OpenFont
-    var id: int64 = mythic_x11_new_id(x11);
-    var glyph: int64 = cursor_glyph(cursor);
-    var create: uint8[32];
-    mythic_x11_zero(&create[0], 32);
-    mythic_x11_wr8(&create[0], 0, 94);
-    mythic_x11_wr16(&create[0], 2, 8);
-    mythic_x11_wr32(&create[0], 4, id);
-    mythic_x11_wr32(&create[0], 8, font);
-    mythic_x11_wr32(&create[0], 12, font);
-    mythic_x11_wr16(&create[0], 16, glyph);
-    mythic_x11_wr16(&create[0], 18, glyph + 1);
-    mythic_x11_wr16(&create[0], 26, 65535);
-    mythic_x11_wr16(&create[0], 28, 65535);
-    mythic_x11_wr16(&create[0], 30, 65535);
-    mythic_x11_send_req(x11, &create[0], 32);                          // CreateGlyphCursor
-    var close: uint8[8];
-    mythic_x11_wr8(&close[0], 0, 46);
-    mythic_x11_wr8(&close[0], 1, 0);
-    mythic_x11_wr16(&close[0], 2, 2);
-    mythic_x11_wr32(&close[0], 4, font);
-    mythic_x11_send_req(x11, &close[0], 8);                           // CloseFont
-    x11->cursors[cursor] = id;
+  if (on) {
+    mythic_x11_set_cursor(self, MYTHIC_CURSOR_NONE);
   }
 
-  var cur: int64 = x11->cursors[cursor];
-  var apply: uint8[16];
-  mythic_x11_wr8(&apply[0], 0, 2);
-  mythic_x11_wr8(&apply[0], 1, 0);
-  mythic_x11_wr16(&apply[0], 2, 4);
-  // CWCursor
-  mythic_x11_wr32(&apply[0], 4, x11->win);
-  mythic_x11_wr32(&apply[0], 8, 16384);
-  mythic_x11_wr32(&apply[0], 12, cur);
-  mythic_x11_send_req(x11, &apply[0], 16);
+  return mythic_x11_hold_set(x11, on);
 }
 
 fn x11_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) -> bool {
@@ -507,7 +426,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->present = &mythic_x11_image_present;
   platform->now_us = &x11_now_us;
   platform->set_title = &x11_set_title;
-  platform->set_cursor = &x11_set_cursor;
+  platform->set_cursor = &mythic_x11_set_cursor;
   platform->clipboard_set = &mythic_x11_clip_set;
   platform->clipboard_get = &mythic_x11_clip_get;
   platform->clipboard_failed = &mythic_x11_clip_paste_failed;
@@ -527,6 +446,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->handle = &x11_handle;
   platform->source = &x11_source;
   platform->hidden = &x11_hidden;
+  platform->hold = &x11_hold;
 
   return platform;
 }

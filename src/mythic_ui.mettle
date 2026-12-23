@@ -125,6 +125,7 @@ export struct MythicInput {
   mouse_released: bool[4];
   wheel: MythicVec2;     // notches, +y = up (Shift+wheel arrives as x)
   wheel_px: MythicVec2;  // touchpad deltas in logical px, applied unsmoothed
+  turn: MythicVec2;      // motion of a held pointer, px of the screen
   mods: int32;
   keys: MythicVec<MythicKeyEvent>;
   strokes: MythicVec<MythicStroke>;
@@ -363,6 +364,10 @@ export struct MythicUi {
   // of the main window while another has the keyboard
   main_focus: uint64;
   main_edit: MythicEditState;
+  hold_asked: bool;                       // for the pointer in this pass, by window_here
+  hold_from: int32;                       // slot of the window that asked
+  held: bool;                             // hold_from has the pointer
+  pressed_any: bool;                      // a key or button changed in this frame
   drag_across: bool;                      // the pointer finds the other windows during this drag
   // window size, device px
   dev_w: int32;

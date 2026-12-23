@@ -169,6 +169,7 @@ export fn mythic_ctx_pass_begin(ui: MythicUi*) {
   ui->cur = node;
   ui->window_here = 0;
   ui->drag_across = false;
+  ui->hold_asked = false;
 
   for i: int64 in 0..ui->windows.len {
     ui->windows.data[i]->declared = false;
@@ -234,6 +235,7 @@ export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
     ui->activate_id = 0;
     var still: MythicVec2;
     ui->drag_delta = still;
+    ui->in.turn = still;
   }
 
   var again: bool = nh != ui->hovered_id || ui->repass || (ui->frame == 1 && ui->pass == 0);
@@ -258,6 +260,14 @@ export fn mythic_ctx_frame_end(ui: MythicUi*) {
     ui->focus_id = 0;
   }
 
+  mythic_ctx_window_hold(ui);
+
+  // the app may have stopped asking for the pointer after this frame had asked
+  if (ui->held && ui->pressed_any) {
+    mythic_request_frame_in(ui, 1);
+  }
+
+  ui->pressed_any = false;
   ui->anim_prev = ui->anim_active;
   ui->close_requested = false;
   ui->close_cancelled = false;
@@ -416,6 +426,20 @@ export fn mythic_request_repass(ui: MythicUi*) {
 
 export fn mythic_set_cursor(ui: MythicUi*, cursor: int32) {
   ui->cursor = cursor;
+}
+
+/// keeps the pointer in the window and hides it, for as long as it is called in every frame. true
+/// while that works: ui->in.turn is its motion then. it ends when the window loses the keyboard
+export fn mythic_pointer_hold(ui: MythicUi*) -> bool {
+  if (ui->deactivated || ui->key_window != ui->window_here) {
+    return false;
+  }
+
+  ui->hold_asked = true;
+  ui->hold_from = ui->window_here;
+  ui->cursor = MYTHIC_CURSOR_NONE;
+
+  return ui->held;
 }
 
 /// marks the window in the task bar until the user goes to it. nothing while it has the keyboard

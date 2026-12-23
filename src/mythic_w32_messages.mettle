@@ -4,6 +4,7 @@ import "std/io";
 import "mythic_types";
 import "mythic_w32_api";
 import "mythic_w32_state";
+import "mythic_w32_hold";
 import "mythic_w32_keys";
 import "mythic_w32_image";
 import "mythic_w32_drop";
@@ -42,8 +43,8 @@ fn mouse_ev(window: MythicW32*, kind: int32, button: int32, lparam: int64) {
   ev.kind = kind;
   ev.button = button;
   ev.mods = mythic_w32_cur_mods();
-  ev.x = (float32)slo16(lparam);
-  ev.y = (float32)shi16(lparam);
+  ev.x = (float32)(if (window->hold.on) window->hold.from_x else slo16(lparam));
+  ev.y = (float32)(if (window->hold.on) window->hold.from_y else shi16(lparam));
   mythic_w32_push_ev(window, ev);
 }
 
@@ -136,6 +137,12 @@ fn paint_window(window: MythicW32*) {
 }
 
 fn mouse_moved(window: MythicW32*, lparam: int64) {
+  if (window->hold.on) {
+    mythic_w32_hold_motion(window, slo16(lparam), shi16(lparam));
+
+    return;
+  }
+
   if (!window->tracking) {
     var mouse: MythicW32TrackMouse = { cb_size: 24, flags: 2, hwnd: window->hwnd, hover_time: 0 };
     mythic_w32_TrackMouseEvent(&mouse);
@@ -384,6 +391,7 @@ fn take_window_message(window: MythicW32*, msg: uint32, wparam: int64, lparam: i
     }
 
     case WM_KILLFOCUS: {
+      mythic_w32_hold_end(window);
       mythic_w32_push_plain(window, MYTHIC_EV_FOCUS_OUT);
     }
 

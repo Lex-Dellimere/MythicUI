@@ -1,0 +1,60 @@
+// holds the pointer in the window: a clip, and moves back to the middle
+import "mythic_types";
+import "mythic_hold";
+import "mythic_w32_api";
+import "mythic_w32_state";
+
+fn move_pointer(window: MythicW32*, across: int32, down: int32) {
+  var place: MythicW32Point = { x: across, y: down };
+  mythic_w32_ClientToScreen(window->hwnd, &place);
+  mythic_w32_SetCursorPos(place.x, place.y);
+}
+
+fn clip_to_window(window: MythicW32*) -> bool {
+  var corner: MythicW32Point;
+  mythic_w32_ClientToScreen(window->hwnd, &corner);
+  var room: MythicW32Rect = { left: corner.x, top: corner.y };
+  room.right = corner.x + window->win_w;
+  room.bottom = corner.y + window->win_h;
+
+  return mythic_w32_ClipCursor(&room) != 0;
+}
+
+/// lets the pointer go, back where it was
+export fn mythic_w32_hold_end(window: MythicW32*) {
+  if (!window->hold.on) {
+    return;
+  }
+
+  window->hold.on = false;
+  mythic_w32_ClipCursor((MythicW32Rect*)0);
+  move_pointer(window, window->hold.from_x, window->hold.from_y);
+}
+
+/// true while the pointer is held
+export fn mythic_w32_hold_set(window: MythicW32*, on: bool) -> bool {
+  if (!on) {
+    mythic_w32_hold_end(window);
+  } else if (!window->hold.on && clip_to_window(window)) {
+    var place: MythicW32Point;
+    mythic_w32_GetCursorPos(&place);
+    mythic_w32_ScreenToClient(window->hwnd, &place);
+    mythic_hold_begin(&window->hold, place.x, place.y);
+  }
+
+  return window->hold.on;
+}
+
+export fn mythic_w32_hold_motion(window: MythicW32*, pointer_x: int32, pointer_y: int32) {
+  var width: int32 = window->win_w;
+  var height: int32 = window->win_h;
+  var turn: MythicEvent = mythic_hold_turn(&window->hold, pointer_x, pointer_y, width, height);
+
+  if (turn.x != 0.0 || turn.y != 0.0) {
+    mythic_w32_push_ev(window, turn);
+  }
+
+  if (mythic_hold_strays(&window->hold, width, height)) {
+    move_pointer(window, width / 2, height / 2);
+  }
+}

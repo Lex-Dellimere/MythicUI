@@ -33,6 +33,7 @@ export struct MythicHeadless {
   drop: MythicBytes;
   corner_x: int32;     // on a screen that is not there
   corner_y: int32;
+  held: bool;          // the pointer
 }
 
 fn hl_drop_bytes(bytes: MythicBytes*) {
@@ -272,6 +273,12 @@ fn hl_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) -
   return false;
 }
 
+fn hl_hold(self: rawptr, on: bool) -> bool {
+  ((MythicHeadless*)self)->held = on;
+
+  return on;
+}
+
 fn hl_position(self: rawptr, across: int32*, down: int32*) -> bool {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   *across = hl->corner_x;
@@ -313,6 +320,7 @@ export fn mythic_plat_headless_create(
   platform->take_drop = &hl_take_drop;
   platform->set_scale = &hl_set_scale;
   platform->position = &hl_position;
+  platform->hold = &hl_hold;
 
   return platform;
 }

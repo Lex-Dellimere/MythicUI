@@ -1,0 +1,51 @@
+// a pointer that is kept near the middle of the window, so that it can turn without an end
+import "mythic_types";
+import "mythic_base";
+
+/// places are in px of the window
+export struct MythicHold {
+  on: bool;
+  from_x: int32;       // where it was before, and goes back to
+  from_y: int32;
+  last_x: int32;
+  last_y: int32;
+}
+
+export fn mythic_hold_begin(hold: MythicHold*, pointer_x: int32, pointer_y: int32) {
+  hold->on = true;
+  hold->from_x = pointer_x;
+  hold->from_y = pointer_y;
+  hold->last_x = pointer_x;
+  hold->last_y = pointer_y;
+}
+
+/// the turn since the last place. coming to the middle is our own doing and counts as none
+export fn mythic_hold_turn(
+  hold: MythicHold*,
+  pointer_x: int32,
+  pointer_y: int32,
+  window_width: int32,
+  window_height: int32
+) -> MythicEvent {
+  var turn: MythicEvent = { kind: MYTHIC_EV_TURN };
+
+  if (pointer_x != window_width / 2 || pointer_y != window_height / 2) {
+    turn.x = (float32)(pointer_x - hold->last_x);
+    turn.y = (float32)(pointer_y - hold->last_y);
+  }
+
+  hold->last_x = pointer_x;
+  hold->last_y = pointer_y;
+
+  return turn;
+}
+
+/// true when the pointer must go to the middle again
+export fn mythic_hold_strays(hold: MythicHold*, window_width: int32, window_height: int32) -> bool {
+  var across: int32 = hold->last_x - window_width / 2;
+  var down: int32 = hold->last_y - window_height / 2;
+  across = if (across < 0) -across else across;
+  down = if (down < 0) -down else down;
+
+  return across > window_width / 4 || down > window_height / 4;
+}

@@ -5,6 +5,7 @@ import "mythic_x11_state";
 import "mythic_x11_wire";
 import "mythic_x11_keymap";
 import "mythic_x11_places";
+import "mythic_x11_hold";
 import "mythic_x11_clipboard";
 import "mythic_x11_drop";
 import "mythic_x11_touchpad";
@@ -78,12 +79,13 @@ fn push_plain(x11: MythicX11*, kind: int32) {
   mythic_x11_push_ev(x11, event);
 }
 
-// an event with the pointer and the modifiers of its packet
-fn pointer_event(packet: uint8*, kind: int32) -> MythicEvent {
+// an event with the pointer and the modifiers of its packet. a held pointer stays where it was
+fn pointer_event(x11: MythicX11*, packet: uint8*, kind: int32) -> MythicEvent {
+  var held: bool = x11->hold.on;
   var event: MythicEvent = {
     kind: kind,
-    x: (float32)mythic_x11_rds16(packet, 24),
-    y: (float32)mythic_x11_rds16(packet, 26),
+    x: (float32)(if (held) x11->hold.from_x else x11->pointer_x),
+    y: (float32)(if (held) x11->hold.from_y else x11->pointer_y),
     mods: mythic_x11_keymap_mods_of(mythic_x11_rd16(packet, 28))
   };
 
@@ -164,7 +166,7 @@ fn key_released(x11: MythicX11*, packet: uint8*) {
 // buttons 4 to 7 are the wheel: up, down, left and right
 fn button_pressed(x11: MythicX11*, packet: uint8*) {
   var button: int64 = mythic_x11_rd8(packet, 1);
-  var event: MythicEvent = pointer_event(packet, MYTHIC_EV_MOUSE_DOWN);
+  var event: MythicEvent = pointer_event(x11, packet, MYTHIC_EV_MOUSE_DOWN);
 
   if (button >= 1 && button <= 3) {
     event.button = (int32)button;
@@ -189,7 +191,7 @@ fn button_pressed(x11: MythicX11*, packet: uint8*) {
 }
 
 fn button_released(x11: MythicX11*, packet: uint8*) {
-  var event: MythicEvent = pointer_event(packet, MYTHIC_EV_MOUSE_UP);
+  var event: MythicEvent = pointer_event(x11, packet, MYTHIC_EV_MOUSE_UP);
   event.button = (int32)mythic_x11_rd8(packet, 1);
 
   if (event.button >= 1 && event.button <= 3) {
@@ -198,6 +200,10 @@ fn button_released(x11: MythicX11*, packet: uint8*) {
 }
 
 fn pointer_crossed(x11: MythicX11*, packet: uint8*, inside: bool) {
+  if (x11->hold.on) {
+    return;
+  }
+
   mythic_x11_pad_listen(x11, inside);
   var kind: int32 = if (inside) MYTHIC_EV_MOUSE_MOVE else MYTHIC_EV_MOUSE_LEAVE;
   var event: MythicEvent = {
@@ -222,6 +228,7 @@ fn focus_moved(x11: MythicX11*, packet: uint8*, inside: bool) {
 
   if (!inside) {
     x11->dead_key = 0;
+    mythic_x11_hold_end(x11);
   }
 
   push_plain(x11, if (inside) MYTHIC_EV_FOCUS_IN else MYTHIC_EV_FOCUS_OUT);
@@ -280,6 +287,8 @@ fn client_message(x11: MythicX11*, packet: uint8*) {
 fn note_packet(x11: MythicX11*, packet: uint8*, code: int64) {
   if (code >= KEY_PRESS && code <= LEAVE) {
     x11->last_time = mythic_x11_rd32(packet, 4);
+    x11->pointer_x = (int32)mythic_x11_rds16(packet, 24);
+    x11->pointer_y = (int32)mythic_x11_rds16(packet, 26);
   }
 
   if (code == PROPERTY) {
@@ -321,7 +330,11 @@ fn take_input(x11: MythicX11*, packet: uint8*, code: int64) -> bool {
     }
 
     case MOTION: {
-      mythic_x11_push_ev(x11, pointer_event(packet, MYTHIC_EV_MOUSE_MOVE));
+      if (x11->hold.on) {
+        mythic_x11_hold_motion(x11);
+      } else {
+        mythic_x11_push_ev(x11, pointer_event(x11, packet, MYTHIC_EV_MOUSE_MOVE));
+      }
     }
 
     case ENTER: {

@@ -10,6 +10,7 @@ import "mythic_w32_image";
 import "mythic_w32_drop";
 import "mythic_w32_scale";
 import "mythic_w32_window";
+import "mythic_w32_hold";
 import "mythic_w32_clipboard";
 
 fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
@@ -260,7 +261,7 @@ fn w32_ask_attention(self: rawptr) {
 fn w32_set_cursor(self: rawptr, cursor: int32) {
   var window: MythicW32* = (MythicW32*)self;
 
-  if (cursor < 0 || cursor > 7 || cursor == window->cursor_shape) {
+  if (cursor < 0 || cursor >= MYTHIC_CURSOR_COUNT || cursor == window->cursor_shape) {
     return;
   }
 
@@ -319,6 +320,16 @@ fn w32_handle(self: rawptr) -> int64 {
   return ((MythicW32*)self)->hwnd;
 }
 
+fn w32_hold(self: rawptr, on: bool) -> bool {
+  var window: MythicW32* = (MythicW32*)self;
+
+  if (on) {
+    w32_set_cursor(self, MYTHIC_CURSOR_NONE);
+  }
+
+  return mythic_w32_hold_set(window, on);
+}
+
 // minimized
 fn w32_hidden(self: rawptr) -> bool {
   var window: MythicW32* = (MythicW32*)self;
@@ -353,6 +364,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->position = &w32_position;
   platform->handle = &w32_handle;
   platform->hidden = &w32_hidden;
+  platform->hold = &w32_hold;
 
   return platform;
 }

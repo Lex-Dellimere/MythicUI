@@ -1,0 +1,127 @@
+// cursors made of the glyphs that each X server has
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire";
+
+fn cursor_glyph(shape: int32) -> int64 {
+  switch (shape) {
+    case 1: {  // xterm
+      return 152;
+    }
+
+    case 2: {  // hand2
+      return 60;
+    }
+
+    case 3: {  // sb_h_double_arrow
+      return 108;
+    }
+
+    case 4: {  // sb_v_double_arrow
+      return 116;
+    }
+
+    case 5: {  // fleur
+      return 52;
+    }
+
+    case 6: {  // X_cursor
+      return 0;
+    }
+
+    case 7: {  // watch
+      return 150;
+    }
+
+    default: {  // left_ptr
+      return 68;
+    }
+  }
+
+  return 68;
+}
+
+fn open_font(x11: MythicX11*, name: string) -> int64 {
+  var font: int64 = mythic_x11_new_id(x11);
+  var length: int64 = (int64)name.length;
+  var request: uint8[24];
+  mythic_x11_zero(&request[0], 24);
+  mythic_x11_wr8(&request[0], 0, 45);                                  // OpenFont
+  mythic_x11_wr16(&request[0], 2, 3 + mythic_x11_pad4(length) / 4);
+  mythic_x11_wr32(&request[0], 4, font);
+  mythic_x11_wr16(&request[0], 8, length);
+
+  for i: int64 in 0..length {
+    request[12 + i] = name.chars[i];
+  }
+
+  mythic_x11_send_req(x11, &request[0], 12 + mythic_x11_pad4(length));
+
+  return font;
+}
+
+fn close_font(x11: MythicX11*, font: int64) {
+  var request: uint8[8];
+  mythic_x11_wr8(&request[0], 0, 46);                                  // CloseFont
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 2);
+  mythic_x11_wr32(&request[0], 4, font);
+  mythic_x11_send_req(x11, &request[0], 8);
+}
+
+// black with a white rim, which is the glyph mask of the font
+fn make_cursor(x11: MythicX11*, font: int64, glyph: int64, mask: int64) -> int64 {
+  var id: int64 = mythic_x11_new_id(x11);
+  var request: uint8[32];
+  mythic_x11_zero(&request[0], 32);
+  mythic_x11_wr8(&request[0], 0, 94);                                  // CreateGlyphCursor
+  mythic_x11_wr16(&request[0], 2, 8);
+  mythic_x11_wr32(&request[0], 4, id);
+  mythic_x11_wr32(&request[0], 8, font);
+  mythic_x11_wr32(&request[0], 12, font);
+  mythic_x11_wr16(&request[0], 16, glyph);
+  mythic_x11_wr16(&request[0], 18, mask);
+  mythic_x11_wr16(&request[0], 26, 65535);
+  mythic_x11_wr16(&request[0], 28, 65535);
+  mythic_x11_wr16(&request[0], 30, 65535);
+  mythic_x11_send_req(x11, &request[0], 32);
+
+  return id;
+}
+
+const SPACE: int64 = 32;
+
+// a space of the plain font is a cursor nobody sees
+fn load_cursor(x11: MythicX11*, shape: int32) -> int64 {
+  var hidden: bool = shape == MYTHIC_CURSOR_NONE;
+  var font: int64 = open_font(x11, if (hidden) "fixed" else "cursor");
+  var glyph: int64 = if (hidden) SPACE else cursor_glyph(shape);
+  var id: int64 = make_cursor(x11, font, glyph, if (hidden) SPACE else glyph + 1);
+  close_font(x11, font);
+
+  return id;
+}
+
+export fn mythic_x11_set_cursor(self: rawptr, cursor: int32) {
+  var x11: MythicX11* = (MythicX11*)self;
+  var known: bool = cursor >= 0 && cursor < MYTHIC_CURSOR_COUNT;
+
+  if (!x11->opened || x11->dead || !known || cursor == x11->cursor_shape) {
+    return;
+  }
+
+  x11->cursor_shape = cursor;
+
+  if (x11->cursors[cursor] == 0) {
+    x11->cursors[cursor] = load_cursor(x11, cursor);
+  }
+
+  var request: uint8[16];
+  mythic_x11_wr8(&request[0], 0, 2);                                   // ChangeWindowAttributes
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 4);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, 16384);
+  mythic_x11_wr32(&request[0], 12, x11->cursors[cursor]);
+  mythic_x11_send_req(x11, &request[0], 16);
+}

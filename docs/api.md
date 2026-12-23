@@ -710,6 +710,12 @@ if (screen.focused) {
 }
 ```
 
+```mettle
+fn mythic_pointer_hold(ui: MythicUi*) -> bool
+```
+
+A game that turns with the mouse needs a pointer without an end. `mythic_pointer_hold` hides the pointer and keeps it in the window for as long as you call it in every frame. While it returns true, `ui->in.turn` is the motion since the last frame in pixels of the screen, and `ui->in.mouse` stays where it was. The pointer is free again when you stop calling, or when the window loses the keyboard. Show the user the key that ends it, for example Ctrl+Alt, which `ui->in.mods` tells you. For a program that draws a pointer of its own, call `mythic_set_cursor` with `MYTHIC_CURSOR_NONE` while the pointer is over the picture.
+
 `ui->in.strokes` lists every key that went down or up since the last frame, Shift and the other modifiers too. `place` tells where the key is and not what it types. It is the scan code of a PC keyboard in set 1, with `0xE000` added for the keys that came later, so the left Ctrl is `0x1D` and the right one `0xE01D`. `repeat` is true while a key is held. For text and shortcuts use `ui->in.keys` and `mythic_take_text`.
 
 ## Fonts

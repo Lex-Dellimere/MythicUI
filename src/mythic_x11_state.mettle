@@ -1,5 +1,6 @@
 // one X11 connection and its window
 import "mythic_types";
+import "mythic_hold";
 import "mythic_watch_set";
 
 // a copy too big for one request, sent as the reader takes each piece
@@ -147,7 +148,10 @@ export struct MythicX11 {
   send: uint8*;
   focused: bool;
   cursor_shape: int32;
-  cursors: int64[8];
+  cursors: int64[9];
+  hold: MythicHold;
+  pointer_x: int32;                   // at the newest event about it, px of the window
+  pointer_y: int32;
   dead_close_sent: bool;
   a_clipboard: int64;
   a_targets: int64;
