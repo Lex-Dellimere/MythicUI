@@ -157,6 +157,7 @@ fn w32_watch_ready(self: rawptr, handle: int64) -> bool {
 fn w32_wait(self: rawptr, timeout_ms: int32) {
   var window: MythicW32* = (MythicW32*)self;
   var deadline: int64 = mythic_w32_qpc_us(window) + (int64)timeout_ms * 1000;
+  var pushed: int64 = g_mythic_w32_pushed;
   mythic_watch_set_clear_ready(&window->watches);
   // before messages, so a busy queue cannot starve the watches
   collect_ready(window, -1);
@@ -164,7 +165,8 @@ fn w32_wait(self: rawptr, timeout_ms: int32) {
   while (true) {
     pump(window);
 
-    if (window->eq_tail > window->eq_head || window->hwnd == 0) {
+    // an event of another window ends the wait too
+    if (window->eq_tail > window->eq_head || window->hwnd == 0 || g_mythic_w32_pushed != pushed) {
       return;
     }
 

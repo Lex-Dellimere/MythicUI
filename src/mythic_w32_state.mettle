@@ -66,10 +66,15 @@ export fn mythic_w32_qpc_us(window: MythicW32*) -> int64 {
   return (ticks / frequency) * 1000000 + ((ticks % frequency) * 1000000) / frequency;
 }
 
+// events of all windows so far. one wait takes the messages of every window
+export var g_mythic_w32_pushed: int64 = 0;
+
 export fn mythic_w32_push_ev(window: MythicW32*, ev: MythicEvent) {
   if (!window->opened || window->creating) {
     return;
   }
+
+  g_mythic_w32_pushed = g_mythic_w32_pushed + 1;
 
   var event: MythicEvent = ev;
   event.time_us = mythic_w32_qpc_us(window);
