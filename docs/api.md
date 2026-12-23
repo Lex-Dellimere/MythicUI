@@ -358,7 +358,7 @@ fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool
 fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent
 ```
 
-A dock arranges panels in splits and stacks of tabs. The user drags a tab to an edge of another panel, to the rim of the dock or into another row of tabs, moves the lines between panels, and double-clicks a tab to let it fill the dock. Escape stops a drag.
+A dock arranges panels in splits and stacks of tabs. The user drags a tab to an edge of another panel, to the rim of the dock or into another row of tabs, moves the lines between panels, and double-clicks a tab to let it fill the dock. Escape stops a drag. A tab dropped outside of the window gets a window of its own, which can be split and take more tabs like the main one. Closing it closes its panels and sends its files back to the main window. Set `one_window` in the dock to do without.
 
 Your app owns the `MythicDock` and hands over every panel that exists, each frame. A `MythicPanel` has a `name`, which tells it from the others and is what a saved arrangement keeps, and a `title` for its tab. `side` is where it goes the first time it is shown. With `hidden` it takes no room for a while and keeps its place. `min_width` and `min_height` are its least size.
 
@@ -386,6 +386,7 @@ fn mythic_dock_show(dock: MythicDock*, name: string)
 fn mythic_dock_close(dock: MythicDock*, name: string)
 fn mythic_dock_is_open(dock: MythicDock*, name: string) -> bool
 fn mythic_dock_move(dock: MythicDock*, name: string, beside: string, side: int32)
+fn mythic_dock_float(dock: MythicDock*, name: string)
 fn mythic_dock_fill(dock: MythicDock*, name: string)
 fn mythic_dock_active(dock: MythicDock*) -> string
 fn mythic_dock_forget(dock: MythicDock*, name: string)
@@ -394,7 +395,7 @@ fn mythic_dock_load(dock: MythicDock*, text: string) -> bool
 fn mythic_dock_free(dock: MythicDock*)
 ```
 
-These do the same from menus and keys. `mythic_dock_show` opens a panel in its place and brings it to the front. `mythic_dock_move` puts a panel at a side of another one, or of the whole dock when `beside` is empty: `MYTHIC_SIDE_LEFT`, `RIGHT`, `TOP`, `BOTTOM`, or `MIDDLE` for a tab next to it. `mythic_dock_fill` lets a panel fill the dock and puts it back. `mythic_dock_active` is the name of the panel used last.
+These do the same from menus and keys. `mythic_dock_show` opens a panel in its place and brings it to the front. `mythic_dock_move` puts a panel at a side of another one, or of the whole dock when `beside` is empty: `MYTHIC_SIDE_LEFT`, `RIGHT`, `TOP`, `BOTTOM`, or `MIDDLE` for a tab next to it. `mythic_dock_float` gives a panel a window of its own, and `mythic_dock_move` brings it back. `mythic_dock_fill` lets a panel fill the dock and puts it back. `mythic_dock_active` is the name of the panel used last.
 
 `mythic_dock_text` gives the arrangement as one line of text, valid for the frame, and `mythic_dock_load` takes it back. A damaged text returns false and changes nothing. Files that are not in your list are left out of the text, so list the open ones before the first frame after a load.
 
@@ -402,7 +403,28 @@ These do the same from menus and keys. `mythic_dock_show` opens a panel in its p
 dock1 (c 0 (r 700 (t 240 *"files" +"outline") (m 0 *f"main.c")) (t 230 *"output" -"search"))
 ```
 
-`r` is a row, `c` a column, `t` a stack of tabs and `m` the stack for files. The number is the size along the split in logical px. `*` marks the tab in front, `+` an open one, `-` a closed one, and `f` a file.
+`r` is a row, `c` a column, `t` a stack of tabs and `m` the stack for files. The number is the size along the split in logical px. `*` marks the tab in front, `+` an open one, `-` a closed one, and `f` a file. Each window beside the main one follows as `@x,y,w,h` and its panes, with the place in pixels of the screen and the size in logical px. Moving a window does not count as a change, so save the text when your app closes too.
+
+## More windows
+
+```mettle
+fn mythic_window_begin(ui: MythicUi*, id_label: string, options: MythicWindowOpts) -> bool
+fn mythic_window_size(ui: MythicUi*) -> MythicVec2
+```
+
+`mythic_window_begin` opens a second window and stays open as long as you declare it in every frame. Declare its content as in a box and close it with `mythic_end`, also when the call returns false. It does that once, when the user asks to close the window:
+
+```mettle
+if (app->shows_log) {
+  app->shows_log = mythic_window_begin(ui, "log", { title: "Log", width: 500.0, height: 300.0 });
+  draw_log(ui, app);
+  mythic_end(ui);
+}
+```
+
+`MythicWindowOpts` also has `min_width`, `min_height`, `box` for the layout of the content, and `placed` with `x` and `y` to open it at a place on the screen. The window stays above the main one and goes with it. All windows share the state, the scale and the frame function, and each keeps its own widget with the keyboard. The CPU renderer draws the extra ones.
+
+`mythic_window_size` is the size of the window you are declaring in.
 
 ## Graphs
 

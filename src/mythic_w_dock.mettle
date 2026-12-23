@@ -1,179 +1,41 @@
-// draws a dock: stacks of tabs, the lines between them, and a panel on its way to another place
+// a dock: stacks of tabs in the main window and in others, which the user arranges
 import "std/mem";
 import "mythic_base";
 import "mythic_types";
-import "mythic_theme";
 import "mythic_ctx";
+import "mythic_windows";
 import "mythic_hit";
 import "mythic_input";
-import "mythic_anim";
-import "mythic_paint";
 import "mythic_layout";
 import "mythic_w_doc_tabs";
+import "mythic_w_window";
 import "mythic_dock_types";
 import "mythic_dock";
 import "mythic_dock_tree";
-import "mythic_dock_room";
 import "mythic_dock_drop";
-
-const GRAB: float32 = 7.0;
-const DROP_TAU: float32 = 45.0;
-const HELD_HEIGHT: float32 = 28.0;
-const HELD_PAD: float32 = 10.0;
-const HELD_OFF: float32 = 12.0;    // from the pointer
-
-struct Run {
-  id: uint64;
-  d: MythicDock*;
-  panels: MythicPanel*;
-  n: int32;
-  rect: MythicRect;  // of the dock in the window
-  stack: int32*;     // the stacks to show
-  count: int32;
-  line: MythicDockRoomDivider*;
-  lines: int64;
-  at: int32;
-  open: bool;
-  held: uint64;      // panel pulled out of its tabs in this pass
-  over: MythicDockTarget;
-  move: MythicDockTarget; // done at the end, since it can change every stack
-  moved: uint64;
-  shut: uint64;
-  ev: MythicDockEvent;
-}
-
-var g_mythic_dock_lines: MythicVec<MythicDockRoomDivider>;
-
-fn title_of(panel: MythicPanel*) -> string {
-  return if (panel->title.length > 0) panel->title else panel->name;
-}
-
-// takes over what the app says about its panels, and forgets files that it has closed
-fn sync(run: Run*) {
-  var dock: MythicDock* = run->d;
-
-  for i: int64 in 1..dock->panes.len {
-    var tabs: MythicVec<MythicDockTab>* = &dock->panes.data[i].tabs;
-
-    for k: int64 in 0..tabs->len {
-      if (tabs->data[k].listed > 0) {
-        tabs->data[k].listed = -1;
-      }
-    }
-  }
-
-  for i: int32 in 0..run->n {
-    var panel: MythicPanel* = &run->panels[i];
-    var key: uint64 = mythic_dock_tree_key_of(panel->name);
-    var at: MythicDockPlace = mythic_dock_tree_find(dock, key);
-
-    if (at.pane == 0) {
-      var fresh: MythicDockTab = mythic_dock_tree_make_tab(panel->name);
-      fresh.open = panel->file;
-      fresh.file = panel->file;
-      fresh.side = panel->side;
-      mythic_dock_tree_settle(dock, fresh);
-      at = mythic_dock_tree_find(dock, key);
-    }
-
-    var tab: MythicDockTab* = mythic_dock_tree_tab_at(dock, at);
-    tab->listed = i + 1;
-    tab->file = panel->file;
-    tab->side = panel->side;
-    tab->hidden = panel->hidden;
-    tab->least.x = panel->min_width;
-    tab->least.y = panel->min_height;
-
-    if (panel->min_height > 0.0) {
-      tab->least.y = panel->min_height + MYTHIC_DOC_TABS_HEIGHT;
-    }
-  }
-
-  mythic_dock_tree_drop_closed_files(dock);
-  dock->listed = true;
-
-  if (dock->asked != 0 && mythic_dock_tree_find(dock, dock->asked).pane != 0) {
-    mythic_dock_tree_show(dock, dock->asked);
-    dock->asked = 0;
-  }
-}
-
-fn collect(run: Run*, pane_index: int32) {
-  var pane: MythicDockPane* = mythic_dock_tree_pane_at(run->d, pane_index);
-
-  if (!pane->shown) {
-    return;
-  }
-
-  if (pane->kind == MYTHIC_PANE_STACK) {
-    run->stack[run->count] = pane_index;
-    run->count = run->count + 1;
-
-    return;
-  }
-
-  var k: int32 = pane->first;
-
-  while (k != 0) {
-    collect(run, k);
-    k = mythic_dock_tree_pane_at(run->d, k)->next;
-  }
-}
+import "mythic_dock_run";
+import "mythic_dock_marks";
 
 // panes are sized from the last layout, so a new size needs another pass
-fn settle(ui: MythicUi*, run: Run*) {
+fn settle(ui: MythicUi*, run: MythicDockRun*, rect: MythicRect) {
   var st: MythicWState* = mythic_state(ui, run->id);
-  var same: bool = st->f[0] == run->rect.w && st->f[1] == run->rect.h && st->f[2] == ui->size.x
-      && st->f[3] == ui->size.y;
+  var window: MythicVec2 = mythic_window_size(ui);
+  var same: bool = st->f[0] == rect.w && st->f[1] == rect.h && st->f[2] == window.x
+      && st->f[3] == window.y;
 
   if (same) {
     return;
   }
 
-  st->f[0] = run->rect.w;
-  st->f[1] = run->rect.h;
-  st->f[2] = ui->size.x;
-  st->f[3] = ui->size.y;
+  st->f[0] = rect.w;
+  st->f[1] = rect.h;
+  st->f[2] = window.x;
+  st->f[3] = window.y;
   ui->repass = true;
 
   if (ui->pass >= 2) {
     mythic_request_frame_in(ui, 1);
   }
-}
-
-fn lay_out(ui: MythicUi*, run: Run*) {
-  var dock: MythicDock* = run->d;
-  mythic_vec_clear<MythicDockRoomDivider>(&g_mythic_dock_lines);
-  mythic_dock_room_measure(dock, dock->root);
-  var all: MythicRect = { w: run->rect.w, h: run->rect.h };
-  run->stack = (int32*)mythic_arena_alloc_zero(ui->arena, dock->panes.len * 4);
-  var full: MythicDockPlace = mythic_dock_tree_find(dock, dock->filled);
-  var fills: bool = dock->filled != 0 && full.pane != 0;
-
-  if (fills && mythic_dock_tree_is_shown(mythic_dock_tree_tab_at(dock, full))) {
-    mythic_dock_tree_pane_at(dock, full.pane)->rect = all;
-    run->stack[0] = full.pane;
-    run->count = 1;
-
-    return;
-  }
-
-  mythic_dock_room_arrange(dock, dock->root, all, ui->scale, &g_mythic_dock_lines);
-  collect(run, dock->root);
-  // a copy, because a panel may hold a dock of its own
-  run->lines = g_mythic_dock_lines.len;
-  var bytes: int64 = run->lines * sizeof(MythicDockRoomDivider);
-  run->line = (MythicDockRoomDivider*)mythic_arena_alloc_zero(ui->arena, bytes + 8);
-
-  if (bytes > 0) {
-    memcpy((rawptr)run->line, (rawptr)g_mythic_dock_lines.data, bytes);
-  }
-}
-
-fn in_window(run: Run*, part: MythicRect) -> MythicRect {
-  var rect: MythicRect = { x: run->rect.x + part.x, y: run->rect.y + part.y, w: part.w, h: part.h };
-
-  return rect;
 }
 
 fn stop_drag(ui: MythicUi*, dock: MythicDock*) {
@@ -196,7 +58,8 @@ export fn mythic_dock_begin(
   box.id = mythic_id(ui, id_label);
   box.clip = true;
   mythic_box_begin(ui, box);
-  var run: Run* = (Run*)mythic_arena_alloc_zero(ui->arena, sizeof(Run));
+  var run: MythicDockRun* =
+      (MythicDockRun*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicDockRun));
   ui->cur->ext = (rawptr)run;
   run->id = box.id;
   run->d = dock;
@@ -204,16 +67,16 @@ export fn mythic_dock_begin(
   run->n = panel_count;
   run->ev.close = -1;
   run->ev.menu = -1;
-  run->rect = mythic_interact(ui, run->id, 0).rect;
+  var rect: MythicRect = mythic_interact(ui, run->id, 0).rect;
   mythic_dock_tree_ready(dock);
-  sync(run);
-  settle(ui, run);
+  mythic_dock_run_sync(run);
+  settle(ui, run, rect);
 
   if (dock->dragged != 0 && mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, 0)) {
     stop_drag(ui, dock);
   }
 
-  lay_out(ui, run);
+  mythic_dock_run_lay_out(ui, run, rect);
 }
 
 // the tabs of a stack as its strip shows them
@@ -224,7 +87,7 @@ struct Shown {
   front: int32;
 }
 
-fn shown_tabs(ui: MythicUi*, run: Run*, pane: MythicDockPane*) -> Shown {
+fn shown_tabs(ui: MythicUi*, run: MythicDockRun*, pane: MythicDockPane*) -> Shown {
   var shown: Shown = { front: -1 };
   var most: int64 = pane->tabs.len + 1;
   shown.tab = (MythicDocTab*)mythic_arena_alloc_zero(ui->arena, most * sizeof(MythicDocTab));
@@ -244,7 +107,7 @@ fn shown_tabs(ui: MythicUi*, run: Run*, pane: MythicDockPane*) -> Shown {
 
     var panel: MythicPanel* = &run->panels[tab->listed - 1];
     shown.tab[shown.n].id = tab->key;
-    shown.tab[shown.n].label = title_of(panel);
+    shown.tab[shown.n].label = mythic_dock_run_title(panel);
     shown.tab[shown.n].changed = panel->changed;
     shown.real[shown.n] = i;
     shown.n = shown.n + 1;
@@ -263,10 +126,16 @@ fn real_place(shown: Shown*, spot: int32, held: int32) -> int32 {
   return if (held >= 0 && at > shown->real[held]) at - 1 else at;
 }
 
-fn guest_width(ui: MythicUi*, run: Run*, pane: int32, strip: MythicRect) -> float32 {
+fn guest_width(
+  ui: MythicUi*,
+  run: MythicDockRun*,
+  pane: int32,
+  strip: MythicRect
+) -> float32 {
   var dock: MythicDock* = run->d;
+  var place: MythicRect = mythic_dock_run_in_plane(&run->parts[run->part], strip);
 
-  if (dock->dragged == 0 || !mythic_in_rect(in_window(run, strip), ui->in.mouse)) {
+  if (dock->dragged == 0 || !mythic_in_rect(place, ui->in.mouse)) {
     return 0.0;
   }
 
@@ -276,10 +145,9 @@ fn guest_width(ui: MythicUi*, run: Run*, pane: int32, strip: MythicRect) -> floa
     return 0.0;
   }
 
-  return mythic_doc_tab_width(
-    ui,
-    title_of(&run->panels[mythic_dock_tree_tab_at(dock, at)->listed - 1])
-  );
+  var panel: MythicPanel* = &run->panels[mythic_dock_tree_tab_at(dock, at)->listed - 1];
+
+  return mythic_doc_tab_width(ui, mythic_dock_run_title(panel));
 }
 
 fn is_active(dock: MythicDock*, pane: int32) -> bool {
@@ -288,7 +156,7 @@ fn is_active(dock: MythicDock*, pane: int32) -> bool {
   return if (at.pane == 0) mythic_dock_tree_middle(dock) == pane else at.pane == pane;
 }
 
-fn strip(ui: MythicUi*, run: Run*, pane: int32, shown: Shown*) {
+fn strip(ui: MythicUi*, run: MythicDockRun*, pane: int32, shown: Shown*) {
   var dock: MythicDock* = run->d;
   var shown_pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
   var row: MythicRect = shown_pane->rect;
@@ -346,7 +214,7 @@ fn strip(ui: MythicUi*, run: Run*, pane: int32, shown: Shown*) {
   }
 }
 
-fn close_panel(ui: MythicUi*, run: Run*) {
+fn close_panel(ui: MythicUi*, run: MythicDockRun*) {
   if (!run->open) {
     return;
   }
@@ -356,35 +224,123 @@ fn close_panel(ui: MythicUi*, run: Run*) {
   run->open = false;
 }
 
-/// opens the box of the next panel to draw and sets *index to its place in the app's list, -1 for
-/// the room where files would be. false when all are drawn
-export fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool {
-  var run: Run* = (Run*)ui->cur->ext;
-  close_panel(ui, run);
+// what lies over the panes of the open part, once they are declared
+fn finish_part(ui: MythicUi*, run: MythicDockRun*) {
+  var dock: MythicDock* = run->d;
+  var part: MythicDockPart* = &run->parts[run->part];
+  var point: MythicVec2 = {
+    x: ui->in.mouse.x - part->rect.x,
+    y: ui->in.mouse.y - part->rect.y
+  };
+  mythic_dock_marks_lines(ui, run);
 
-  if (run->at >= run->count || run->rect.w <= 0.0) {
+  if (dock->dragged == 0 || !mythic_in_rect(part->rect, ui->in.mouse)) {
+    return;
+  }
+
+  run->target = run->over;
+
+  if (!run->over.strip) {
+    run->target = mythic_dock_target(
+      dock,
+      dock->dragged,
+      part->root,
+      part->stacks,
+      part->count,
+      point
+    );
+  }
+
+  if (ui->in.mouse_down[1]) {
+    mythic_dock_marks_drag(ui, run, point);
+  }
+}
+
+// opens the window of the next part. false when there is none
+fn next_part(ui: MythicUi*, run: MythicDockRun*) -> bool {
+  finish_part(ui, run);
+
+  if (run->part > 0) {
+    mythic_end(ui);
+  }
+
+  run->part = run->part + 1;
+  run->at = 0;
+
+  if (run->part >= run->part_count) {
     return false;
   }
 
-  var dock: MythicDock* = run->d;
-  var pane: int32 = run->stack[run->at];
-  var shown_pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
-  run->at = run->at + 1;
+  var part: MythicDockPart* = &run->parts[run->part];
+  var window: MythicDockWindow* = &run->d->windows.data[part->window];
+  var front: MythicDockPane* = mythic_dock_tree_pane_at(run->d, part->stacks[0]);
+  var tab: MythicDockTab* = &front->tabs.data[mythic_dock_tree_front(front)];
+  var options: MythicWindowOpts = {
+    title: mythic_dock_run_title(&run->panels[tab->listed - 1]),
+    width: window->rect.w,
+    height: window->rect.h,
+    min_width: mythic_dock_tree_pane_at(run->d, part->root)->least.x,
+    min_height: mythic_dock_tree_pane_at(run->d, part->root)->least.y,
+    placed: window->placed,
+    x: window->rect.x,
+    y: window->rect.y
+  };
+
+  if (!mythic_ctx_window_begin(ui, part->id, options)) {
+    run->left = window->key;
+  }
+
+  part->rect.x = mythic_ctx_window_rect(ui, ui->window_here).x;
+  ui->cur->ext = (rawptr)run;
+
+  return true;
+}
+
+// the box of a stack, over the others of its window
+fn open_stack(ui: MythicUi*, run: MythicDockRun*, pane: int32) {
+  var rect: MythicRect = mythic_dock_tree_pane_at(run->d, pane)->rect;
   var box: MythicBox = {
     id: mythic_hash_u64(run->id, (uint64)pane),
     dir: MYTHIC_DIR_COLUMN,
-    width: mythic_fixed(shown_pane->rect.w),
-    height: mythic_fixed(shown_pane->rect.h),
+    width: mythic_fixed(rect.w),
+    height: mythic_fixed(rect.h),
     clip: true
   };
-  mythic_overlay_begin(ui, box, { x: shown_pane->rect.x, y: shown_pane->rect.y });
-  var tabs: Shown = shown_tabs(ui, run, shown_pane);
-  var pressed: bool = ui->pass == 0 && ui->in.mouse_pressed[1] && ui->disabled_depth == 0;
+  mythic_overlay_begin(ui, box, { x: rect.x, y: rect.y });
+}
 
-  if (pressed && tabs.front >= 0
-      && mythic_in_rect(in_window(run, shown_pane->rect), ui->in.mouse)) {
-    dock->active = tabs.tab[tabs.front].id;
+// a press anywhere in a stack makes its panel the one used last
+fn take_press(ui: MythicUi*, run: MythicDockRun*, pane: MythicDockPane*, tabs: Shown*) {
+  var pressed: bool = ui->pass == 0 && ui->in.mouse_pressed[1] && ui->disabled_depth == 0;
+  var place: MythicRect = mythic_dock_run_in_plane(&run->parts[run->part], pane->rect);
+
+  if (pressed && tabs->front >= 0 && mythic_in_rect(place, ui->in.mouse)) {
+    run->d->active = tabs->tab[tabs->front].id;
   }
+}
+
+/// opens the box of the next panel to draw and sets *index to its place in the app's list, -1 for
+/// the room where files would be. false when all are drawn
+export fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool {
+  var run: MythicDockRun* = (MythicDockRun*)ui->cur->ext;
+  close_panel(ui, run);
+
+  if (run->parts[0].rect.w <= 0.0) {
+    return false;
+  }
+
+  while (run->at >= run->parts[run->part].count) {
+    if (!next_part(ui, run)) {
+      return false;
+    }
+  }
+
+  var pane: int32 = run->parts[run->part].stacks[run->at];
+  var shown_pane: MythicDockPane* = mythic_dock_tree_pane_at(run->d, pane);
+  run->at = run->at + 1;
+  open_stack(ui, run, pane);
+  var tabs: Shown = shown_tabs(ui, run, shown_pane);
+  take_press(ui, run, shown_pane, &tabs);
 
   if (tabs.n > 0) {
     strip(ui, run, pane, &tabs);
@@ -407,137 +363,30 @@ export fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool {
   return true;
 }
 
-struct Grip {
-  row: bool;
-  thick: float32;
-  color: uint32;
+// the pointer is in none of the app's windows
+fn is_outside(ui: MythicUi*) -> bool {
+  return !mythic_in_rect(mythic_ctx_window_rect(ui, ui->pointer_window), ui->in.mouse);
 }
 
-fn paint_grip(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
-  var grip: Grip* = (Grip*)data;
-  var bar: MythicRect = rect;
+const TAB_ACROSS: float32 = 60.0;    // from the corner of a new window to the pointer
+const TAB_DOWN: float32 = 16.0;
 
-  if (grip->row) {
-    bar.x = rect.x + (rect.w - grip->thick) / 2.0;
-    bar.w = grip->thick;
-  } else {
-    bar.y = rect.y + (rect.h - grip->thick) / 2.0;
-    bar.h = grip->thick;
-  }
+// a window for the panel in the user's hand, with its tab under the pointer
+fn window_at_pointer(ui: MythicUi*, run: MythicDockRun*) -> MythicDockWindow {
+  var from: MythicDockPlace = mythic_dock_tree_find(run->d, run->held);
+  var had: MythicRect = mythic_dock_tree_pane_at(run->d, from.pane)->rect;
+  var origin: MythicRect = mythic_ctx_window_rect(ui, ui->pointer_window);
+  var corner: MythicVec2 = mythic_ctx_window_corner(ui, ui->pointer_window);
+  var window: MythicDockWindow = { placed: true };
+  window.rect.x = corner.x + (ui->in.mouse.x - origin.x - TAB_ACROSS) * ui->scale;
+  window.rect.y = corner.y + (ui->in.mouse.y - TAB_DOWN) * ui->scale;
+  window.rect.w = mythic_maxf(had.w, 320.0);
+  window.rect.h = mythic_maxf(had.h, 240.0);
 
-  mythic_paint_fill(painter, bar, mythic_radius(0.0), grip->color);
+  return window;
 }
 
-// the line between two panes, with a wider grip over it
-fn divider(ui: MythicUi*, run: Run*, line: MythicDockRoomDivider) {
-  var id: uint64 = mythic_hash_u64(run->id ^ (uint64)0x67726970, (uint64)line.right << 1);
-  var colors: MythicColors* = &mythic_theme(ui)->colors;
-  var box: MythicBox = { id: id, width: mythic_fixed(line.rect.w), height: mythic_fixed(GRAB) };
-  var at: MythicVec2 = { x: line.rect.x, y: line.rect.y + (line.rect.h - GRAB) / 2.0 };
-
-  if (line.row) {
-    box.width = mythic_fixed(GRAB);
-    box.height = mythic_fixed(line.rect.h);
-    at.x = line.rect.x + (line.rect.w - GRAB) / 2.0;
-    at.y = line.rect.y;
-  }
-
-  mythic_overlay_begin(ui, box, at);
-  var hit: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
-  var hot: MythicStateAnim = mythic_anim_states(ui, id, hit);
-
-  if (hit.hovered || hit.pressed) {
-    mythic_set_cursor(ui, if (line.row) MYTHIC_CURSOR_RESIZE_H else MYTHIC_CURSOR_RESIZE_V);
-  }
-
-  mythic_end(ui);
-  var grip: Grip* = (Grip*)mythic_arena_alloc_zero(ui->arena, sizeof(Grip));
-  grip->row = line.row;
-  grip->thick = (if (line.row) line.rect.w else line.rect.h) * (1.0 + hot.hover);
-  grip->color = mythic_color_lerp(colors->border_default, colors->border_strong, hot.hover);
-  mythic_node_paint(ui, &paint_grip, (rawptr)grip);
-
-  var st: MythicWState* = mythic_state(ui, id);
-  var kind: int32 = if (line.row) MYTHIC_PANE_ROW else MYTHIC_PANE_COLUMN;
-
-  if (hit.press_count > 0) {
-    st->f[0] = mythic_dock_tree_extent(mythic_dock_tree_pane_at(run->d, line.left)->rect, kind);
-  }
-
-  if ((!hit.pressed && !hit.released) || !hit.dragging) {
-    return;
-  }
-
-  var way: float32 = hit.pointer.y - hit.drag_start.y;
-
-  if (line.row) {
-    way = hit.pointer.x - hit.drag_start.x;
-  }
-
-  if (mythic_dock_room_slide(run->d, line.left, line.right, st->f[0] + way)) {
-    ui->repass = true;
-  }
-}
-
-// fills the place the panel would take, gliding from the last one
-fn show_target(ui: MythicUi*, run: Run*, target: MythicDockTarget*) {
-  if (target->pane == 0 || target->strip) {
-    return;
-  }
-
-  var id: uint64 = run->id ^ (uint64)0x64726F70;
-  var move: int32 = MYTHIC_ANIM_MOVE;
-  var across: float32 = mythic_anim_smooth(ui, id, 0 | move, target->rect.x, DROP_TAU, DROP_TAU);
-  var down: float32 = mythic_anim_smooth(ui, id, 1 | move, target->rect.y, DROP_TAU, DROP_TAU);
-  var width: float32 = mythic_anim_smooth(ui, id, 2 | move, target->rect.w, DROP_TAU, DROP_TAU);
-  var height: float32 = mythic_anim_smooth(ui, id, 3 | move, target->rect.h, DROP_TAU, DROP_TAU);
-  mythic_ctx_drop_mark(ui, { x: across, y: down, w: width, h: height });
-}
-
-// the name of the held panel beside the pointer, inside the dock
-fn show_held(ui: MythicUi*, run: Run*, point: MythicVec2) {
-  var at: MythicDockPlace = mythic_dock_tree_find(run->d, run->held);
-
-  if (at.pane == 0 || mythic_dock_tree_tab_at(run->d, at)->listed <= 0) {
-    return;
-  }
-
-  var theme: MythicTheme* = mythic_theme(ui);
-  var title: string = title_of(&run->panels[mythic_dock_tree_tab_at(run->d, at)->listed - 1]);
-  var width: float32 = mythic_ceilf(mythic_text_size(
-    ui,
-    title,
-    theme->type.label
-  ).x) + 2.0 * HELD_PAD;
-  var across: float32 = point.x + HELD_OFF;
-  var down: float32 = point.y + HELD_OFF;
-
-  if (across + width > run->rect.w) {
-    across = point.x - HELD_OFF - width;
-  }
-
-  if (down + HELD_HEIGHT > run->rect.h) {
-    down = point.y - HELD_OFF - HELD_HEIGHT;
-  }
-
-  var box: MythicBox = {
-    width: mythic_fixed(width),
-    height: mythic_fixed(HELD_HEIGHT),
-    pad: mythic_pad_xy(HELD_PAD, 0.0),
-    bg: theme->colors.bg_surface_raised,
-    border_color: theme->colors.border_strong,
-    border_width: 1.0,
-    radius: mythic_radius(theme->radius.sm)
-  };
-  mythic_overlay_begin(ui, box, { x: across, y: down });
-  mythic_row_begin(ui, { height: mythic_grow(), align_y: MYTHIC_ALIGN_CENTER });
-  mythic_text(ui, title, theme->type.label, theme->colors.text_primary);
-  mythic_end(ui);
-  mythic_end(ui);
-  mythic_set_cursor(ui, MYTHIC_CURSOR_MOVE);
-}
-
-fn drag(ui: MythicUi*, run: Run*) {
+fn drag(ui: MythicUi*, run: MythicDockRun*) {
   var dock: MythicDock* = run->d;
 
   if (dock->dragged != run->held) {
@@ -549,32 +398,69 @@ fn drag(ui: MythicUi*, run: Run*) {
     return;
   }
 
-  var point: MythicVec2 = { x: ui->in.mouse.x - run->rect.x, y: ui->in.mouse.y - run->rect.y };
-  var target: MythicDockTarget = run->over;
-
-  if (!target.strip) {
-    target = mythic_dock_target(dock, run->held, run->stack, run->count, point);
-  }
-
   if (ui->in.mouse_down[1]) {
-    show_target(ui, run, &target);
-    show_held(ui, run, point);
+    mythic_set_cursor(ui, MYTHIC_CURSOR_MOVE);
+    ui->drag_across = !dock->one_window;
 
     return;
   }
 
   dock->dragged = 0;
 
-  if (!ui->in.mouse_released[1] || target.pane == 0) {
+  if (!ui->in.mouse_released[1]) {
     return;
   }
 
-  run->moved = run->held;
-  run->move = target;
+  if (run->target.pane != 0) {
+    run->moved = run->held;
+    run->move = run->target;
+  } else if (is_outside(ui) && !dock->one_window) {
+    mythic_dock_tree_float(dock, run->held, window_at_pointer(ui, run));
+  }
 }
 
-fn apply(ui: MythicUi*, run: Run*) {
+// closing a window closes its panels and brings its files back to the others
+fn close_window(run: MythicDockRun*, key: int32) {
   var dock: MythicDock* = run->d;
+  var pane_count: int32 = (int32)dock->panes.len;
+
+  for pane: int32 in 1..pane_count {
+    var index: int32 = -1;
+
+    if (dock->panes.data[pane].used) {
+      index = mythic_dock_tree_window_at(dock, mythic_dock_tree_root_of(dock, pane));
+    }
+
+    if (index < 0 || dock->windows.data[index].key != key) {
+      continue;
+    }
+
+    mythic_dock_tree_empty(dock, pane);
+  }
+}
+
+// where the windows are now, for the saved arrangement and for opening them again
+fn note_corners(ui: MythicUi*, run: MythicDockRun*) {
+  for i: int32 in 1..run->part_count {
+    var state: MythicWindow* = mythic_ctx_window_find(ui, run->parts[i].id);
+
+    if (state != 0 && state->plat != 0) {
+      mythic_dock_tree_note_corner(
+        run->d,
+        run->parts[i].root,
+        mythic_ctx_window_corner(ui, state->slot)
+      );
+    }
+  }
+}
+
+fn apply(ui: MythicUi*, run: MythicDockRun*) {
+  var dock: MythicDock* = run->d;
+
+  if (run->left != 0) {
+    note_corners(ui, run);
+    close_window(run, run->left);
+  }
 
   if (run->shut != 0) {
     var at: MythicDockPlace = mythic_dock_tree_find(dock, run->shut);
@@ -592,6 +478,7 @@ fn apply(ui: MythicUi*, run: Run*) {
     return;
   }
 
+  note_corners(ui, run);
   run->ev.changed = true;
   dock->told = dock->changes;
   mythic_request_repass(ui);
@@ -599,12 +486,11 @@ fn apply(ui: MythicUi*, run: Run*) {
 
 /// closes the dock and tells what the user did
 export fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent {
-  var run: Run* = (Run*)ui->cur->ext;
+  var run: MythicDockRun* = (MythicDockRun*)ui->cur->ext;
   close_panel(ui, run);
 
-  for i: int64 in 0..run->lines {
-    divider(ui, run, run->line[i]);
-  }
+  // the app may stop before the last panel
+  while (run->part < run->part_count && next_part(ui, run)) { }
 
   drag(ui, run);
   apply(ui, run);

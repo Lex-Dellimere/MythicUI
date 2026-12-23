@@ -50,15 +50,16 @@ fn limit(split: Split*, size: float32) -> float32 {
 // panes are sized from the last layout, so a new size needs another pass
 fn settle(ui: MythicUi*, split: Split*) {
   var st: MythicWState* = mythic_state(ui, split->id);
-  var resized: bool = st->f[1] != ui->size.x || st->f[2] != ui->size.y;
+  var window: MythicVec2 = mythic_window_size(ui);
+  var resized: bool = st->f[1] != window.x || st->f[2] != window.y;
 
   if (split->room == st->f[0] && !resized) {
     return;
   }
 
   st->f[0] = split->room;
-  st->f[1] = ui->size.x;
-  st->f[2] = ui->size.y;
+  st->f[1] = window.x;
+  st->f[2] = window.y;
   ui->repass = true;
 
   if (ui->pass >= 2) {

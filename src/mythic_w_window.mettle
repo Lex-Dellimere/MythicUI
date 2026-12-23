@@ -1,0 +1,98 @@
+// a window of its own beside the main one, declared like a box
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_windows";
+import "mythic_layout";
+
+export struct MythicWindowOpts {
+  title: string;
+  width: float32;        // at first, logical px, 0 for 480
+  height: float32;       // 0 for 320
+  min_width: float32;    // 0 for 160
+  min_height: float32;   // 0 for 120
+  placed: bool;          // opens at x and y, else where the system puts it
+  x: float32;            // px of the screen, of the corner of what it shows
+  y: float32;
+  box: MythicBox;        // how its content is laid out. width and height do not count
+}
+
+fn set_title(window: MythicWindow*, title: string) {
+  var length: int64 = (int64)title.length;
+  var hash: uint64 = mythic_hash_str(0, title) | (uint64)1;
+
+  if (window->title_hash == hash) {
+    return;
+  }
+
+  free((rawptr)window->title.data);
+  window->title.data = (uint8*)mythic_malloc(length + 1);
+  window->title.len = length;
+  window->title_hash = hash;
+
+  for i: int64 in 0..length {
+    window->title.data[i] = (uint8)title.chars[i];
+  }
+}
+
+fn or_default(value: float32, fallback: float32) -> float32 {
+  return if (value > 0.0) value else fallback;
+}
+
+fn new_window(ui: MythicUi*, id: uint64, options: MythicWindowOpts*) -> MythicWindow* {
+  var window: MythicWindow* = mythic_ctx_window_add(ui, id);
+  window->size.x = or_default(options->width, 480.0);
+  window->size.y = or_default(options->height, 320.0);
+  window->least.x = or_default(options->min_width, 160.0);
+  window->least.y = or_default(options->min_height, 120.0);
+  window->placed = options->placed;
+  window->place.x = options->x;
+  window->place.y = options->y;
+
+  return window;
+}
+
+fn leave_window(ui: MythicUi*, node: MythicNode*) {
+  ui->window_here = mythic_ctx_window_of(node->parent);
+}
+
+/// opens a window for as long as it is declared in every frame. close it with mythic_end, also
+/// when this returns false, which it does once the user asked to close the window
+export fn mythic_window_begin(
+  ui: MythicUi*,
+  id_label: string,
+  options: MythicWindowOpts
+) -> bool {
+  return mythic_ctx_window_begin(ui, mythic_id(ui, id_label), options);
+}
+
+export fn mythic_ctx_window_begin(ui: MythicUi*, id: uint64, options: MythicWindowOpts) -> bool {
+  var window: MythicWindow* = mythic_ctx_window_find(ui, id);
+
+  if (window == 0) {
+    window = new_window(ui, id, &options);
+  }
+
+  set_title(window, options.title);
+  window->declared = true;
+  var box: MythicBox = options.box;
+  box.id = id;
+  box.clip = true;
+  box.floating.attach = MYTHIC_ATTACH_WINDOW;
+  mythic_box_begin(ui, box);
+  ui->cur->window = window->slot;
+  ui->cur->end_cb = &leave_window;
+  ui->window_here = window->slot;
+  var stays: bool = !window->close_asked;
+
+  window->close_asked = false;
+
+  // so that it is gone in this frame when the app leaves it out now
+  if (!stays) {
+    mythic_request_repass(ui);
+  }
+
+  return stays;
+}

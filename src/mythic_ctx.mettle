@@ -9,6 +9,7 @@ import "mythic_text";
 import "mythic_dl";
 import "mythic_paint";
 import "mythic_ui";
+import "mythic_windows";
 import "mythic_input";
 import "mythic_hit";
 import "mythic_focus";
@@ -60,6 +61,12 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   mythic_map_free<MythicGraphState>(&ui->graphs);
   mythic_vec_free<uint64>(&ui->scroll_ids);
   mythic_vec_free<MythicNode*>(&ui->floats);
+
+  while (ui->windows.len > 0) {
+    mythic_ctx_window_drop(ui, ui->windows.data[0]);
+  }
+
+  mythic_vec_free<MythicWindow*>(&ui->windows);
   mythic_vec_free<uint64>(&ui->wheel_claims_a);
   mythic_vec_free<uint64>(&ui->wheel_claims_b);
   mythic_ctx_popup_free(ui);
@@ -69,6 +76,7 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   }
 
   mythic_edit_clear(ui);
+  mythic_ctx_edit_free(&ui->main_edit);
   mythic_ctx_input_begin(ui);
   free((rawptr)ui);
 }
@@ -159,6 +167,13 @@ export fn mythic_ctx_pass_begin(ui: MythicUi*) {
   node->opacity = 1.0;
   ui->root = node;
   ui->cur = node;
+  ui->window_here = 0;
+  ui->drag_across = false;
+
+  for i: int64 in 0..ui->windows.len {
+    ui->windows.data[i]->declared = false;
+  }
+
   ui->last_node = 0;
   var response: MythicResp;
   ui->last = response;
@@ -377,9 +392,12 @@ export fn mythic_set_scale(ui: MythicUi*, scale: float32) {
   ui->plat->set_scale(ui->plat->self, asked);
 }
 
-/// logical px
+/// logical px, of the window that is being declared
 export fn mythic_window_size(ui: MythicUi*) -> MythicVec2 {
-  return ui->size;
+  var rect: MythicRect = mythic_ctx_window_rect(ui, ui->window_here);
+  var size: MythicVec2 = { x: rect.w, y: rect.h };
+
+  return size;
 }
 
 /// the loop wakes at the earliest request

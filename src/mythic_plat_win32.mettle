@@ -16,9 +16,9 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var window: MythicW32* = (MythicW32*)self;
   var name: string = "MythicWindow";
   var class_name: uint16* = mythic_utf16_from_utf8(name.chars, (int64)name.length);
-  g_mythic_w32 = window;
+  g_mythic_w32_opening = window;
   mythic_w32_start_state(window, desc);
-  mythic_w32_set_scale(self, 0.0);
+  mythic_w32_set_scale(self, desc->scale);
 
   if (!mythic_w32_register_class(window, class_name)) {
     print_err("MythicUI: RegisterClassExW failed\n");
@@ -33,7 +33,9 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   }
 
   mythic_w32_accept_files(window);
+  g_mythic_w32_opening = (MythicW32*)0;
   mythic_w32_fit_monitor(window, desc);
+  mythic_w32_place_window(window, desc);
   mythic_w32_show_window(window);
   mythic_w32_push_first_events(window);
 
@@ -78,10 +80,6 @@ fn w32_close(self: rawptr) {
   if (window->wake_event != 0) {
     mythic_w32_CloseHandle(window->wake_event);
     window->wake_event = 0;
-  }
-
-  if (g_mythic_w32 == window) {
-    g_mythic_w32 = (MythicW32*)0;
   }
 }
 
@@ -301,6 +299,31 @@ fn w32_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) 
   return true;
 }
 
+fn w32_position(self: rawptr, across: int32*, down: int32*) -> bool {
+  var window: MythicW32* = (MythicW32*)self;
+  var corner: MythicW32Point;
+
+  if (mythic_w32_ClientToScreen(window->hwnd, &corner) == 0) {
+    return false;
+  }
+
+  *across = corner.x;
+  *down = corner.y;
+
+  return true;
+}
+
+fn w32_handle(self: rawptr) -> int64 {
+  return ((MythicW32*)self)->hwnd;
+}
+
+// minimized
+fn w32_hidden(self: rawptr) -> bool {
+  var window: MythicW32* = (MythicW32*)self;
+
+  return window->opened && mythic_w32_IsIconic(window->hwnd) != 0;
+}
+
 export fn mythic_plat_native_create() -> MythicPlatform* {
   var window: MythicW32* = new MythicW32;
   var platform: MythicPlatform* = &window->plat;
@@ -325,6 +348,9 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->wake = &w32_wake;
   platform->take_drop = &mythic_w32_take_drop;
   platform->set_scale = &mythic_w32_set_scale;
+  platform->position = &w32_position;
+  platform->handle = &w32_handle;
+  platform->hidden = &w32_hidden;
 
   return platform;
 }
@@ -359,17 +385,6 @@ export fn mythic_plat_gl_handle(platform: MythicPlatform*) -> int64 {
   }
 
   return window->hwnd;
-}
-
-/// true while minimized. False when platform is not this platform.
-export fn mythic_plat_hidden(platform: MythicPlatform*) -> bool {
-  if (platform == 0 || platform->open != &w32_open) {
-    return false;
-  }
-
-  var window: MythicW32* = (MythicW32*)platform->self;
-
-  return window->opened && mythic_w32_IsIconic(window->hwnd) != 0;
 }
 
 /// while on, GL draws the window and WM_PAINT leaves it alone

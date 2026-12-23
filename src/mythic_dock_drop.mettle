@@ -78,16 +78,17 @@ fn band(extent: float32) -> float32 {
   return mythic_clampf(extent * 0.25, BAND_MIN, BAND_MAX);
 }
 
-/// the place at point, in dock px, among the stacks that are seen
+/// the place at point, in px of the window, among the stacks of the tree root that are seen
 export fn mythic_dock_target(
   dock: MythicDock*,
   key: uint64,
+  root: int32,
   stack: int32*,
   count: int32,
   point: MythicVec2
 ) -> MythicDockTarget {
   var target: MythicDockTarget;
-  var all: MythicRect = mythic_dock_tree_pane_at(dock, dock->root)->rect;
+  var all: MythicRect = mythic_dock_tree_pane_at(dock, root)->rect;
 
   if (!mythic_in_rect(all, point)) {
     return target;
@@ -97,11 +98,11 @@ export fn mythic_dock_target(
     target.side = side_at(all, point, EDGE, EDGE);
 
     if (target.side != MYTHIC_SIDE_MIDDLE) {
-      target.pane = dock->root;
+      target.pane = root;
       target.rect = part_of(
         all,
         target.side,
-        mythic_dock_tree_drop_size(dock, key, dock->root, target.side)
+        mythic_dock_tree_drop_size(dock, key, root, target.side)
       );
 
       return target;

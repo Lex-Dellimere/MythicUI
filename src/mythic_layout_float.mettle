@@ -2,6 +2,7 @@
 import "std/mem";
 import "mythic_base";
 import "mythic_types";
+import "mythic_windows";
 import "mythic_layout_axis";
 import "mythic_layout_size";
 import "mythic_layout_wrap";
@@ -102,7 +103,7 @@ fn find_target(ui: MythicUi*, node: MythicNode*, id: uint64) -> MythicNode* {
 // what a floating box is placed against. false when its element is not there
 fn attach_rect(ui: MythicUi*, node: MythicNode*, rect: MythicRect*) -> bool {
   var float: MythicFloat* = &node->box.floating;
-  *rect = ui->root->rect;
+  *rect = mythic_ctx_window_rect(ui, mythic_ctx_window_of(node));
 
   if (float->attach == MYTHIC_ATTACH_PARENT) {
     *rect = node->parent->rect;
@@ -123,13 +124,13 @@ fn attach_rect(ui: MythicUi*, node: MythicNode*, rect: MythicRect*) -> bool {
   return true;
 }
 
-fn size_float(ui: MythicUi*, node: MythicNode*, sc: float32) {
+fn size_float(ui: MythicUi*, node: MythicNode*, window: MythicRect, sc: float32) {
   mythic_lay_fit_pass(node, 0);
-  float_size(node, 0, ui->root->rect.w);
+  float_size(node, 0, window.w);
   mythic_lay_resolve_pass(node, 0);
   mythic_lay_wrap_pass(node, ui->fonts, sc);
   mythic_lay_fit_pass(node, 1);
-  float_size(node, 1, ui->root->rect.h);
+  float_size(node, 1, window.h);
   mythic_lay_resolve_pass(node, 1);
 }
 
@@ -225,8 +226,14 @@ export fn mythic_lay_float_lay(ui: MythicUi*, node: MythicNode*, sc: float32) {
     node->box.width.min = mythic_maxf(node->box.width.min, rect.w);
   }
 
-  size_float(ui, node, sc);
-  var window: MythicRect = ui->root->rect;
+  var window: MythicRect = mythic_ctx_window_rect(ui, mythic_ctx_window_of(node));
+
+  if (node->window != 0) {
+    node->box.width = { mode: MYTHIC_FIXED, value: window.w };
+    node->box.height = { mode: MYTHIC_FIXED, value: window.h };
+  }
+
+  size_float(ui, node, window, sc);
   var margin: float32 = mythic_maxf(0.0, node->box.floating.clamp_margin);
   var inside: MythicRect = {
     x: window.x + margin,

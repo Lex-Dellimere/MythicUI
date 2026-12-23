@@ -9,6 +9,9 @@ import "mythic_x11_monitors";
 
 const MIN_SIZE: int64 = 16;
 const MAX_SIZE: int64 = 32;
+const GRAVITY: int64 = 512;
+const USER_PLACE: int64 = 1;
+const STATIC: int64 = 10;    // the place is that of the window without its frame
 
 export fn mythic_x11_scale_device_px(x11: MythicX11*, logical: int32) -> int32 {
   return mythic_maxi(1, (int32)((float32)logical * x11->scale + 0.5));
@@ -38,8 +41,10 @@ export fn mythic_x11_scale_start(x11: MythicX11*, desc: MythicWindowDesc*) {
   sizing->min_width = desc->min_width;
   sizing->min_height = desc->min_height;
   sizing->resizable = desc->resizable;
+  sizing->placed = desc->placed;
   sizing->configured = configured(x11);
-  x11->scale = sizing->configured;
+  sizing->asked = desc->scale;
+  x11->scale = if (desc->scale > 0.0) desc->scale else sizing->configured;
 
   if (x11->scale == 0.0) {
     mythic_x11_mon_init(x11);
@@ -67,6 +72,12 @@ export fn mythic_x11_scale_set_size_hints(x11: MythicX11*) {
     mythic_x11_wr32(&hints[0], 24, (int64)x11->win_h);
     mythic_x11_wr32(&hints[0], 28, (int64)x11->win_w);
     mythic_x11_wr32(&hints[0], 32, (int64)x11->win_h);
+  }
+
+  if (sizing->placed) {
+    var flags: int64 = mythic_x11_rd32(&hints[0], 0);
+    mythic_x11_wr32(&hints[0], 0, flags | GRAVITY | USER_PLACE);
+    mythic_x11_wr32(&hints[0], 68, STATIC);
   }
 
   mythic_x11_change_property(x11, 40, 41, 32, &hints[0], 72);   // WM_NORMAL_HINTS, WM_SIZE_HINTS

@@ -83,7 +83,7 @@ fn put_attributes(x11: MythicX11*, request: uint8*) -> int64 {
 }
 
 /// win_w by win_h px, not mapped yet
-export fn mythic_x11_create_window(x11: MythicX11*) {
+export fn mythic_x11_create_window(x11: MythicX11*, desc: MythicWindowDesc*) {
   x11->win = mythic_x11_new_id(x11);
   var request: uint8[52];
   mythic_x11_zero(&request[0], 52);
@@ -93,8 +93,8 @@ export fn mythic_x11_create_window(x11: MythicX11*) {
   mythic_x11_wr16(&request[0], 2, words);
   mythic_x11_wr32(&request[0], 4, x11->win);
   mythic_x11_wr32(&request[0], 8, x11->root);
-  mythic_x11_wr16(&request[0], 12, 100);
-  mythic_x11_wr16(&request[0], 14, 100);
+  mythic_x11_wr16(&request[0], 12, if (desc->placed) (int64)desc->x & 0xFFFF else 100);
+  mythic_x11_wr16(&request[0], 14, if (desc->placed) (int64)desc->y & 0xFFFF else 100);
   mythic_x11_wr16(&request[0], 16, (int64)x11->win_w);
   mythic_x11_wr16(&request[0], 18, (int64)x11->win_h);
   mythic_x11_wr16(&request[0], 20, 0);
@@ -159,6 +159,12 @@ export fn mythic_x11_set_properties(x11: MythicX11*, desc: MythicWindowDesc*) {
   mythic_x11_change_property(x11, x11->a_protocols, 4, 32, &protocol[0], 4);
   mythic_x11_drop_announce(x11);
   mythic_x11_scale_set_size_hints(x11);
+
+  if (desc->owner != 0) {
+    var owner: uint8[4];
+    mythic_x11_wr32(&owner[0], 0, desc->owner);
+    mythic_x11_change_property(x11, 68, 33, 32, &owner[0], 4);    // WM_TRANSIENT_FOR, WINDOW
+  }
 }
 
 /// a graphics context without exposures

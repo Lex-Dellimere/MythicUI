@@ -231,6 +231,7 @@ export struct MythicEvent {
   time_us: int64;
   pad: bool;                              // the key is on the number pad
   place: int32;                           // STROKE. see MythicStroke
+  window: int32;                          // slot of the window it came to, 0 for the main one
 }
 
 // logical px one wheel notch scrolls
@@ -297,6 +298,11 @@ export struct MythicWindowDesc {
   min_width: int32;
   min_height: int32;
   resizable: bool;
+  scale: float32;       // device px per logical px, 0 for that of the monitor
+  owner: int64;         // handle of the window this one stays above, 0 for none
+  placed: bool;         // x and y count
+  x: int32;             // px of the screen, of the corner of what the window shows
+  y: int32;
 }
 
 export struct MythicPlatform {
@@ -330,4 +336,9 @@ export struct MythicPlatform {
   watch_space: fn(rawptr, int64, bool) -> bool;             // as watch, for writing, may be 0
   space_ready: fn(rawptr, int64) -> bool;                   // as watch_ready, may be 0
   ask_attention: fn(rawptr) -> void;                        // may be 0
+  position: fn(rawptr, int32*, int32*) -> bool;             // of the corner on the screen, may be 0
+  handle: fn(rawptr) -> int64;                              // of the window, for owner, may be 0
+  // to watch for events of this window. 0 when any window's wait takes them, may be 0
+  source: fn(rawptr) -> int64;
+  hidden: fn(rawptr) -> bool;                               // nobody sees it, may be 0
 }

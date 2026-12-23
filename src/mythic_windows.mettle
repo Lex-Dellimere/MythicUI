@@ -1,0 +1,186 @@
+// the windows beside the main one: their places in one large plane, and which has the keyboard
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+
+const PLANE_STEP: int32 = 32768;    // device px along x from one window's place to the next
+
+/// left edge of a window's place in the plane, in device px, 0 for the main window
+export fn mythic_ctx_window_left(window_slot: int32) -> int32 {
+  return window_slot * PLANE_STEP;
+}
+
+/// 0 for the main window, and for a slot nobody has
+export fn mythic_ctx_window_at(ui: MythicUi*, window_slot: int32) -> MythicWindow* {
+  for i: int64 in 0..ui->windows.len {
+    if (ui->windows.data[i]->slot == window_slot) {
+      return ui->windows.data[i];
+    }
+  }
+
+  return (MythicWindow*)0;
+}
+
+export fn mythic_ctx_window_find(ui: MythicUi*, id: uint64) -> MythicWindow* {
+  for i: int64 in 0..ui->windows.len {
+    if (ui->windows.data[i]->id == id) {
+      return ui->windows.data[i];
+    }
+  }
+
+  return (MythicWindow*)0;
+}
+
+/// a window with the first free slot. it lives until mythic_ctx_window_drop
+export fn mythic_ctx_window_add(ui: MythicUi*, id: uint64) -> MythicWindow* {
+  var window_slot: int32 = 1;
+
+  while (mythic_ctx_window_at(ui, window_slot) != 0) {
+    window_slot = window_slot + 1;
+  }
+
+  var window: MythicWindow* = new MythicWindow;
+  window->id = id;
+  window->slot = window_slot;
+  mythic_vec_push<MythicWindow*>(&ui->windows, window);
+
+  return window;
+}
+
+/// the main window gets the keyboard back when this one had it
+export fn mythic_ctx_window_drop(ui: MythicUi*, window: MythicWindow*) {
+  if (ui->key_window == window->slot) {
+    mythic_ctx_window_focus(ui, 0);
+  }
+
+  if (ui->pointer_window == window->slot) {
+    ui->pointer_window = 0;
+    ui->in.mouse_inside = false;
+  }
+
+  var kept: int64 = 0;
+
+  for i: int64 in 0..ui->windows.len {
+    if (ui->windows.data[i] != window) {
+      ui->windows.data[kept] = ui->windows.data[i];
+      kept = kept + 1;
+    }
+  }
+
+  ui->windows.len = kept;
+  mythic_ctx_edit_free(&window->edit);
+  free((rawptr)window->title.data);
+  free((rawptr)window);
+}
+
+/// in the plane, logical px
+export fn mythic_ctx_window_rect(ui: MythicUi*, window_slot: int32) -> MythicRect {
+  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  var rect: MythicRect = { x: (float32)mythic_ctx_window_left(window_slot) / scale };
+  rect.w = if (window != 0) window->size.x else ui->size.x;
+  rect.h = if (window != 0) window->size.y else ui->size.y;
+
+  return rect;
+}
+
+/// of what a window shows, in px of the screen. 0 where the platform does not know it
+export fn mythic_ctx_window_corner(ui: MythicUi*, window_slot: int32) -> MythicVec2 {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  var plat: MythicPlatform* = if (window != 0) window->plat else ui->plat;
+  var across: int32 = 0;
+  var down: int32 = 0;
+
+  if (plat != 0 && plat->position != 0) {
+    plat->position(plat->self, &across, &down);
+  }
+
+  var corner: MythicVec2 = { x: (float32)across, y: (float32)down };
+
+  return corner;
+}
+
+/// the slot of the window a node is in
+export fn mythic_ctx_window_of(node: MythicNode*) -> int32 {
+  var above: MythicNode* = node;
+
+  while (above != 0) {
+    if (above->window != 0) {
+      return above->window;
+    }
+
+    above = above->parent;
+  }
+
+  return 0;
+}
+
+// keeps what the keyboard is on in the window that loses it
+fn keep_focus(ui: MythicUi*) {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, ui->key_window);
+
+  if (window != 0) {
+    window->focus_id = ui->focus_id;
+    window->edit = ui->edit;
+  } else {
+    ui->main_focus = ui->focus_id;
+    ui->main_edit = ui->edit;
+  }
+}
+
+/// each window keeps its own widget with the keyboard, and the caret in it
+export fn mythic_ctx_window_focus(ui: MythicUi*, window_slot: int32) {
+  if (ui->key_window == window_slot) {
+    return;
+  }
+
+  var none: MythicEditState;
+  var window: MythicWindow* = mythic_ctx_window_at(ui, window_slot);
+  keep_focus(ui);
+  ui->focus_id = if (window != 0) window->focus_id else ui->main_focus;
+  ui->edit = if (window != 0) window->edit else ui->main_edit;
+  ui->key_window = window_slot;
+
+  if (window != 0) {
+    window->edit = none;
+  } else {
+    ui->main_edit = none;
+  }
+}
+
+/// frees the undo steps
+export fn mythic_ctx_edit_free(edit: MythicEditState*) {
+  var none: MythicEditState;
+
+  for i: int32 in 0..32 {
+    if (edit->undo[i].data != 0) {
+      free((rawptr)edit->undo[i].data);
+    }
+  }
+
+  *edit = none;
+}
+
+/// takes events that are about a window beside the main one and nothing else
+export fn mythic_ctx_window_event(ui: MythicUi*, event: MythicEvent*) -> bool {
+  var window: MythicWindow* = mythic_ctx_window_at(ui, event->window);
+
+  if (event->window == 0) {
+    return false;
+  }
+
+  if (window == 0) {
+    return true;
+  }
+
+  if (event->kind == MYTHIC_EV_RESIZE) {
+    window->size.x = (float32)event->width / ui->scale;
+    window->size.y = (float32)event->height / ui->scale;
+  } else if (event->kind == MYTHIC_EV_CLOSE) {
+    window->close_asked = true;
+  }
+
+  return event->kind == MYTHIC_EV_RESIZE || event->kind == MYTHIC_EV_CLOSE
+      || event->kind == MYTHIC_EV_SCALE;
+}

@@ -66,7 +66,8 @@ export fn mythic_dock_tree_free_all(dock: MythicDock*) {
   }
 
   mythic_vec_free<MythicDockPane>(&dock->panes);
-  var empty: MythicDock;
+  mythic_vec_free<MythicDockWindow>(&dock->windows);
+  var empty: MythicDock = { one_window: dock->one_window };
   *dock = empty;
 }
 
@@ -229,13 +230,53 @@ fn unhang(dock: MythicDock*, pane: int32) {
   found->parent = 0;
 }
 
+/// the pane at the top of the tree that a pane is in
+export fn mythic_dock_tree_root_of(dock: MythicDock*, pane: int32) -> int32 {
+  var top: int32 = pane;
+
+  while (mythic_dock_tree_pane_at(dock, top)->parent != 0) {
+    top = mythic_dock_tree_pane_at(dock, top)->parent;
+  }
+
+  return top;
+}
+
+/// the window a root pane fills, -1 for the main one
+export fn mythic_dock_tree_window_at(dock: MythicDock*, root: int32) -> int32 {
+  for i: int64 in 0..dock->windows.len {
+    if (dock->windows.data[i].root == root) {
+      return (int32)i;
+    }
+  }
+
+  return -1;
+}
+
+fn change_root(dock: MythicDock*, root: int32, fresh: int32) {
+  var window: int32 = mythic_dock_tree_window_at(dock, root);
+
+  if (window < 0) {
+    dock->root = fresh;
+  } else {
+    dock->windows.data[window].root = fresh;
+  }
+}
+
+fn drop_window(dock: MythicDock*, window: int32) {
+  for i: int64 in (int64)window + 1..dock->windows.len {
+    dock->windows.data[i - 1] = dock->windows.data[i];
+  }
+
+  dock->windows.len = dock->windows.len - 1;
+}
+
 // puts fresh where pane is
 fn stand_in(dock: MythicDock*, pane: int32, fresh: int32) {
   var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
   mythic_dock_tree_pane_at(dock, fresh)->size = found->size;
 
-  if (pane == dock->root) {
-    dock->root = fresh;
+  if (found->parent == 0) {
+    change_root(dock, pane, fresh);
 
     return;
   }
@@ -256,12 +297,17 @@ export fn mythic_dock_tree_has_files(pane: MythicDockPane*) -> bool {
   return false;
 }
 
+fn in_main_window(dock: MythicDock*, pane: int32) -> bool {
+  return mythic_dock_tree_root_of(dock, pane) == dock->root;
+}
+
 // another stack with files, which can be the middle from now on
 fn other_middle(dock: MythicDock*, pane: int32) -> int32 {
   for i: int64 in 1..dock->panes.len {
     var other: MythicDockPane* = &dock->panes.data[i];
 
-    if (other->used && (int32)i != pane && mythic_dock_tree_has_files(other)) {
+    if (other->used && (int32)i != pane && mythic_dock_tree_has_files(other)
+        && in_main_window(dock, (int32)i)) {
       return (int32)i;
     }
   }
@@ -329,6 +375,11 @@ fn tidy(dock: MythicDock*, pane: int32) {
   }
 
   var parent: int32 = found->parent;
+
+  if (parent == 0) {
+    drop_window(dock, mythic_dock_tree_window_at(dock, pane));
+  }
+
   unhang(dock, pane);
   free_pane(dock, pane);
   tidy_split(dock, parent);
@@ -455,6 +506,41 @@ export fn mythic_dock_tree_place(
   dock->changes = dock->changes + 1;
 }
 
+/// gives a panel a window of its own. window tells where it opens. false when it has one already
+export fn mythic_dock_tree_float(
+  dock: MythicDock*,
+  key: uint64,
+  window: MythicDockWindow
+) -> bool {
+  var from: MythicDockPlace = mythic_dock_tree_find(dock, key);
+
+  if (from.pane == 0) {
+    return false;
+  }
+
+  var held: MythicDockPane* = mythic_dock_tree_pane_at(dock, from.pane);
+
+  if (held->tabs.len == 1 && mythic_dock_tree_window_at(dock, from.pane) >= 0) {
+    return false;
+  }
+
+  var tab: MythicDockTab = take_tab(dock, from);
+  var added: MythicDockWindow = window;
+  dock->made = dock->made + 1;
+  added.key = dock->made;
+  added.root = mythic_dock_tree_new_pane(dock, MYTHIC_PANE_STACK);
+  tab.open = true;
+  mythic_dock_tree_put_tab(dock, added.root, 0, tab);
+  mythic_dock_tree_pane_at(dock, added.root)->front = key;
+  mythic_vec_push<MythicDockWindow>(&dock->windows, added);
+  tidy(dock, from.pane);
+  dock->active = key;
+  dock->filled = 0;
+  dock->changes = dock->changes + 1;
+
+  return true;
+}
+
 /// the stack that new files go to: that of the file used last, else the one that stays
 export fn mythic_dock_tree_middle(dock: MythicDock*) -> int32 {
   var at: MythicDockPlace = mythic_dock_tree_find(dock, dock->active);
@@ -463,6 +549,11 @@ export fn mythic_dock_tree_middle(dock: MythicDock*) -> int32 {
     return at.pane;
   }
 
+  return main_middle(dock);
+}
+
+// the stack that is there without files too
+fn main_middle(dock: MythicDock*) -> int32 {
   for i: int64 in 1..dock->panes.len {
     if (dock->panes.data[i].used && dock->panes.data[i].stays) {
       return (int32)i;
@@ -477,7 +568,7 @@ fn stack_of_side(dock: MythicDock*, side: int32) -> int32 {
   for i: int64 in 1..dock->panes.len {
     var pane: MythicDockPane* = &dock->panes.data[i];
 
-    if (!pane->used) {
+    if (!pane->used || !in_main_window(dock, (int32)i)) {
       continue;
     }
 
@@ -547,6 +638,35 @@ export fn mythic_dock_tree_close(dock: MythicDock*, at: MythicDockPlace) {
   }
 
   dock->changes = dock->changes + 1;
+}
+
+/// closes the panels of a stack and moves its files to the middle of the main window
+export fn mythic_dock_tree_empty(dock: MythicDock*, pane: int32) {
+  var tab_index: int32 = (int32)mythic_dock_tree_pane_at(dock, pane)->tabs.len - 1;
+
+  while (tab_index >= 0) {
+    var at: MythicDockPlace = { pane: pane, tab: tab_index };
+    var tab: MythicDockTab* = mythic_dock_tree_tab_at(dock, at);
+
+    if (tab->file) {
+      mythic_dock_tree_place(dock, tab->key, main_middle(dock), MYTHIC_SIDE_MIDDLE, 0);
+    } else if (tab->open) {
+      mythic_dock_tree_close(dock, at);
+    }
+
+    tab_index = tab_index - 1;
+  }
+}
+
+/// where the window of a root pane is now, in px of the screen
+export fn mythic_dock_tree_note_corner(dock: MythicDock*, root: int32, corner: MythicVec2) {
+  var window: int32 = mythic_dock_tree_window_at(dock, root);
+
+  if (window >= 0) {
+    dock->windows.data[window].placed = true;
+    dock->windows.data[window].rect.x = corner.x;
+    dock->windows.data[window].rect.y = corner.y;
+  }
 }
 
 /// makes a panel fill the whole room, or puts it back when it does

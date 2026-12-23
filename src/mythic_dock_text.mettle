@@ -7,7 +7,7 @@ import "mythic_dock_types";
 import "mythic_dock_tree";
 
 // dock1 (r 0 (t 240 *"files" -"outline") (m 0 *f"main.ves")): r row, c column, t tabs, m tabs that
-// stay, * in front, + open, - closed, f a file
+// stay, * in front, + open, - closed, f a file. @x,y,w,h and a pane for each window beside the main
 
 const HEAD: string = "dock1 ";
 const DEPTH: int32 = 24;
@@ -107,6 +107,29 @@ fn put_all(writer: Writer*) {
   }
 
   put_pane(writer, writer->d->root);
+
+  for i: int64 in 0..writer->d->windows.len {
+    put_window(writer, &writer->d->windows.data[i]);
+  }
+}
+
+fn put_window(writer: Writer*, window: MythicDockWindow*) {
+  var numbers: float32[4] = [window->rect.x, window->rect.y, window->rect.w, window->rect.h];
+  put(writer, 32);
+
+  for i: int32 in 0..4 {
+    var number: int64 = (int64)mythic_iround(numbers[i]);
+    put(writer, if (i == 0) 64 else 44);
+
+    if (number < 0) {
+      put(writer, 45);
+      number = -number;
+    }
+
+    put_number(writer, number);
+  }
+
+  put_pane(writer, window->root);
 }
 
 /// the arrangement as text, for mythic_dock_load. valid for this frame
@@ -319,6 +342,35 @@ fn read_pane(reader: Reader*, depth: int32) -> int32 {
   return pane;
 }
 
+// a window beside the main one. false when the text is damaged
+fn read_window(reader: Reader*) -> bool {
+  var numbers: float32[4];
+
+  for i: int32 in 0..4 {
+    if (!take(reader, if (i == 0) 64 else 44)) {
+      return false;
+    }
+
+    var sign: float32 = if (take(reader, 45)) -1.0 else 1.0;
+    var number: float32 = read_size(reader);
+
+    if (number < 0.0) {
+      return false;
+    }
+
+    numbers[i] = sign * number;
+  }
+
+  var window: MythicDockWindow = { placed: true };
+  window.rect = { x: numbers[0], y: numbers[1], w: numbers[2], h: numbers[3] };
+  window.root = read_pane(reader, 0);
+  reader->d->made = reader->d->made + 1;
+  window.key = reader->d->made;
+  mythic_vec_push<MythicDockWindow>(&reader->d->windows, window);
+
+  return window.root != 0 && window.rect.w >= 1.0 && window.rect.h >= 1.0;
+}
+
 /// takes over a saved arrangement. false when the text is damaged, and the dock stays as it was
 export fn mythic_dock_load(dock: MythicDock*, text: string) -> bool {
   var fresh: MythicDock;
@@ -337,8 +389,13 @@ export fn mythic_dock_load(dock: MythicDock*, text: string) -> bool {
   mythic_vec_push<MythicDockPane>(&fresh.panes, none);
   var reader: Reader = { d: &fresh, s: (uint8*)text.chars, n: (int64)text.length, at: HEAD.length };
   fresh.root = read_pane(&reader, 0);
+  var whole: bool = fresh.root != 0;
 
-  if (fresh.root == 0 || reader.middles != 1 || peek(&reader) != -1) {
+  while (whole && peek(&reader) == 64) {
+    whole = read_window(&reader);
+  }
+
+  if (!whole || reader.middles != 1 || peek(&reader) != -1) {
     mythic_dock_tree_free_all(&fresh);
 
     return false;
@@ -346,6 +403,7 @@ export fn mythic_dock_load(dock: MythicDock*, text: string) -> bool {
 
   fresh.changes = dock->changes + 1;
   fresh.told = dock->told;
+  fresh.one_window = dock->one_window;
   mythic_dock_tree_free_all(dock);
   *dock = fresh;
 

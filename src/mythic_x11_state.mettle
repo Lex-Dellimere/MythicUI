@@ -79,6 +79,7 @@ export struct MythicX11Sizing {
   resizable: bool;
   configured: float32; // from MYTHIC_SCALE or Xft.dpi, 0 follows the monitor
   asked: float32;      // by the program, 0 for none
+  placed: bool;        // it opens at a place the program chose
   moved: bool;         // the window may be on another monitor
 }
 

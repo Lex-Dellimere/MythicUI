@@ -1,0 +1,168 @@
+// what a dock draws over its panes: the lines between them, and a panel on its way
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_hit";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_dock_types";
+import "mythic_dock_tree";
+import "mythic_dock_room";
+import "mythic_dock_drop";
+import "mythic_dock_run";
+
+const GRAB: float32 = 7.0;
+const DROP_TAU: float32 = 45.0;
+const HELD_HEIGHT: float32 = 28.0;
+const HELD_PAD: float32 = 10.0;
+const HELD_OFF: float32 = 12.0;    // from the pointer
+
+struct Grip {
+  row: bool;
+  thick: float32;
+  color: uint32;
+}
+
+fn paint_grip(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var grip: Grip* = (Grip*)data;
+  var bar: MythicRect = rect;
+
+  if (grip->row) {
+    bar.x = rect.x + (rect.w - grip->thick) / 2.0;
+    bar.w = grip->thick;
+  } else {
+    bar.y = rect.y + (rect.h - grip->thick) / 2.0;
+    bar.h = grip->thick;
+  }
+
+  mythic_paint_fill(painter, bar, mythic_radius(0.0), grip->color);
+}
+
+// the line between two panes, with a wider grip over it
+fn show_divider(ui: MythicUi*, run: MythicDockRun*, line: MythicDockRoomDivider) {
+  var id: uint64 = mythic_hash_u64(run->id ^ (uint64)0x67726970, (uint64)line.right << 1);
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var box: MythicBox = { id: id, width: mythic_fixed(line.rect.w), height: mythic_fixed(GRAB) };
+  var at: MythicVec2 = { x: line.rect.x, y: line.rect.y + (line.rect.h - GRAB) / 2.0 };
+
+  if (line.row) {
+    box.width = mythic_fixed(GRAB);
+    box.height = mythic_fixed(line.rect.h);
+    at.x = line.rect.x + (line.rect.w - GRAB) / 2.0;
+    at.y = line.rect.y;
+  }
+
+  mythic_overlay_begin(ui, box, at);
+  var hit: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
+  var hot: MythicStateAnim = mythic_anim_states(ui, id, hit);
+
+  if (hit.hovered || hit.pressed) {
+    mythic_set_cursor(ui, if (line.row) MYTHIC_CURSOR_RESIZE_H else MYTHIC_CURSOR_RESIZE_V);
+  }
+
+  mythic_end(ui);
+  var grip: Grip* = (Grip*)mythic_arena_alloc_zero(ui->arena, sizeof(Grip));
+  grip->row = line.row;
+  grip->thick = (if (line.row) line.rect.w else line.rect.h) * (1.0 + hot.hover);
+  grip->color = mythic_color_lerp(colors->border_default, colors->border_strong, hot.hover);
+  mythic_node_paint(ui, &paint_grip, (rawptr)grip);
+
+  var st: MythicWState* = mythic_state(ui, id);
+  var kind: int32 = if (line.row) MYTHIC_PANE_ROW else MYTHIC_PANE_COLUMN;
+
+  if (hit.press_count > 0) {
+    st->f[0] = mythic_dock_tree_extent(mythic_dock_tree_pane_at(run->d, line.left)->rect, kind);
+  }
+
+  if ((!hit.pressed && !hit.released) || !hit.dragging) {
+    return;
+  }
+
+  var way: float32 = hit.pointer.y - hit.drag_start.y;
+
+  if (line.row) {
+    way = hit.pointer.x - hit.drag_start.x;
+  }
+
+  if (mythic_dock_room_slide(run->d, line.left, line.right, st->f[0] + way)) {
+    ui->repass = true;
+  }
+}
+
+// fills the place the panel would take, gliding from the last one
+fn show_target(ui: MythicUi*, run: MythicDockRun*, target: MythicDockTarget*) {
+  if (target->pane == 0 || target->strip) {
+    return;
+  }
+
+  var part: MythicDockPart* = &run->parts[run->part];
+  var id: uint64 = part->id ^ (uint64)0x64726F70;
+  var move: int32 = MYTHIC_ANIM_MOVE;
+  var across: float32 = mythic_anim_smooth(ui, id, 0 | move, target->rect.x, DROP_TAU, DROP_TAU);
+  var down: float32 = mythic_anim_smooth(ui, id, 1 | move, target->rect.y, DROP_TAU, DROP_TAU);
+  var width: float32 = mythic_anim_smooth(ui, id, 2 | move, target->rect.w, DROP_TAU, DROP_TAU);
+  var height: float32 = mythic_anim_smooth(ui, id, 3 | move, target->rect.h, DROP_TAU, DROP_TAU);
+  mythic_ctx_drop_mark(ui, { x: across, y: down, w: width, h: height });
+}
+
+// the name of the dragged panel beside the pointer, inside the part
+fn show_held(ui: MythicUi*, run: MythicDockRun*, point: MythicVec2) {
+  var at: MythicDockPlace = mythic_dock_tree_find(run->d, run->d->dragged);
+
+  if (at.pane == 0 || mythic_dock_tree_tab_at(run->d, at)->listed <= 0) {
+    return;
+  }
+
+  var theme: MythicTheme* = mythic_theme(ui);
+  var title: string =
+      mythic_dock_run_title(&run->panels[mythic_dock_tree_tab_at(run->d, at)->listed - 1]);
+  var width: float32 = mythic_ceilf(mythic_text_size(
+    ui,
+    title,
+    theme->type.label
+  ).x) + 2.0 * HELD_PAD;
+  var across: float32 = point.x + HELD_OFF;
+  var down: float32 = point.y + HELD_OFF;
+
+  if (across + width > run->parts[run->part].rect.w) {
+    across = point.x - HELD_OFF - width;
+  }
+
+  if (down + HELD_HEIGHT > run->parts[run->part].rect.h) {
+    down = point.y - HELD_OFF - HELD_HEIGHT;
+  }
+
+  var box: MythicBox = {
+    width: mythic_fixed(width),
+    height: mythic_fixed(HELD_HEIGHT),
+    pad: mythic_pad_xy(HELD_PAD, 0.0),
+    bg: theme->colors.bg_surface_raised,
+    border_color: theme->colors.border_strong,
+    border_width: 1.0,
+    radius: mythic_radius(theme->radius.sm)
+  };
+  mythic_overlay_begin(ui, box, { x: across, y: down });
+  mythic_row_begin(ui, { height: mythic_grow(), align_y: MYTHIC_ALIGN_CENTER });
+  mythic_text(ui, title, theme->type.label, theme->colors.text_primary);
+  mythic_end(ui);
+  mythic_end(ui);
+  mythic_set_cursor(ui, MYTHIC_CURSOR_MOVE);
+}
+
+/// the lines between the panes of the open part
+export fn mythic_dock_marks_lines(ui: MythicUi*, run: MythicDockRun*) {
+  var part: MythicDockPart* = &run->parts[run->part];
+
+  for i: int64 in 0..part->line_count {
+    show_divider(ui, run, part->lines[i]);
+  }
+}
+
+/// the panel that is dragged over the open part, and the place it would take. point is in the part
+export fn mythic_dock_marks_drag(ui: MythicUi*, run: MythicDockRun*, point: MythicVec2) {
+  show_target(ui, run, &run->target);
+  show_held(ui, run, point);
+}

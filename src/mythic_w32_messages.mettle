@@ -415,13 +415,25 @@ fn take_window_message(window: MythicW32*, msg: uint32, wparam: int64, lparam: i
   return true;
 }
 
-export fn mythic_w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64 {
-  var window: MythicW32* = g_mythic_w32;
+const USER_DATA: int32 = -21;
 
-  // the first messages come before CreateWindowExW returned the handle
-  if (window != 0 && window->hwnd == 0) {
-    window->hwnd = hwnd;
+// the state behind a handle. the first messages come before CreateWindowExW returned it
+fn window_behind(hwnd: int64) -> MythicW32* {
+  var window: MythicW32* = (MythicW32*)mythic_w32_GetWindowLongPtrW(hwnd, USER_DATA);
+
+  if (window != 0 || g_mythic_w32_opening == 0) {
+    return window;
   }
+
+  window = g_mythic_w32_opening;
+  window->hwnd = hwnd;
+  mythic_w32_SetWindowLongPtrW(hwnd, USER_DATA, (int64)window);
+
+  return window;
+}
+
+export fn mythic_w32_wnd_proc(hwnd: int64, msg: uint32, wparam: int64, lparam: int64) -> int64 {
+  var window: MythicW32* = window_behind(hwnd);
 
   if (window == 0) {
     return mythic_w32_DefWindowProcW(hwnd, msg, wparam, lparam);

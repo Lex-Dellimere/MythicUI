@@ -31,6 +31,8 @@ export struct MythicHeadless {
   signaled: bool[32];  // becomes ready at the next wait
   attention_count: int32;
   drop: MythicBytes;
+  corner_x: int32;     // on a screen that is not there
+  corner_y: int32;
 }
 
 fn hl_drop_bytes(bytes: MythicBytes*) {
@@ -76,6 +78,8 @@ fn hl_push(hl: MythicHeadless*, ev: MythicEvent) {
 fn hl_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   hl->opened = true;
+  hl->corner_x = desc->x;
+  hl->corner_y = desc->y;
   hl_copy(&hl->title, desc->title, desc->title_len);
   var se: MythicEvent;
   se.kind = MYTHIC_EV_SCALE;
@@ -268,6 +272,14 @@ fn hl_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) -
   return false;
 }
 
+fn hl_position(self: rawptr, across: int32*, down: int32*) -> bool {
+  var hl: MythicHeadless* = (MythicHeadless*)self;
+  *across = hl->corner_x;
+  *down = hl->corner_y;
+
+  return true;
+}
+
 /// pixel_width x pixel_height device px, with the clock at 0
 export fn mythic_plat_headless_create(
   pixel_width: int32,
@@ -300,6 +312,7 @@ export fn mythic_plat_headless_create(
   platform->wake = &hl_wake;
   platform->take_drop = &hl_take_drop;
   platform->set_scale = &hl_set_scale;
+  platform->position = &hl_position;
 
   return platform;
 }

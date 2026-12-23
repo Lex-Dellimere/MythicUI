@@ -52,7 +52,7 @@ export struct MythicW32 {
   clip_ends: bool;                   // the last one does
 }
 
-export var g_mythic_w32: MythicW32* = 0;
+export var g_mythic_w32_opening: MythicW32* = 0;    // while CreateWindowExW runs
 
 export fn mythic_w32_qpc_us(window: MythicW32*) -> int64 {
   var ticks: int64 = 0;

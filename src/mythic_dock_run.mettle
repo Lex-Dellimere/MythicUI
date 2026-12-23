@@ -1,0 +1,230 @@
+// a dock while it is declared: its windows, and where the panes of each go
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_ctx";
+import "mythic_windows";
+import "mythic_w_doc_tabs";
+import "mythic_dock_types";
+import "mythic_dock_tree";
+import "mythic_dock_room";
+import "mythic_dock_drop";
+
+/// the panes in one window
+export struct MythicDockPart {
+  window: int32;                   // place in the dock's list, -1 for the main one
+  id: uint64;                      // of its window
+  root: int32;
+  rect: MythicRect;                // of the room for the panes, in the plane of all windows
+  stacks: int32*;                  // those to show
+  count: int32;
+  lines: MythicDockRoomDivider*;
+  line_count: int64;
+}
+
+export struct MythicDockRun {
+  id: uint64;
+  d: MythicDock*;
+  panels: MythicPanel*;
+  n: int32;
+  parts: MythicDockPart*;          // the main window first
+  part_count: int32;
+  part: int32;                     // the open one
+  at: int32;                       // next stack in it
+  open: bool;                      // the box of a panel is
+  held: uint64;                    // panel pulled out of its tabs in this pass
+  over: MythicDockTarget;          // among the tabs under the pointer
+  target: MythicDockTarget;        // under the pointer
+  move: MythicDockTarget;          // done at the end, since it can change every stack
+  moved: uint64;
+  shut: uint64;                    // panel to close
+  left: int32;                     // key of the window the user closed, 0 for none
+  ev: MythicDockEvent;
+}
+
+var g_mythic_dock_lines: MythicVec<MythicDockRoomDivider>;
+
+/// the name on its tab
+export fn mythic_dock_run_title(panel: MythicPanel*) -> string {
+  return if (panel->title.length > 0) panel->title else panel->name;
+}
+
+/// takes over what the app says about its panels, and forgets files that it has closed
+export fn mythic_dock_run_sync(run: MythicDockRun*) {
+  var dock: MythicDock* = run->d;
+
+  for i: int64 in 1..dock->panes.len {
+    var tabs: MythicVec<MythicDockTab>* = &dock->panes.data[i].tabs;
+
+    for k: int64 in 0..tabs->len {
+      if (tabs->data[k].listed > 0) {
+        tabs->data[k].listed = -1;
+      }
+    }
+  }
+
+  for i: int32 in 0..run->n {
+    var panel: MythicPanel* = &run->panels[i];
+    var key: uint64 = mythic_dock_tree_key_of(panel->name);
+    var at: MythicDockPlace = mythic_dock_tree_find(dock, key);
+
+    if (at.pane == 0) {
+      var fresh: MythicDockTab = mythic_dock_tree_make_tab(panel->name);
+      fresh.open = panel->file;
+      fresh.file = panel->file;
+      fresh.side = panel->side;
+      mythic_dock_tree_settle(dock, fresh);
+      at = mythic_dock_tree_find(dock, key);
+    }
+
+    var tab: MythicDockTab* = mythic_dock_tree_tab_at(dock, at);
+    tab->listed = i + 1;
+    tab->file = panel->file;
+    tab->side = panel->side;
+    tab->hidden = panel->hidden;
+    tab->least.x = panel->min_width;
+    tab->least.y = panel->min_height;
+
+    if (panel->min_height > 0.0) {
+      tab->least.y = panel->min_height + MYTHIC_DOC_TABS_HEIGHT;
+    }
+  }
+
+  mythic_dock_tree_drop_closed_files(dock);
+  dock->listed = true;
+
+  if (dock->asked != 0 && mythic_dock_tree_find(dock, dock->asked).pane != 0) {
+    mythic_dock_tree_show(dock, dock->asked);
+    dock->asked = 0;
+  }
+}
+
+fn collect(dock: MythicDock*, part: MythicDockPart*, pane_index: int32) {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane_index);
+
+  if (!pane->shown) {
+    return;
+  }
+
+  if (pane->kind == MYTHIC_PANE_STACK) {
+    part->stacks[part->count] = pane_index;
+    part->count = part->count + 1;
+
+    return;
+  }
+
+  var child: int32 = pane->first;
+
+  while (child != 0) {
+    collect(dock, part, child);
+    child = mythic_dock_tree_pane_at(dock, child)->next;
+  }
+}
+
+// the stack that fills the part because of the panel in front of it, 0 for none
+fn filling_stack(dock: MythicDock*, part: MythicDockPart*) -> int32 {
+  var full: MythicDockPlace = mythic_dock_tree_find(dock, dock->filled);
+
+  if (dock->filled == 0 || full.pane == 0) {
+    return 0;
+  }
+
+  if (!mythic_dock_tree_is_shown(mythic_dock_tree_tab_at(dock, full))) {
+    return 0;
+  }
+
+  return if (mythic_dock_tree_root_of(dock, full.pane) == part->root) full.pane else 0;
+}
+
+// places the panes of a part, which mythic_dock_room_measure has seen
+fn arrange(ui: MythicUi*, dock: MythicDock*, part: MythicDockPart*) {
+  var all: MythicRect = { w: part->rect.w, h: part->rect.h };
+  var full: int32 = filling_stack(dock, part);
+  part->stacks = (int32*)mythic_arena_alloc_zero(ui->arena, dock->panes.len * 4);
+
+  if (full != 0) {
+    mythic_dock_tree_pane_at(dock, full)->rect = all;
+    part->stacks[0] = full;
+    part->count = 1;
+
+    return;
+  }
+
+  mythic_vec_clear<MythicDockRoomDivider>(&g_mythic_dock_lines);
+  mythic_dock_room_arrange(dock, part->root, all, ui->scale, &g_mythic_dock_lines);
+  collect(dock, part, part->root);
+  // a copy, because a panel may hold a dock of its own
+  part->line_count = g_mythic_dock_lines.len;
+  var bytes: int64 = part->line_count * sizeof(MythicDockRoomDivider);
+  part->lines = (MythicDockRoomDivider*)mythic_arena_alloc_zero(ui->arena, bytes + 8);
+
+  if (bytes > 0) {
+    memcpy((rawptr)part->lines, (rawptr)g_mythic_dock_lines.data, bytes);
+  }
+}
+
+// the size the user gave a window becomes that of the arrangement
+fn follow_size(ui: MythicUi*, dock: MythicDock*, window: MythicDockWindow*, id: uint64) {
+  var state: MythicWindow* = mythic_ctx_window_find(ui, id);
+
+  if (state == 0 || (state->size.x == window->rect.w && state->size.y == window->rect.h)) {
+    return;
+  }
+
+  window->rect.w = state->size.x;
+  window->rect.h = state->size.y;
+  dock->changes = dock->changes + 1;
+}
+
+fn add_window(ui: MythicUi*, run: MythicDockRun*, window_index: int32) {
+  var window: MythicDockWindow* = &run->d->windows.data[window_index];
+  mythic_dock_room_measure(run->d, window->root);
+
+  if (!mythic_dock_tree_pane_at(run->d, window->root)->shown) {
+    return;
+  }
+
+  var part: MythicDockPart* = &run->parts[run->part_count];
+  part->window = window_index;
+  part->id = mythic_hash_u64(run->id ^ (uint64)0x77696E, (uint64)window->key);
+  part->root = window->root;
+  follow_size(ui, run->d, window, part->id);
+  part->rect = window->rect;
+  var state: MythicWindow* = mythic_ctx_window_find(ui, part->id);
+  part->rect.x = if (state != 0) mythic_ctx_window_rect(ui, state->slot).x else 0.0;
+  part->rect.y = 0.0;
+  arrange(ui, run->d, part);
+  run->part_count = run->part_count + 1;
+}
+
+/// finds the windows to show and the place of each pane in them. rect is that of the dock's box
+export fn mythic_dock_run_lay_out(ui: MythicUi*, run: MythicDockRun*, rect: MythicRect) {
+  var dock: MythicDock* = run->d;
+  var most: int64 = dock->windows.len + 1;
+  run->parts =
+      (MythicDockPart*)mythic_arena_alloc_zero(ui->arena, most * sizeof(MythicDockPart));
+  var main: MythicDockPart* = &run->parts[0];
+  main->window = -1;
+  main->id = run->id;
+  main->root = dock->root;
+  main->rect = rect;
+  run->part_count = 1;
+  mythic_dock_room_measure(dock, dock->root);
+  arrange(ui, dock, main);
+
+  for i: int32 in 0..(int32)dock->windows.len {
+    add_window(ui, run, i);
+  }
+}
+
+/// a place in a part as one in the plane of all windows
+export fn mythic_dock_run_in_plane(part: MythicDockPart*, place: MythicRect) -> MythicRect {
+  var rect: MythicRect = {
+    x: part->rect.x + place.x,
+    y: part->rect.y + place.y,
+    w: place.w,
+    h: place.h
+  };
+
+  return rect;
+}

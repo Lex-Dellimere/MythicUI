@@ -52,6 +52,14 @@ export struct MythicDockPane {
   rect: MythicRect;
 }
 
+/// a window beside the main one, with a tree of panes of its own
+export struct MythicDockWindow {
+  key: int32;         // tells it from the others
+  root: int32;
+  placed: bool;       // rect.x and rect.y count
+  rect: MythicRect;   // x and y in px of the screen, w and h logical px
+}
+
 /// the app owns it. a zeroed one is an empty stack in the middle
 export struct MythicDock {
   panes: MythicVec<MythicDockPane>;
@@ -63,6 +71,9 @@ export struct MythicDock {
   changes: int64;     // counts what a saved arrangement would show
   told: int64;        // changes at the last event
   dragged: uint64;    // panel held over the dock, 0 for none
+  windows: MythicVec<MythicDockWindow>;
+  made: int32;        // windows so far, for their keys
+  one_window: bool;   // panels cannot be pulled out of the main window
 }
 
 export struct MythicDockEvent {

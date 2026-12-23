@@ -60,7 +60,13 @@ const WS_SIZING: uint32 = 0x50000;       // THICKFRAME and MAXIMIZEBOX
 const WS_CLIP: uint32 = 0x06000000;      // CLIPCHILDREN and CLIPSIBLINGS
 const USE_DEFAULT: int32 = (int32)0x80000000;
 
+var g_registered: bool = false;    // a program has one class for all its windows
+
 export fn mythic_w32_register_class(window: MythicW32*, name: uint16*) -> bool {
+  if (g_registered) {
+    return true;
+  }
+
   var class: MythicW32WndClassExW;
   class.cb_size = 80;
   class.style = if (window->gl) CS_REDRAW | CS_OWNDC else CS_REDRAW;
@@ -68,7 +74,9 @@ export fn mythic_w32_register_class(window: MythicW32*, name: uint16*) -> bool {
   class.instance = window->instance;
   class.class_name = name;
 
-  return mythic_w32_RegisterClassExW(&class) != (uint16)0;
+  g_registered = mythic_w32_RegisterClassExW(&class) != (uint16)0;
+
+  return g_registered;
 }
 
 // outer size for the client size the app asked for
@@ -107,7 +115,7 @@ export fn mythic_w32_create_window(
     USE_DEFAULT,
     width,
     height,
-    0,
+    desc->owner,
     0,
     window->instance,
     0
@@ -134,9 +142,28 @@ export fn mythic_w32_fit_monitor(window: MythicW32*, desc: MythicWindowDesc*) {
   var width: int32 = 0;
   var height: int32 = 0;
   window->dpi = dpi;
-  mythic_w32_set_scale((rawptr)window, 0.0);
+  mythic_w32_set_scale((rawptr)window, desc->scale);
   wanted_size(window, desc, &width, &height);
   mythic_w32_SetWindowPos(window->hwnd, 0, 0, 0, width, height, 0x16);   // only the size
+}
+
+/// moves the window so that the corner of what it shows is at the place asked for, unless no
+/// monitor is there
+export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
+  var corner: MythicW32Point;
+  var frame: MythicW32Rect;
+  var wanted: MythicW32Rect = { left: desc->x, top: desc->y, right: desc->x + 40 };
+  wanted.bottom = desc->y + 40;
+
+  if (!desc->placed || mythic_w32_MonitorFromRect(&wanted, 0) == 0) {
+    return;
+  }
+
+  mythic_w32_ClientToScreen(window->hwnd, &corner);
+  mythic_w32_GetWindowRect(window->hwnd, &frame);
+  var across: int32 = frame.left + desc->x - corner.x;
+  var down: int32 = frame.top + desc->y - corner.y;
+  mythic_w32_SetWindowPos(window->hwnd, 0, across, down, 0, 0, 0x15);   // only the place
 }
 
 export fn mythic_w32_show_window(window: MythicW32*) {

@@ -16,6 +16,7 @@ import "mythic_x11_drop";
 import "mythic_x11_touchpad";
 import "mythic_x11_image";
 import "mythic_x11_scale";
+import "mythic_x11_monitors";
 import "mythic_x11_events";
 import "mythic_x11_window";
 
@@ -91,7 +92,7 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   mythic_x11_drop_init(x11);
   mythic_x11_pad_init(x11);
   mythic_x11_keymap_use_xkb(x11);
-  mythic_x11_create_window(x11);
+  mythic_x11_create_window(x11, desc);
   mythic_x11_set_properties(x11, desc);
   mythic_x11_create_context(x11);
   mythic_x11_map_window(x11);
@@ -469,6 +470,27 @@ fn x11_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) 
   return mythic_x11_getenv(name, byte_count, out);
 }
 
+fn x11_position(self: rawptr, across: int32*, down: int32*) -> bool {
+  var x11: MythicX11* = (MythicX11*)self;
+
+  return x11->opened && mythic_x11_mon_window_place(x11, across, down);
+}
+
+fn x11_handle(self: rawptr) -> int64 {
+  return ((MythicX11*)self)->win;
+}
+
+fn x11_source(self: rawptr) -> int64 {
+  return (int64)((MythicX11*)self)->fd;
+}
+
+// unmapped, or fully covered with no compositor
+fn x11_hidden(self: rawptr) -> bool {
+  var x11: MythicX11* = (MythicX11*)self;
+
+  return x11->opened && (!x11->mapped || x11->obscured);
+}
+
 export fn mythic_plat_native_create() -> MythicPlatform* {
   var x11: MythicX11* = new MythicX11;
   x11->fd = -1;
@@ -501,6 +523,10 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->wake = &x11_wake;
   platform->take_drop = &x11_take_drop;
   platform->set_scale = &mythic_x11_scale_set;
+  platform->position = &x11_position;
+  platform->handle = &x11_handle;
+  platform->source = &x11_source;
+  platform->hidden = &x11_hidden;
 
   return platform;
 }
@@ -542,18 +568,6 @@ export fn mythic_plat_gl_handle(platform: MythicPlatform*) -> int64 {
   }
 
   return x11->win;
-}
-
-/// true while unmapped, or fully covered with no compositor. False when platform is not this
-/// platform.
-export fn mythic_plat_hidden(platform: MythicPlatform*) -> bool {
-  if (platform == 0 || platform->open != &x11_open) {
-    return false;
-  }
-
-  var x11: MythicX11* = (MythicX11*)platform->self;
-
-  return x11->opened && (!x11->mapped || x11->obscured);
 }
 
 /// while on, GL draws the window, Expose leaves it alone and the CPU framebuffer is freed

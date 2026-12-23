@@ -4,6 +4,7 @@ import "mythic_base";
 import "mythic_types";
 import "mythic_utf8";
 import "mythic_ui";
+import "mythic_windows";
 
 export fn mythic_ctx_input_begin(ui: MythicUi*) {
   for i: int32 in 0..4 {
@@ -47,8 +48,10 @@ fn drop_event(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
     return;
   }
 
+  var window: MythicWindow* = mythic_ctx_window_at(ui, ev->window);
+  var plat: MythicPlatform* = if (window != 0) window->plat else ui->plat;
   drop_clear(ui);
-  ui->plat->take_drop(ui->plat->self, &ui->dropped);
+  plat->take_drop(plat->self, &ui->dropped);
 }
 
 fn button_changed(ui: MythicUi*) -> bool {
@@ -146,6 +149,7 @@ fn move_pointer(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
   ui->in.mouse.x = ev->x / scale;
   ui->in.mouse.y = ev->y / scale;
   ui->in.mouse_inside = true;
+  ui->pointer_window = ev->window;
 }
 
 const DOUBLE_CLICK_US: int64 = 400000;
@@ -285,6 +289,10 @@ fn feed_scale(ui: MythicUi*, new_scale: float32, scale: float32) {
   ui->scale = new_scale;
   ui->size.x = (float32)ui->dev_w / new_scale;
   ui->size.y = (float32)ui->dev_h / new_scale;
+
+  for i: int64 in 0..ui->windows.len {
+    ui->windows.data[i]->size = scaled(ui->windows.data[i]->size, factor);
+  }
 }
 
 fn feed_focus_out(ui: MythicUi*) {
@@ -314,10 +322,14 @@ fn feed_window(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
 
     case MYTHIC_EV_FOCUS_IN: {
       ui->deactivated = false;
+      mythic_ctx_window_focus(ui, ev->window);
     }
 
     case MYTHIC_EV_FOCUS_OUT: {
-      feed_focus_out(ui);
+      // another window of the app may have it already
+      if (ui->key_window == ev->window) {
+        feed_focus_out(ui);
+      }
     }
 
     case MYTHIC_EV_CLOSE: {
@@ -346,6 +358,10 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
     return false;
   }
 
+  if (mythic_ctx_window_event(ui, ev)) {
+    return true;
+  }
+
   switch (kind) {
     case MYTHIC_EV_MOUSE_MOVE: {
       move_pointer(ui, ev, scale);
@@ -353,7 +369,9 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
     }
 
     case MYTHIC_EV_MOUSE_LEAVE: {
-      ui->in.mouse_inside = false;
+      if (ui->pointer_window == ev->window) {
+        ui->in.mouse_inside = false;
+      }
     }
 
     case MYTHIC_EV_MOUSE_DOWN:
@@ -396,6 +414,25 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   }
 
   return true;
+}
+
+/// takes events from the front of queue until one must wait for the next frame. true when it was
+/// not empty
+export fn mythic_ctx_feed_queue(ui: MythicUi*, queue: MythicVec<MythicEvent>*) -> bool {
+  var taken: int64 = 0;
+  var count: int64 = queue->len;
+
+  while (taken < count && mythic_ctx_feed(ui, &queue->data[taken])) {
+    taken = taken + 1;
+  }
+
+  for i: int64 in taken..count {
+    queue->data[i - taken] = queue->data[i];
+  }
+
+  queue->len = count - taken;
+
+  return count > 0;
 }
 
 const DRAG_SLOP: float32 = 3.0;
@@ -492,14 +529,7 @@ export fn mythic_ctx_key_drop(ui: MythicUi*, at: int64) {
 }
 
 export fn mythic_edit_clear(ui: MythicUi*) {
-  for i: int32 in 0..32 {
-    if (ui->edit.undo[i].data != 0) {
-      free((rawptr)ui->edit.undo[i].data);
-    }
-  }
-
-  var state: MythicEditState;
-  ui->edit = state;
+  mythic_ctx_edit_free(&ui->edit);
 }
 
 /// consumes this frame's typed text, an arena copy in UTF-8

@@ -1,0 +1,356 @@
+// the windows beside the main one as the loop sees them: open, get events, draw and close
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_fonts";
+import "mythic_image";
+import "mythic_dl";
+import "mythic_raster";
+import "mythic_ui";
+import "mythic_windows";
+import "mythic_paint";
+import "mythic_layout_paint";
+
+/// one window with what draws it, always the processor
+export struct MythicSurface {
+  window: MythicWindow*;
+  plat: MythicPlatform*;
+  renderer: MythicRenderer*;
+  dl: MythicDrawList;
+  force_full: bool;
+  width: int32;            // device px, as drawn last
+  height: int32;
+  cursor_sent: int32;
+  title_sent: uint64;
+  corner_x: int32;         // on the screen, while something is dragged across windows
+  corner_y: int32;
+}
+
+export struct MythicSurfaces {
+  list: MythicVec<MythicSurface*>;
+  main: MythicPlatform*;
+  main_x: int32;           // corner of the main window on the screen
+  main_y: int32;
+  mythic_open_cb: fn(rawptr, MythicWindowDesc*) -> MythicPlatform*;    // 0 when it fails
+  owner: rawptr;           // first argument of mythic_open_cb
+}
+
+fn describe(ui: MythicUi*, window: MythicWindow*, main: MythicPlatform*) -> MythicWindowDesc {
+  var desc: MythicWindowDesc = {
+    title: window->title.data,
+    title_len: window->title.len,
+    width: mythic_iround(window->size.x),
+    height: mythic_iround(window->size.y),
+    min_width: mythic_iround(window->least.x),
+    min_height: mythic_iround(window->least.y),
+    resizable: true,
+    scale: ui->scale,
+    placed: window->placed,
+    x: mythic_iround(window->place.x),
+    y: mythic_iround(window->place.y)
+  };
+
+  if (main->handle != 0) {
+    desc.owner = main->handle(main->self);
+  }
+
+  return desc;
+}
+
+fn watch_source(surfaces: MythicSurfaces*, plat: MythicPlatform*, on: bool) {
+  var main: MythicPlatform* = surfaces->main;
+
+  if (plat->source == 0 || main->watch == 0) {
+    return;
+  }
+
+  var handle: int64 = plat->source(plat->self);
+
+  if (handle != 0) {
+    main->watch(main->self, handle, on);
+  }
+}
+
+fn open_surface(surfaces: MythicSurfaces*, ui: MythicUi*, window: MythicWindow*) -> bool {
+  var desc: MythicWindowDesc = describe(ui, window, surfaces->main);
+  var open_window: fn(rawptr, MythicWindowDesc*) -> MythicPlatform* = surfaces->mythic_open_cb;
+  var plat: MythicPlatform* = open_window(surfaces->owner, &desc);
+
+  if (plat == 0) {
+    return false;
+  }
+
+  var surface: MythicSurface* = new MythicSurface;
+  surface->window = window;
+  surface->plat = plat;
+  surface->renderer = mythic_renderer_create(ui->fonts, ui->images);
+  surface->force_full = true;
+  surface->title_sent = window->title_hash;
+  window->plat = plat;
+  plat->refresh = surfaces->main->refresh;
+  plat->refresh_ud = surfaces->main->refresh_ud;
+  watch_source(surfaces, plat, true);
+  mythic_vec_push<MythicSurface*>(&surfaces->list, surface);
+
+  return true;
+}
+
+fn close_surface(surfaces: MythicSurfaces*, surface: MythicSurface*) {
+  watch_source(surfaces, surface->plat, false);
+  surface->plat->close(surface->plat->self);
+  free(surface->plat->self);
+  mythic_renderer_destroy(surface->renderer);
+  mythic_dl_free(&surface->dl);
+  free((rawptr)surface);
+}
+
+// closes the windows that were not declared in this frame, all of them with all set
+fn close_undeclared(surfaces: MythicSurfaces*, ui: MythicUi*, all: bool) {
+  var kept: int64 = 0;
+
+  for i: int64 in 0..surfaces->list.len {
+    var surface: MythicSurface* = surfaces->list.data[i];
+
+    if (surface->window->declared && !all) {
+      surfaces->list.data[kept] = surface;
+      kept = kept + 1;
+      continue;
+    }
+
+    mythic_ctx_window_drop(ui, surface->window);
+    close_surface(surfaces, surface);
+  }
+
+  surfaces->list.len = kept;
+}
+
+/// opens and closes windows after the app declared a frame
+export fn mythic_surfaces_sync(surfaces: MythicSurfaces*, ui: MythicUi*) {
+  close_undeclared(surfaces, ui, false);
+  var i: int64 = 0;
+
+  while (i < ui->windows.len) {
+    var window: MythicWindow* = ui->windows.data[i];
+
+    if (window->plat == 0 && (!window->declared || !open_surface(surfaces, ui, window))) {
+      mythic_ctx_window_drop(ui, window);
+      continue;
+    }
+
+    i = i + 1;
+  }
+}
+
+export fn mythic_surfaces_close(surfaces: MythicSurfaces*, ui: MythicUi*) {
+  close_undeclared(surfaces, ui, true);
+  mythic_vec_free<MythicSurface*>(&surfaces->list);
+}
+
+fn has_place(kind: int32) -> bool {
+  return kind == MYTHIC_EV_MOUSE_MOVE || kind == MYTHIC_EV_MOUSE_DOWN
+      || kind == MYTHIC_EV_MOUSE_UP || kind == MYTHIC_EV_DROP || kind == MYTHIC_EV_DROP_MOVE;
+}
+
+fn corner_of(plat: MythicPlatform*, across: int32*, down: int32*) {
+  if (plat->position != 0) {
+    plat->position(plat->self, across, down);
+  }
+}
+
+// where the windows are on the screen, for a drag that leaves one for another
+fn find_corners(surfaces: MythicSurfaces*) {
+  corner_of(surfaces->main, &surfaces->main_x, &surfaces->main_y);
+
+  for i: int64 in 0..surfaces->list.len {
+    var surface: MythicSurface* = surfaces->list.data[i];
+    corner_of(surface->plat, &surface->corner_x, &surface->corner_y);
+  }
+}
+
+fn covers(surface: MythicSurface*, across: float32, down: float32) -> bool {
+  var left: float32 = across - (float32)surface->corner_x;
+  var top: float32 = down - (float32)surface->corner_y;
+
+  return left >= 0.0 && top >= 0.0 && left < (float32)surface->width
+      && top < (float32)surface->height;
+}
+
+// the window at a place on the screen, 0 for none beside the main one. the one with the keyboard
+// lies above the others, and all of them above the main one
+fn surface_at(
+  surfaces: MythicSurfaces*,
+  ui: MythicUi*,
+  across: float32,
+  down: float32
+) -> MythicSurface* {
+  var found: MythicSurface* = (MythicSurface*)0;
+
+  for i: int64 in 0..surfaces->list.len {
+    var surface: MythicSurface* = surfaces->list.data[i];
+
+    if (covers(surface, across, down)) {
+      found = surface;
+
+      if (surface->window->slot == ui->key_window) {
+        return surface;
+      }
+    }
+  }
+
+  return found;
+}
+
+// gives an event to the window under the pointer, which may be another than the one that got the
+// press. outside of all it stays with that one
+fn move_across(
+  surfaces: MythicSurfaces*,
+  ui: MythicUi*,
+  from: MythicSurface*,
+  event: MythicEvent*
+) {
+  var corner_x: int32 = if (from != 0) from->corner_x else surfaces->main_x;
+  var corner_y: int32 = if (from != 0) from->corner_y else surfaces->main_y;
+  var across: float32 = event->x + (float32)corner_x;
+  var down: float32 = event->y + (float32)corner_y;
+  var to: MythicSurface* = surface_at(surfaces, ui, across, down);
+
+  if (to != 0) {
+    event->window = to->window->slot;
+    event->x = across - (float32)to->corner_x;
+    event->y = down - (float32)to->corner_y;
+
+    return;
+  }
+
+  var left: float32 = across - (float32)surfaces->main_x;
+  var top: float32 = down - (float32)surfaces->main_y;
+
+  if (from != 0 && left >= 0.0 && top >= 0.0 && left < (float32)ui->dev_w
+      && top < (float32)ui->dev_h) {
+    event->window = 0;
+    event->x = left;
+    event->y = top;
+  }
+}
+
+/// puts an event of the main window, or of another with from, at its place in the plane
+export fn mythic_surfaces_place(
+  surfaces: MythicSurfaces*,
+  ui: MythicUi*,
+  from: MythicSurface*,
+  event: MythicEvent*
+) {
+  event->window = if (from != 0) from->window->slot else 0;
+
+  if (!has_place(event->kind) || surfaces->list.len == 0) {
+    return;
+  }
+
+  if (ui->drag_across && event->kind != MYTHIC_EV_DROP && event->kind != MYTHIC_EV_DROP_MOVE) {
+    move_across(surfaces, ui, from, event);
+  }
+
+  event->x = event->x + (float32)mythic_ctx_window_left(event->window);
+}
+
+/// appends what the windows beside the main one got to queue
+export fn mythic_surfaces_collect(
+  surfaces: MythicSurfaces*,
+  ui: MythicUi*,
+  queue: MythicVec<MythicEvent>*
+) {
+  if (ui->drag_across && surfaces->list.len > 0) {
+    find_corners(surfaces);
+  }
+
+  for i: int64 in 0..surfaces->list.len {
+    var surface: MythicSurface* = surfaces->list.data[i];
+    var plat: MythicPlatform* = surface->plat;
+    var event: MythicEvent;
+
+    if (plat->source != 0) {
+      plat->wait(plat->self, 0);
+    }
+
+    while (plat->next_event(plat->self, &event)) {
+      surface->force_full = surface->force_full || event.kind == MYTHIC_EV_EXPOSE;
+      mythic_surfaces_place(surfaces, ui, surface, &event);
+      mythic_vec_push<MythicEvent>(queue, event);
+    }
+  }
+}
+
+fn draw_surface(surface: MythicSurface*, ui: MythicUi*, painter: MythicPainter) {
+  var plat: MythicPlatform* = surface->plat;
+
+  if (plat->hidden != 0 && plat->hidden(plat->self)) {
+    surface->force_full = true;
+
+    return;
+  }
+
+  var fb: MythicFramebuffer = plat->framebuffer(plat->self);
+  var left: int32 = mythic_ctx_window_left(surface->window->slot);
+  var resized: bool = fb.w != surface->width || fb.h != surface->height;
+  surface->width = fb.w;
+  surface->height = fb.h;
+
+  if (fb.px == 0) {
+    return;
+  }
+
+  painter.dl = &surface->dl;
+  mythic_dl_clear_at(&surface->dl, left, fb.w, fb.h);
+  mythic_lay_paint(ui, &painter, surface->window->slot);
+  mythic_dl_shift(&surface->dl, (float32)-left);
+  var full: bool = surface->force_full || resized;
+  var count: int32 = mythic_renderer_render(surface->renderer, &surface->dl, fb, full);
+  surface->force_full = false;
+
+  if (full) {
+    plat->present(plat->self, (MythicRectI*)0, 0);
+  } else if (count > 0) {
+    plat->present(plat->self, mythic_renderer_dirty(surface->renderer), count);
+  }
+}
+
+fn tell_platform(surface: MythicSurface*, ui: MythicUi*) {
+  var plat: MythicPlatform* = surface->plat;
+  var window: MythicWindow* = surface->window;
+
+  if (surface->title_sent != window->title_hash) {
+    plat->set_title(plat->self, window->title.data, window->title.len);
+    surface->title_sent = window->title_hash;
+  }
+
+  if (ui->pointer_window == window->slot && surface->cursor_sent != ui->cursor) {
+    plat->set_cursor(plat->self, ui->cursor);
+    surface->cursor_sent = ui->cursor;
+  }
+}
+
+/// draws what changed in each. painter is that of the main window
+export fn mythic_surfaces_draw(
+  surfaces: MythicSurfaces*,
+  ui: MythicUi*,
+  painter: MythicPainter
+) {
+  for i: int64 in 0..surfaces->list.len {
+    draw_surface(surfaces->list.data[i], ui, painter);
+    tell_platform(surfaces->list.data[i], ui);
+  }
+}
+
+/// the platform of the window with a slot, 0 for none
+export fn mythic_surfaces_platform(
+  surfaces: MythicSurfaces*,
+  window_slot: int32
+) -> MythicPlatform* {
+  for i: int64 in 0..surfaces->list.len {
+    if (surfaces->list.data[i]->window->slot == window_slot) {
+      return surfaces->list.data[i]->plat;
+    }
+  }
+
+  return (MythicPlatform*)0;
+}

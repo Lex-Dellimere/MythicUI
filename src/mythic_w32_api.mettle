@@ -180,6 +180,27 @@ export extern fn mythic_w32_ScreenToClient(
   hwnd: int64,
   p: MythicW32Point*
 ) -> int32 = "ScreenToClient";
+export extern fn mythic_w32_ClientToScreen(
+  hwnd: int64,
+  p: MythicW32Point*
+) -> int32 = "ClientToScreen";
+export extern fn mythic_w32_GetWindowLongPtrW(
+  hwnd: int64,
+  index: int32
+) -> int64 = "GetWindowLongPtrW";
+export extern fn mythic_w32_SetWindowLongPtrW(
+  hwnd: int64,
+  index: int32,
+  value: int64
+) -> int64 = "SetWindowLongPtrW";
+export extern fn mythic_w32_MonitorFromRect(
+  r: MythicW32Rect*,
+  flags: uint32
+) -> int64 = "MonitorFromRect";
+export extern fn mythic_w32_GetWindowRect(
+  hwnd: int64,
+  r: MythicW32Rect*
+) -> int32 = "GetWindowRect";
 export extern fn mythic_w32_TrackMouseEvent(t: MythicW32TrackMouse*) -> int32 = "TrackMouseEvent";
 export extern fn mythic_w32_GetKeyState(vk: int32) -> int32 = "GetKeyState";
 export extern fn mythic_w32_GetKeyboardState(keys: uint8*) -> int32 = "GetKeyboardState";

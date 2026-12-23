@@ -27,6 +27,16 @@ fn set_shape(command: MythicCmd*, rect: MythicRect, radii: MythicCorners) {
 }
 
 export fn mythic_dl_clear(dl: MythicDrawList*, pixel_width: int32, pixel_height: int32) {
+  mythic_dl_clear_at(dl, 0, pixel_width, pixel_height);
+}
+
+/// for a screen whose left edge is at left, until mythic_dl_shift moves it to 0
+export fn mythic_dl_clear_at(
+  dl: MythicDrawList*,
+  left: int32,
+  pixel_width: int32,
+  pixel_height: int32
+) {
   mythic_vec_clear<MythicCmd>(&dl->cmds);
   mythic_vec_clear<MythicClip>(&dl->clips);
   mythic_vec_clear<int32>(&dl->clip_stack);
@@ -36,7 +46,7 @@ export fn mythic_dl_clear(dl: MythicDrawList*, pixel_width: int32, pixel_height:
   dl->height = pixel_height;
   dl->open_groups = 0;
   var clip: MythicClip = {
-    x: 0.0,
+    x: (float32)left,
     y: 0.0,
     w: (float32)pixel_width,
     h: (float32)pixel_height,
@@ -427,4 +437,37 @@ export fn mythic_dl_group_end(dl: MythicDrawList*) {
   }
 
   dl->open_groups = dl->open_groups - 1;
+}
+
+/// moves everything drawn so far along x
+export fn mythic_dl_shift(dl: MythicDrawList*, across: float32) {
+  for i: int64 in 0..dl->cmds.len {
+    var command: MythicCmd* = &dl->cmds.data[i];
+    command->x = command->x + across;
+
+    if (command->kind == MYTHIC_CMD_GRADIENT) {
+      command->a = command->a + across;
+      command->c = command->c + across;
+    }
+  }
+
+  for i: int64 in 0..dl->clips.len {
+    dl->clips.data[i].x = dl->clips.data[i].x + across;
+  }
+
+  for i: int64 in 0..dl->glyphs.len {
+    dl->glyphs.data[i].x = dl->glyphs.data[i].x + across;
+  }
+
+  for i: int64 in 0..dl->points.len {
+    dl->points.data[i].x = dl->points.data[i].x + across;
+  }
+}
+
+export fn mythic_dl_free(dl: MythicDrawList*) {
+  mythic_vec_free<MythicCmd>(&dl->cmds);
+  mythic_vec_free<MythicClip>(&dl->clips);
+  mythic_vec_free<int32>(&dl->clip_stack);
+  mythic_vec_free<MythicGlyphPos>(&dl->glyphs);
+  mythic_vec_free<MythicVec2>(&dl->points);
 }

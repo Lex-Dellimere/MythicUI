@@ -15,6 +15,7 @@ import "mythic_layout";
 import "mythic_layout_paint";
 import "mythic_paint";
 import "mythic_render_gl";
+import "mythic_surfaces";
 import "glint/glint";
 
 export struct MythicAppDesc {
@@ -51,9 +52,9 @@ export struct MythicApp {
   running: bool;
   first: bool;
   force_full: bool;
-  // button event held for the next frame
-  held: MythicEvent;
-  has_held: bool;
+  queue: MythicVec<MythicEvent>;   // of all windows. those that must wait stay for the next frame
+  exposed: bool;                   // the window lost what it showed
+  others: MythicSurfaces;
   cursor_sent: int32;
   fb_w: int32;
   fb_h: int32;
@@ -498,6 +499,32 @@ fn start_renderer(app: MythicApp*, choice: RendererChoice*) {
   }
 }
 
+// a window beside the main one, of the same platform. 0 when it does not open
+fn open_other(owner: rawptr, desc: MythicWindowDesc*) -> MythicPlatform* {
+  var app: MythicApp* = (MythicApp*)owner;
+  var plat: MythicPlatform* = 0;
+
+  if (app->headless) {
+    var width: int32 = mythic_iround((float32)desc->width * desc->scale);
+    var height: int32 = mythic_iround((float32)desc->height * desc->scale);
+    plat = mythic_plat_headless_create(width, height, desc->scale);
+  } else {
+    plat = mythic_plat_native_create();
+  }
+
+  if (plat == 0) {
+    return plat;
+  }
+
+  if (plat->open(plat->self, desc) != 0) {
+    free(plat->self);
+
+    return (MythicPlatform*)0;
+  }
+
+  return plat;
+}
+
 fn app_create_on(
   desc: MythicAppDesc,
   plat: MythicPlatform*,
@@ -529,6 +556,9 @@ fn app_create_on(
   app->cursor_sent = MYTHIC_CURSOR_ARROW;
   plat->refresh = &app_refresh;
   plat->refresh_ud = (rawptr)app;
+  app->others.main = plat;
+  app->others.owner = (rawptr)app;
+  app->others.mythic_open_cb = &open_other;
 
   return app;
 }
@@ -590,7 +620,8 @@ fn paint_frame(app: MythicApp*, fb: MythicFramebuffer) {
     arena: ui->arena
   };
   mythic_dl_clear(&app->dl, fb.w, fb.h);
-  mythic_lay_paint(ui, &painter);
+  mythic_lay_paint(ui, &painter, 0);
+  mythic_surfaces_draw(&app->others, ui, painter);
 
   if (mythic_fonts_busy(app->fonts)) {
     mythic_request_frame_in(ui, 1);
@@ -679,11 +710,12 @@ fn run_frame(
   ui->renderer = if (gl_on(app)) MYTHIC_RENDERER_GL else MYTHIC_RENDERER_CPU;
   declare_frame(app, mythic_frame_cb, ud);
   mythic_ctx_frame_end(ui);
+  mythic_surfaces_sync(&app->others, ui);
   var fb: MythicFramebuffer = frame_target(app);
   paint_frame(app, fb);
   var count: int32 = draw_frame(app, fb);
 
-  if (ui->cursor != app->cursor_sent) {
+  if (ui->pointer_window == 0 && ui->cursor != app->cursor_sent) {
     plat->set_cursor(plat->self, ui->cursor);
     app->cursor_sent = ui->cursor;
   }
@@ -700,69 +732,68 @@ fn run_frame(
   }
 }
 
-fn pump(app: MythicApp*) -> bool {
-  var ui: MythicUi* = app->ui;
+// moves the events of all windows to the queue
+fn read_events(app: MythicApp*) {
   var plat: MythicPlatform* = app->plat;
-  var need: bool = app->first;
-  var expose: bool = false;
-  mythic_ctx_input_begin(ui);
+  var event: MythicEvent;
+  mythic_surfaces_collect(&app->others, app->ui, &app->queue);
 
-  if (app->has_held) {
-    if (mythic_ctx_feed(ui, &app->held)) {
-      app->has_held = false;
-      need = true;
-    }
-  }
-
-  while (!app->has_held) {
-    var ev: MythicEvent;
-
-    if (!plat->next_event(plat->self, &ev)) {
-      break;
-    }
-
-    if (ev.kind == MYTHIC_EV_EXPOSE) {
-      expose = true;
+  while (plat->next_event(plat->self, &event)) {
+    if (event.kind == MYTHIC_EV_EXPOSE) {
+      app->exposed = true;
       continue;
     }
 
-    if (ev.kind == MYTHIC_EV_RESIZE || ev.kind == MYTHIC_EV_SCALE) {
+    if (event.kind == MYTHIC_EV_RESIZE || event.kind == MYTHIC_EV_SCALE) {
       app->force_full = true;
     }
 
-    if (!mythic_ctx_feed(ui, &ev)) {
-      app->held = ev;
-      app->has_held = true;
-    }
+    mythic_surfaces_place(&app->others, app->ui, (MythicSurface*)0, &event);
+    mythic_vec_push<MythicEvent>(&app->queue, event);
+  }
+}
 
+// shows the last frame again. false when OpenGL failed and a new frame is due
+fn show_again(app: MythicApp*) -> bool {
+  if (!gl_on(app) || app->headless) {
+    app->plat->present(app->plat->self, (MythicRectI*)0, 0);
+
+    return true;
+  }
+
+  if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) >= 0) {
+    return true;
+  }
+
+  gl_fail(app);
+
+  return false;
+}
+
+// takes what happened and tells whether a frame is due
+fn pump(app: MythicApp*) -> bool {
+  var ui: MythicUi* = app->ui;
+  var plat: MythicPlatform* = app->plat;
+  mythic_ctx_input_begin(ui);
+  read_events(app);
+  var need: bool = mythic_ctx_feed_queue(ui, &app->queue) || app->first;
+  var exposed: bool = app->exposed;
+  app->exposed = false;
+
+  if (ui->next_frame_us > 0 && plat->now_us(plat->self) >= ui->next_frame_us) {
     need = true;
   }
 
-  var now: int64 = plat->now_us(plat->self);
-
-  if (ui->next_frame_us > 0 && now >= ui->next_frame_us) {
-    need = true;
-  }
-
-  if (expose && app->hidden_skipped) {  // frames were skipped while hidden
+  if (exposed && app->hidden_skipped) {  // frames were skipped while hidden
     need = true;
   }
 
   // GL presents only damage, so a frame due on Expose draws it all
-  if (expose && need && gl_on(app)) {
+  if (exposed && need && gl_on(app)) {
     app->force_full = true;
   }
 
-  if (!need && expose) {
-    if (!gl_on(app) || app->headless) {
-      plat->present(plat->self, (MythicRectI*)0, 0);
-    } else if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) < 0) {
-      gl_fail(app);
-      need = true;
-    }
-  }
-
-  return need;
+  return need || (exposed && !show_again(app));
 }
 
 // after a GL error or a lost context, the CPU renderer draws this window for good
@@ -891,7 +922,10 @@ export fn mythic_app_step(
   app->ud = ud;
   var timeout: int32 = -1;
 
-  if (!wait || app->has_held || app->first) {
+  // the main window's wait does not see what the others have read from the server already
+  mythic_surfaces_collect(&app->others, ui, &app->queue);
+
+  if (!wait || app->queue.len > 0 || app->first) {
     timeout = 0;
   } else if (ui->next_frame_us > 0) {
     var dt: int64 = ui->next_frame_us - plat->now_us(plat->self);
@@ -909,13 +943,13 @@ export fn mythic_app_step(
   }
 
   // while hidden, timer frames slow down but input and the first frame go at once
-  if (app->hidden && timeout >= 0 && timeout < MYTHIC_HIDDEN_FRAME_MS && !app->has_held
+  if (app->hidden && timeout >= 0 && timeout < MYTHIC_HIDDEN_FRAME_MS && app->queue.len == 0
       && !app->first) {
     timeout = MYTHIC_HIDDEN_FRAME_MS;
   }
 
   plat->wait(plat->self, timeout);
-  app->hidden = !app->headless && mythic_plat_hidden(plat);
+  app->hidden = plat->hidden != 0 && plat->hidden(plat->self);
   var switched: bool = gl_poll(app);
 
   // shown again
@@ -933,6 +967,11 @@ export fn mythic_app_step(
 
 export fn mythic_app_platform(app: MythicApp*) -> MythicPlatform* {
   return app->plat;
+}
+
+/// of the window beside the main one with a slot, from 1 on, 0 for none
+export fn mythic_app_window(app: MythicApp*, window_slot: int32) -> MythicPlatform* {
+  return mythic_surfaces_platform(&app->others, window_slot);
 }
 
 export fn mythic_app_ui(app: MythicApp*) -> MythicUi* {
@@ -1001,6 +1040,7 @@ export fn mythic_app_destroy(app: MythicApp*) {
     gl_drop(app);
   }
 
+  mythic_surfaces_close(&app->others, app->ui);
   app->plat->close(app->plat->self);
 
   if (app->owns_plat) {
@@ -1011,10 +1051,7 @@ export fn mythic_app_destroy(app: MythicApp*) {
   mythic_renderer_destroy(app->renderer);
   mythic_fonts_destroy(app->fonts);
   mythic_images_destroy(app->images);
-  mythic_vec_free<MythicCmd>(&app->dl.cmds);
-  mythic_vec_free<MythicClip>(&app->dl.clips);
-  mythic_vec_free<int32>(&app->dl.clip_stack);
-  mythic_vec_free<MythicGlyphPos>(&app->dl.glyphs);
-  mythic_vec_free<MythicVec2>(&app->dl.points);
+  mythic_dl_free(&app->dl);
+  mythic_vec_free<MythicEvent>(&app->queue);
   free((rawptr)app);
 }

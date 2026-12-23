@@ -70,6 +70,22 @@ export fn mythic_dock_move(dock: MythicDock*, name: string, beside: string, side
   mythic_dock_tree_place(dock, key, target, side, at);
 }
 
+/// opens a panel in a window of its own, where the system puts it. mythic_dock_move brings it back
+export fn mythic_dock_float(dock: MythicDock*, name: string) {
+  mythic_dock_tree_ready(dock);
+  var key: uint64 = mythic_dock_tree_key_of(name);
+
+  if (mythic_dock_tree_find(dock, key).pane == 0) {
+    mythic_dock_tree_settle(dock, mythic_dock_tree_make_tab(name));
+  }
+
+  var window: MythicDockWindow = { rect: { w: 480.0, h: 360.0 } };
+
+  if (!mythic_dock_tree_float(dock, key, window)) {
+    mythic_dock_tree_show(dock, key);
+  }
+}
+
 /// lets a panel fill the whole room, or puts it back when it does
 export fn mythic_dock_fill(dock: MythicDock*, name: string) {
   mythic_dock_tree_fill(dock, mythic_dock_tree_key_of(name));

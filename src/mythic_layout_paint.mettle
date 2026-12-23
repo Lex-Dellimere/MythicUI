@@ -3,6 +3,7 @@ import "std/mem";
 import "mythic_base";
 import "mythic_types";
 import "mythic_ctx";
+import "mythic_windows";
 import "mythic_paint";
 import "mythic_paint_runs";
 import "mythic_dl";
@@ -172,24 +173,21 @@ fn paint_float(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
   }
 }
 
-/// background, then the tree in declaration order, then floating roots by z, unclipped
-export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
+/// background, then the tree in declaration order, then floating roots by z, unclipped. a window
+/// beside the main one has only floating roots, its own first
+export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*, window_slot: int32) {
   var corners: MythicCorners;
   var bg: uint32 = mythic_paint_color(painter, mythic_theme(ui)->colors.bg_window);
   var rect: MythicRect = {
-    x: 0.0,
-    y: 0.0,
-    w: mythic_ceilf(ui->size.x * painter->scale),
-    h: mythic_ceilf(ui->size.y * painter->scale)
+    x: (float32)mythic_ctx_window_left(window_slot),
+    w: (float32)painter->dl->width,
+    h: (float32)painter->dl->height
   };
-
-  if (ui->dev_w > 0) {
-    rect.w = (float32)ui->dev_w;
-    rect.h = (float32)ui->dev_h;
-  }
-
   mythic_dl_fill(painter->dl, rect, corners, bg);
-  paint_node(ui, painter, ui->root, 1.0);
+
+  if (window_slot == 0) {
+    paint_node(ui, painter, ui->root, 1.0);
+  }
 
   if (ui->float_order == 0) {
     return;
@@ -198,7 +196,7 @@ export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
   for i: int64 in 0..ui->floats.len {
     var node: MythicNode* = ui->float_order[i];
 
-    if (!node->hidden) {
+    if (!node->hidden && mythic_ctx_window_of(node) == window_slot) {
       paint_float(ui, painter, node);
     }
   }

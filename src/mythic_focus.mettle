@@ -80,7 +80,8 @@ export fn mythic_focusable_group(
     group: group,
     value: value,
     selected: selected,
-    popup: ui->pop.here
+    popup: ui->pop.here,
+    window: ui->window_here
   };
   mythic_vec_push<MythicFocusEnt>(ui->focus_cur, entry);
 
@@ -246,6 +247,10 @@ fn tab_move(ui: MythicUi*, back: bool) {
 }
 
 fn reachable(ui: MythicUi*, entry: MythicFocusEnt*) -> bool {
+  if (entry->window != ui->key_window) {
+    return false;
+  }
+
   return ui->pop.keys == 0 || entry->popup == ui->pop.keys;
 }
 
