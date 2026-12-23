@@ -8,16 +8,16 @@ import "mythic_ui";
 import "mythic_folder";
 import "mythic_image";
 import "mythic_ctx";
-import "mythic_png_read" as png;
-import "mythic_jpeg_read" as jpeg;
+import "mythic_png_read";
+import "mythic_jpeg_read";
 
 const FILE_MAX: int64 = 268435456;
 
 /// RGBA bytes, w * h * 4, of a PNG or JPEG picture, for the caller to free. 0 when it is neither or
 /// damaged. does not touch the window, so another thread may call it
 export fn mythic_picture_read(data: uint8*, len: int64, w: int32*, h: int32*) -> uint8* {
-  if (png.is_png(data, len)) { return png.read(data, len, w, h); }
-  return jpeg.read(data, len, w, h);
+  if (mythic_png_is_png(data, len)) { return mythic_png_read(data, len, w, h); }
+  return mythic_jpeg_read(data, len, w, h);
 }
 
 fn read_file(path: string, len: int64*) -> uint8* {

@@ -2,9 +2,9 @@
 import "mythic_base";
 import "mythic_types";
 import "mythic_dock_types";
-import "mythic_dock_tree" as tree;
+import "mythic_dock_tree";
 
-export const LINE: float32 = 1.0;
+export const MYTHIC_DOCK_ROOM_LINE: float32 = 1.0;
 const LEAST_WIDTH: float32 = 120.0;
 const LEAST_HEIGHT: float32 = 80.0;
 const WIDTH: float32 = 240.0;
@@ -12,7 +12,7 @@ const HEIGHT: float32 = 230.0;
 const CHILDREN: int32 = 64;
 
 /// the line between two neighbours
-export struct Divider {
+export struct MythicDockRoomDivider {
   left: int32;      // or above
   right: int32;     // or below
   row: bool;        // the panes stand side by side
@@ -39,7 +39,7 @@ fn measure_stack(p: MythicDockPane*) {
   p->least.y = LEAST_HEIGHT;
   for i: int64 in 0..p->tabs.len {
     var t: MythicDockTab* = &p->tabs.data[i];
-    if (!tree.is_shown(t)) { continue; }
+    if (!mythic_dock_tree_is_shown(t)) { continue; }
     p->shown = true;
     if (t->file) { p->grows = true; }
     p->least.x = mythic_maxf(p->least.x, t->least.x);
@@ -48,26 +48,26 @@ fn measure_stack(p: MythicDockPane*) {
 }
 
 /// finds out which panes are seen and what they need at least
-export fn measure(d: MythicDock*, i: int32) {
-  var p: MythicDockPane* = tree.pane_at(d, i);
+export fn mythic_dock_room_measure(d: MythicDock*, i: int32) {
+  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, i);
   if (p->kind == MYTHIC_PANE_STACK) {
     measure_stack(p);
     return;
   }
   p->shown = false;
   p->grows = false;
-  var length: float32 = -LINE;
+  var length: float32 = -MYTHIC_DOCK_ROOM_LINE;
   var across: float32 = 0.0;
   var row: bool = p->kind == MYTHIC_PANE_ROW;
   var k: int32 = p->first;
   while (k != 0) {
-    measure(d, k);
-    var c: MythicDockPane* = tree.pane_at(d, k);
+    mythic_dock_room_measure(d, k);
+    var c: MythicDockPane* = mythic_dock_tree_pane_at(d, k);
     k = c->next;
     if (!c->shown) { continue; }
     p->shown = true;
     p->grows = p->grows || c->grows;
-    length = length + LINE + (if (row) c->least.x else c->least.y);
+    length = length + MYTHIC_DOCK_ROOM_LINE + (if (row) c->least.x else c->least.y);
     across = mythic_maxf(across, if (row) c->least.y else c->least.x);
   }
   p->least.x = if (row) length else across;
@@ -75,10 +75,10 @@ export fn measure(d: MythicDock*, i: int32) {
 }
 
 fn row_of(d: MythicDock*, i: int32) -> Row {
-  var r: Row = { d: d, kind: tree.pane_at(d, i)->kind };
-  var k: int32 = tree.pane_at(d, i)->first;
+  var r: Row = { d: d, kind: mythic_dock_tree_pane_at(d, i)->kind };
+  var k: int32 = mythic_dock_tree_pane_at(d, i)->first;
   while (k != 0 && r.n < CHILDREN) {
-    var c: MythicDockPane* = tree.pane_at(d, k);
+    var c: MythicDockPane* = mythic_dock_tree_pane_at(d, k);
     if (c->shown) {
       r.pane[r.n] = k;
       r.least[r.n] = along(c->least, r.kind);
@@ -96,20 +96,20 @@ fn share(r: Row*, room: float32, all: bool) {
   var weight: float32 = 0.0;
   var least: float32 = 0.0;
   for i: int32 in 0..r->n {
-    if (!all && !tree.pane_at(r->d, r->pane[i])->grows) { continue; }
+    if (!all && !mythic_dock_tree_pane_at(r->d, r->pane[i])->grows) { continue; }
     weight = weight + r->size[i];
     least = least + r->least[i];
   }
   // what is above the least size goes by weight, so no pane ends below it
   var over: float32 = 0.0;
   for i: int32 in 0..r->n {
-    if (!all && !tree.pane_at(r->d, r->pane[i])->grows) { continue; }
+    if (!all && !mythic_dock_tree_pane_at(r->d, r->pane[i])->grows) { continue; }
     r->size[i] = r->size[i] / weight * room - r->least[i];
     over = over + mythic_maxf(0.0, r->size[i]);
   }
   var spare: float32 = room - least;
   for i: int32 in 0..r->n {
-    if (!all && !tree.pane_at(r->d, r->pane[i])->grows) { continue; }
+    if (!all && !mythic_dock_tree_pane_at(r->d, r->pane[i])->grows) { continue; }
     if (spare <= 0.0) { r->size[i] = r->least[i] * room / least; }
     else { r->size[i] = r->least[i] + mythic_maxf(0.0, r->size[i]) * spare / over; }
   }
@@ -123,7 +123,7 @@ fn fit(r: Row*, room: float32) {
   var grows: bool = false;
   for i: int32 in 0..r->n {
     r->size[i] = mythic_maxf(r->size[i], r->least[i]);
-    if (tree.pane_at(r->d, r->pane[i])->grows) {
+    if (mythic_dock_tree_pane_at(r->d, r->pane[i])->grows) {
       grows = true;
       grown_least = grown_least + r->least[i];
       continue;
@@ -140,7 +140,7 @@ fn fit(r: Row*, room: float32) {
   if (fixed > spare) { keep = (spare - fixed_least) / (fixed - fixed_least); }
   var rest: float32 = room;
   for i: int32 in 0..r->n {
-    if (tree.pane_at(r->d, r->pane[i])->grows) { continue; }
+    if (mythic_dock_tree_pane_at(r->d, r->pane[i])->grows) { continue; }
     r->size[i] = r->least[i] + (r->size[i] - r->least[i]) * keep;
     rest = rest - r->size[i];
   }
@@ -148,21 +148,21 @@ fn fit(r: Row*, room: float32) {
 }
 
 /// sets the rects of pane i and all in it, on whole device px
-export fn arrange(
+export fn mythic_dock_room_arrange(
   d: MythicDock*,
   i: int32,
   rect: MythicRect,
   scale: float32,
-  lines: MythicVec<Divider>*
+  lines: MythicVec<MythicDockRoomDivider>*
 ) {
-  var p: MythicDockPane* = tree.pane_at(d, i);
+  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, i);
   p->rect = rect;
   if (p->kind == MYTHIC_PANE_STACK) { return; }
   var r: Row = row_of(d, i);
   if (r.n == 0) { return; }
   var row: bool = r.kind == MYTHIC_PANE_ROW;
-  var line: float32 = mythic_maxf(1.0, mythic_roundf(LINE * scale)) / scale;
-  var whole: float32 = tree.extent(rect, r.kind);
+  var line: float32 = mythic_maxf(1.0, mythic_roundf(MYTHIC_DOCK_ROOM_LINE * scale)) / scale;
+  var whole: float32 = mythic_dock_tree_extent(rect, r.kind);
   fit(&r, mythic_maxf(0.0, whole - line * (float32)(r.n - 1)));
   var at: float32 = 0.0;
   var from: float32 = 0.0;
@@ -184,29 +184,29 @@ export fn arrange(
       gap.h = line;
     }
     from = end + line;
-    arrange(d, r.pane[k], part, scale, lines);
+    mythic_dock_room_arrange(d, r.pane[k], part, scale, lines);
     if (k + 1 == r.n) { continue; }
-    var one: Divider = { left: r.pane[k], right: r.pane[k + 1], row: row, rect: gap };
-    mythic_vec_push<Divider>(lines, one);
+    var one: MythicDockRoomDivider = { left: r.pane[k], right: r.pane[k + 1], row: row, rect: gap };
+    mythic_vec_push<MythicDockRoomDivider>(lines, one);
   }
 }
 
 /// moves a divider so that the pane before it is size px long
-export fn slide(d: MythicDock*, left: int32, right: int32, size: float32) -> bool {
-  var a: MythicDockPane* = tree.pane_at(d, left);
-  var b: MythicDockPane* = tree.pane_at(d, right);
-  var kind: int32 = tree.pane_at(d, a->parent)->kind;
-  var had: float32 = tree.extent(a->rect, kind);
-  var both: float32 = had + tree.extent(b->rect, kind);
+export fn mythic_dock_room_slide(d: MythicDock*, left: int32, right: int32, size: float32) -> bool {
+  var a: MythicDockPane* = mythic_dock_tree_pane_at(d, left);
+  var b: MythicDockPane* = mythic_dock_tree_pane_at(d, right);
+  var kind: int32 = mythic_dock_tree_pane_at(d, a->parent)->kind;
+  var had: float32 = mythic_dock_tree_extent(a->rect, kind);
+  var both: float32 = had + mythic_dock_tree_extent(b->rect, kind);
   var least: float32 = mythic_minf(along(a->least, kind), had);
   var most: float32 = both - mythic_minf(along(b->least, kind), both - had);
   var want: float32 = mythic_clampf(size, least, mythic_maxf(least, most));
   if (mythic_absf(want - had) < 0.25) { return false; }
   // every size becomes what is seen, so that only these two change
-  var k: int32 = tree.pane_at(d, a->parent)->first;
+  var k: int32 = mythic_dock_tree_pane_at(d, a->parent)->first;
   while (k != 0) {
-    var c: MythicDockPane* = tree.pane_at(d, k);
-    if (c->shown) { c->size = tree.extent(c->rect, kind); }
+    var c: MythicDockPane* = mythic_dock_tree_pane_at(d, k);
+    if (c->shown) { c->size = mythic_dock_tree_extent(c->rect, kind); }
     k = c->next;
   }
   a->size = want;

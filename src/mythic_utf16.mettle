@@ -4,7 +4,7 @@ import "mythic_memory";
 import "mythic_utf8";
 
 /// zero-terminated, the caller frees it
-export fn from_utf8(s: uint8*, n: int64) -> uint16* {
+export fn mythic_utf16_from_utf8(s: uint8*, n: int64) -> uint16* {
   var dst: uint16* = (uint16*)mythic_malloc((n + 1) * 2 + 4);
   var i: int64 = 0;
   var o: int64 = 0;
@@ -43,7 +43,7 @@ export fn from_utf8(s: uint8*, n: int64) -> uint16* {
 
 /// writes a zero-terminated copy and returns its length. dst holds 3 bytes per unit and one more.
 /// a lone surrogate becomes U+FFFD
-export fn to_utf8(src: uint16*, n: int64, dst: uint8*) -> int64 {
+export fn mythic_utf16_to_utf8(src: uint16*, n: int64, dst: uint8*) -> int64 {
   var o: int64 = 0;
   var i: int64 = 0;
   while (i < n) {

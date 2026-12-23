@@ -4,23 +4,23 @@ import "mythic_types";
 import "mythic_x11_keysyms";
 import "mythic_x11_compose";
 import "mythic_x11_state";
-import "mythic_x11_wire" as wire;
+import "mythic_x11_wire";
 
-export fn load_keymap(x: MythicX11*) {
+export fn mythic_x11_keymap_load_keymap(x: MythicX11*) {
   if (x->keymap != 0) {
     free(x->keymap);
     x->keymap = 0;
   }
   var r: uint8[8];
-  wire.wr8(&r[0], 0, 101);
-  wire.wr8(&r[0], 1, 0);
-  wire.wr16(&r[0], 2, 2);
-  wire.wr8(&r[0], 4, x->min_kc);
-  wire.wr8(&r[0], 5, x->max_kc - x->min_kc + 1);
-  wire.wr16(&r[0], 6, 0);
-  x->keymap = wire.wait_reply(x, wire.send_req(x, &r[0], 8));
+  mythic_x11_wr8(&r[0], 0, 101);
+  mythic_x11_wr8(&r[0], 1, 0);
+  mythic_x11_wr16(&r[0], 2, 2);
+  mythic_x11_wr8(&r[0], 4, x->min_kc);
+  mythic_x11_wr8(&r[0], 5, x->max_kc - x->min_kc + 1);
+  mythic_x11_wr16(&r[0], 6, 0);
+  x->keymap = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 8));
   x->kspk = 0;
-  if (x->keymap != 0) { x->kspk = wire.rd8(x->keymap, 1); }
+  if (x->keymap != 0) { x->kspk = mythic_x11_rd8(x->keymap, 1); }
   load_modifiers(x);
 }
 
@@ -29,15 +29,15 @@ fn load_modifiers(x: MythicX11*) {
   x->level3_mods = 0;
   x->group2_mods = 0;
   var r: uint8[4];
-  wire.wr8(&r[0], 0, 119);
-  wire.wr8(&r[0], 1, 0);
-  wire.wr16(&r[0], 2, 1);
-  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 4));
+  mythic_x11_wr8(&r[0], 0, 119);
+  mythic_x11_wr8(&r[0], 1, 0);
+  mythic_x11_wr16(&r[0], 2, 1);
+  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 4));
   if (p == 0) { return; }
-  var per_mod: int64 = wire.rd8(p, 1);
+  var per_mod: int64 = mythic_x11_rd8(p, 1);
   for mod: int64 in 3..8 {
     for i: int64 in 0..per_mod {
-      var ks: int64 = keysym_at(x, wire.rd8(p, 32 + mod * per_mod + i), 0);
+      var ks: int64 = mythic_x11_keymap_keysym_at(x, mythic_x11_rd8(p, 32 + mod * per_mod + i), 0);
       if (ks >= 0xFE03 && ks <= 0xFE05) { x->level3_mods = x->level3_mods | ((int64)1 << mod); }
       if (ks == 0xFF7E) { x->group2_mods = x->group2_mods | ((int64)1 << mod); }
     }
@@ -45,19 +45,19 @@ fn load_modifiers(x: MythicX11*) {
   free(p);
 }
 
-export fn keysym_at(x: MythicX11*, kc: int64, col: int64) -> int64 {
+export fn mythic_x11_keymap_keysym_at(x: MythicX11*, kc: int64, col: int64) -> int64 {
   if (x->keymap == 0 || kc < x->min_kc || kc > x->max_kc || col >= x->kspk) { return 0; }
-  return wire.rd32(x->keymap, 32 + ((kc - x->min_kc) * x->kspk + col) * 4);
+  return mythic_x11_rd32(x->keymap, 32 + ((kc - x->min_kc) * x->kspk + col) * 4);
 }
 
 // core map columns on XKB servers: 0-1 layout 1, 2-3 layout 2, 4-5 AltGr on layout 1, 6-7 AltGr on
 // layout 2. layout 2's AltGr pair sits at 4 when layout 1 has none
 fn column_of(x: MythicX11*, kc: int64, state: int64) -> int64 {
   var second: bool = ((state >> 13) & 3) == 1 || (state & x->group2_mods) != 0;
-  if (second && keysym_at(x, kc, 2) == 0) { second = false; }
+  if (second && mythic_x11_keymap_keysym_at(x, kc, 2) == 0) { second = false; }
   if ((state & x->level3_mods) != 0) {
-    if (second && keysym_at(x, kc, 6) != 0) { return 6; }
-    if (keysym_at(x, kc, 4) != 0) { return 4; }
+    if (second && mythic_x11_keymap_keysym_at(x, kc, 6) != 0) { return 6; }
+    if (mythic_x11_keymap_keysym_at(x, kc, 4) != 0) { return 4; }
   }
   if (second) { return 2; }
   return 0;
@@ -71,10 +71,10 @@ fn is_case_pair(lower: int64, upper: int64) -> bool {
   return letter && lo - up == 32;
 }
 
-export fn keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
+export fn mythic_x11_keymap_keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
   var col: int64 = column_of(x, kc, state);
-  var ks0: int64 = keysym_at(x, kc, col);
-  var ks1: int64 = keysym_at(x, kc, col + 1);
+  var ks0: int64 = mythic_x11_keymap_keysym_at(x, kc, col);
+  var ks1: int64 = mythic_x11_keymap_keysym_at(x, kc, col + 1);
   if (ks1 == 0) { ks1 = ks0; }
   var ks: int64 = ks0;
   var shift: bool = (state & 1) != 0;
@@ -93,7 +93,7 @@ export fn keycode_to_keysym(x: MythicX11*, kc: int64, state: int64) -> int64 {
   return ks;
 }
 
-export fn mods_of(state: int64) -> int32 {
+export fn mythic_x11_keymap_mods_of(state: int64) -> int32 {
   var m: int32 = 0;
   if ((state & 1) != 0) { m = m | MYTHIC_MOD_SHIFT; }
   if ((state & 4) != 0) { m = m | MYTHIC_MOD_CTRL; }
@@ -119,15 +119,15 @@ fn modifier_of(ks: int64) -> int32 {
 }
 
 /// reports a modifier key going down or up. the state in its own event is the one before it
-export fn modifier_key(x: MythicX11*, e: uint8*, down: bool) {
-  var m: int32 = modifier_of(keysym_at(x, wire.rd8(e, 1), 0));
+export fn mythic_x11_keymap_modifier_key(x: MythicX11*, e: uint8*, down: bool) {
+  var m: int32 = modifier_of(mythic_x11_keymap_keysym_at(x, mythic_x11_rd8(e, 1), 0));
   if (m < 0) { return; }
   x->mods_down[m] = if (down) x->mods_down[m] + 1 else mythic_maxi(0, x->mods_down[m] - 1);
   var bits: int32[4] = [MYTHIC_MOD_SHIFT, MYTHIC_MOD_CTRL, MYTHIC_MOD_ALT, MYTHIC_MOD_SUPER];
-  var mods: int32 = mods_of(wire.rd16(e, 28)) & ~bits[m];
+  var mods: int32 = mythic_x11_keymap_mods_of(mythic_x11_rd16(e, 28)) & ~bits[m];
   if (x->mods_down[m] > 0) { mods = mods | bits[m]; }
   var ev: MythicEvent = { kind: MYTHIC_EV_MODS, mods: mods };
-  wire.push_ev(x, ev);
+  mythic_x11_push_ev(x, ev);
 }
 
 const CORE_KEYBOARD: int64 = 0x100;
@@ -135,18 +135,18 @@ const DETECTABLE_REPEAT: int64 = 1;
 
 /// asks for a held key as presses only. otherwise each repeat is a release and a press, which a
 /// busy machine can take for two key strokes
-export fn use_xkb(x: MythicX11*) {
+export fn mythic_x11_keymap_use_xkb(x: MythicX11*) {
   var first: int64 = 0;
-  var major: int64 = wire.query_extension(x, "XKEYBOARD", &first);
+  var major: int64 = mythic_x11_query_extension(x, "XKEYBOARD", &first);
   if (major == 0) { return; }
   var use: uint8[8];
-  wire.wr8(&use[0], 0, major);
-  wire.wr8(&use[0], 1, 0);             // UseExtension 1.0
-  wire.wr16(&use[0], 2, 2);
-  wire.wr16(&use[0], 4, 1);
-  wire.wr16(&use[0], 6, 0);
-  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &use[0], 8));
-  var usable: bool = p != 0 && wire.rd8(p, 1) != 0;
+  mythic_x11_wr8(&use[0], 0, major);
+  mythic_x11_wr8(&use[0], 1, 0);             // UseExtension 1.0
+  mythic_x11_wr16(&use[0], 2, 2);
+  mythic_x11_wr16(&use[0], 4, 1);
+  mythic_x11_wr16(&use[0], 6, 0);
+  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &use[0], 8));
+  var usable: bool = p != 0 && mythic_x11_rd8(p, 1) != 0;
   free(p);
   if (!usable) { return; }
   x->xkb_event = first;
@@ -157,39 +157,39 @@ export fn use_xkb(x: MythicX11*) {
 // the server sends no MappingNotify for a new layout to a client that uses XKB
 fn watch_layout(x: MythicX11*, major: int64) {
   var r: uint8[16];
-  wire.zero(&r[0], 16);
-  wire.wr8(&r[0], 0, major);
-  wire.wr8(&r[0], 1, 1);               // SelectEvents
-  wire.wr16(&r[0], 2, 4);
-  wire.wr16(&r[0], 4, CORE_KEYBOARD);
-  wire.wr16(&r[0], 6, 3);              // NewKeyboardNotify and MapNotify
-  wire.wr16(&r[0], 10, 1);             // all of the first
-  wire.wr16(&r[0], 12, 7);             // types, symbols and modifiers of the second
-  wire.wr16(&r[0], 14, 7);
-  wire.send_req(x, &r[0], 16);
+  mythic_x11_zero(&r[0], 16);
+  mythic_x11_wr8(&r[0], 0, major);
+  mythic_x11_wr8(&r[0], 1, 1);               // SelectEvents
+  mythic_x11_wr16(&r[0], 2, 4);
+  mythic_x11_wr16(&r[0], 4, CORE_KEYBOARD);
+  mythic_x11_wr16(&r[0], 6, 3);              // NewKeyboardNotify and MapNotify
+  mythic_x11_wr16(&r[0], 10, 1);             // all of the first
+  mythic_x11_wr16(&r[0], 12, 7);             // types, symbols and modifiers of the second
+  mythic_x11_wr16(&r[0], 14, 7);
+  mythic_x11_send_req(x, &r[0], 16);
 }
 
-export fn is_layout_event(x: MythicX11*, e: uint8*) -> bool {
-  if (x->xkb_event == 0 || (wire.rd8(e, 0) & 127) != x->xkb_event) { return false; }
-  return wire.rd8(e, 1) <= 1;
+export fn mythic_x11_keymap_is_layout_event(x: MythicX11*, e: uint8*) -> bool {
+  if (x->xkb_event == 0 || (mythic_x11_rd8(e, 0) & 127) != x->xkb_event) { return false; }
+  return mythic_x11_rd8(e, 1) <= 1;
 }
 
 fn mark_repeats(x: MythicX11*, major: int64) {
   var r: uint8[28];
-  wire.zero(&r[0], 28);
-  wire.wr8(&r[0], 0, major);
-  wire.wr8(&r[0], 1, 21);              // PerClientFlags
-  wire.wr16(&r[0], 2, 7);
-  wire.wr16(&r[0], 4, CORE_KEYBOARD);
-  wire.wr32(&r[0], 8, DETECTABLE_REPEAT);
-  wire.wr32(&r[0], 12, DETECTABLE_REPEAT);
-  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 28));
-  x->repeats_marked = p != 0 && (wire.rd32(p, 12) & DETECTABLE_REPEAT) != 0;
+  mythic_x11_zero(&r[0], 28);
+  mythic_x11_wr8(&r[0], 0, major);
+  mythic_x11_wr8(&r[0], 1, 21);              // PerClientFlags
+  mythic_x11_wr16(&r[0], 2, 7);
+  mythic_x11_wr16(&r[0], 4, CORE_KEYBOARD);
+  mythic_x11_wr32(&r[0], 8, DETECTABLE_REPEAT);
+  mythic_x11_wr32(&r[0], 12, DETECTABLE_REPEAT);
+  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 28));
+  x->repeats_marked = p != 0 && (mythic_x11_rd32(p, 12) & DETECTABLE_REPEAT) != 0;
   free(p);
 }
 
 /// notes a key going down or up and returns whether it was down before
-export fn track_key(x: MythicX11*, kc: int64, down: bool) -> bool {
+export fn mythic_x11_keymap_track_key(x: MythicX11*, kc: int64, down: bool) -> bool {
   var bit: int64 = (int64)1 << (kc % 8);
   var held: int64 = (int64)x->keys_down[kc / 8];
   x->keys_down[kc / 8] = (uint8)(if (down) held | bit else held & ~bit);
@@ -197,19 +197,21 @@ export fn track_key(x: MythicX11*, kc: int64, down: bool) -> bool {
 }
 
 /// key releases go elsewhere while another window or a grab has the keyboard
-export fn forget_keys(x: MythicX11*) {
-  wire.zero(&x->keys_down[0], 32);
+export fn mythic_x11_keymap_forget_keys(x: MythicX11*) {
+  mythic_x11_zero(&x->keys_down[0], 32);
   for i: int32 in 0..4 { x->mods_down[i] = 0; }
 }
 
-export fn key_press(x: MythicX11*, e: uint8*, repeat: bool) {
-  var kc: int64 = wire.rd8(e, 1);
-  var st: int64 = wire.rd16(e, 28);
-  var mods: int32 = mods_of(st);
-  var key: int32 = mythic_x11_keysym_to_key((uint32)keysym_at(x, kc, 0));
-  if (key == 0) { key = mythic_x11_keysym_to_key((uint32)keycode_to_keysym(x, kc, st)); }
+export fn mythic_x11_keymap_key_press(x: MythicX11*, e: uint8*, repeat: bool) {
+  var kc: int64 = mythic_x11_rd8(e, 1);
+  var st: int64 = mythic_x11_rd16(e, 28);
+  var mods: int32 = mythic_x11_keymap_mods_of(st);
+  var key: int32 = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keysym_at(x, kc, 0));
+  if (key == 0) {
+    key = mythic_x11_keysym_to_key((uint32)mythic_x11_keymap_keycode_to_keysym(x, kc, st));
+  }
   // ISO_Left_Tab = back-tab
-  if (keysym_at(x, kc, 0) == 0xFE20) { mods = mods | MYTHIC_MOD_SHIFT; }
+  if (mythic_x11_keymap_keysym_at(x, kc, 0) == 0xFE20) { mods = mods | MYTHIC_MOD_SHIFT; }
   if (x->dead_key != 0 && (key == MYTHIC_KEY_BACKSPACE || key == MYTHIC_KEY_ESCAPE)) {
     x->dead_key = 0;
     return;
@@ -221,12 +223,12 @@ export fn key_press(x: MythicX11*, e: uint8*, repeat: bool) {
     ev.key = key;
     ev.mods = mods;
     ev.repeat = repeat;
-    ev.x = (float32)wire.rds16(e, 24);
-    ev.y = (float32)wire.rds16(e, 26);
-    wire.push_ev(x, ev);
+    ev.x = (float32)mythic_x11_rds16(e, 24);
+    ev.y = (float32)mythic_x11_rds16(e, 26);
+    mythic_x11_push_ev(x, ev);
   }
   if ((mods & (MYTHIC_MOD_CTRL | MYTHIC_MOD_ALT)) != 0) { return; }
-  var ks: int64 = keycode_to_keysym(x, kc, st);
+  var ks: int64 = mythic_x11_keymap_keycode_to_keysym(x, kc, st);
   if (repeat && mythic_x11_is_dead(ks)) { return; }
   var typed: uint32[2];
   var n: int32 = mythic_x11_compose(&x->dead_key, ks, &typed[0]);
@@ -236,6 +238,6 @@ export fn key_press(x: MythicX11*, e: uint8*, repeat: bool) {
     tv.codepoint = typed[i];
     tv.mods = mods;
     tv.repeat = repeat;
-    wire.push_ev(x, tv);
+    mythic_x11_push_ev(x, tv);
   }
 }

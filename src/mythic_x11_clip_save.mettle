@@ -1,55 +1,55 @@
 // hands the copied text to the desktop's clipboard manager before this program ends
 import "mythic_types";
 import "mythic_x11_state";
-import "mythic_x11_wire" as wire;
-import "mythic_x11_clipboard" as clip;
+import "mythic_x11_wire";
+import "mythic_x11_clipboard";
 
 const QUIET_US: int64 = 2000000;     // a manager silent this long gets no more time
 const LONGEST_US: int64 = 10000000;
 
 fn hide_window(x: MythicX11*) {
   var r: uint8[8];
-  wire.wr8(&r[0], 0, 10);            // UnmapWindow
-  wire.wr8(&r[0], 1, 0);
-  wire.wr16(&r[0], 2, 2);
-  wire.wr32(&r[0], 4, x->win);
-  wire.send_req(x, &r[0], 8);
+  mythic_x11_wr8(&r[0], 0, 10);            // UnmapWindow
+  mythic_x11_wr8(&r[0], 1, 0);
+  mythic_x11_wr16(&r[0], 2, 2);
+  mythic_x11_wr32(&r[0], 4, x->win);
+  mythic_x11_send_req(x, &r[0], 8);
 }
 
 fn ask_to_save(x: MythicX11*, manager: int64) {
   var forms: uint8[12];
-  wire.wr32(&forms[0], 0, x->a_utf8);
-  wire.wr32(&forms[0], 4, 31);       // STRING
-  wire.wr32(&forms[0], 8, x->a_text);
-  wire.change_property(x, x->a_save_targets, 4, 32, &forms[0], 12);   // type ATOM
+  mythic_x11_wr32(&forms[0], 0, x->a_utf8);
+  mythic_x11_wr32(&forms[0], 4, 31);       // STRING
+  mythic_x11_wr32(&forms[0], 8, x->a_text);
+  mythic_x11_change_property(x, x->a_save_targets, 4, 32, &forms[0], 12);   // type ATOM
   var r: uint8[24];
-  wire.wr8(&r[0], 0, 24);            // ConvertSelection
-  wire.wr8(&r[0], 1, 0);
-  wire.wr16(&r[0], 2, 6);
-  wire.wr32(&r[0], 4, x->win);
-  wire.wr32(&r[0], 8, manager);
-  wire.wr32(&r[0], 12, x->a_save_targets);
-  wire.wr32(&r[0], 16, x->a_save_targets);
+  mythic_x11_wr8(&r[0], 0, 24);            // ConvertSelection
+  mythic_x11_wr8(&r[0], 1, 0);
+  mythic_x11_wr16(&r[0], 2, 6);
+  mythic_x11_wr32(&r[0], 4, x->win);
+  mythic_x11_wr32(&r[0], 8, manager);
+  mythic_x11_wr32(&r[0], 12, x->a_save_targets);
+  mythic_x11_wr32(&r[0], 16, x->a_save_targets);
   // the manager takes CLIPBOARD with this time, and the server ignores one older than our copy
-  wire.wr32(&r[0], 20, x->own_time);
-  wire.send_req(x, &r[0], 24);
+  mythic_x11_wr32(&r[0], 20, x->own_time);
+  mythic_x11_send_req(x, &r[0], 24);
 }
 
 /// waits while the manager reads the text. nothing to do without a copy of ours or a manager
-export fn hand_over(x: MythicX11*) {
+export fn mythic_x11_save_hand_over(x: MythicX11*) {
   if (!x->own_clip || !x->clip_stays || x->clip_len == 0) { return; }
-  var manager: int64 = wire.intern_atom(x, "CLIPBOARD_MANAGER", true);
-  if (manager == 0 || clip.get_owner(x, manager) == 0) { return; }
+  var manager: int64 = mythic_x11_intern_atom(x, "CLIPBOARD_MANAGER", true);
+  if (manager == 0 || mythic_x11_clip_get_owner(x, manager) == 0) { return; }
   hide_window(x);
   ask_to_save(x, manager);
-  var end: int64 = wire.now_mono_us() + LONGEST_US;
+  var end: int64 = mythic_x11_now_mono_us() + LONGEST_US;
   var e: uint8[32];
   while (true) {
-    var until: int64 = wire.now_mono_us() + QUIET_US;
+    var until: int64 = mythic_x11_now_mono_us() + QUIET_US;
     if (until > end) { until = end; }
-    if (!clip.next_event(x, until, &e[0])) { return; }
-    if (clip.answer(x, &e[0])) { continue; }
-    var done: bool = (wire.rd8(&e[0], 0) & 127) == 31;
-    if (done && wire.rd32(&e[0], 12) == manager) { return; }
+    if (!mythic_x11_clip_next_event(x, until, &e[0])) { return; }
+    if (mythic_x11_clip_answer(x, &e[0])) { continue; }
+    var done: bool = (mythic_x11_rd8(&e[0], 0) & 127) == 31;
+    if (done && mythic_x11_rd32(&e[0], 12) == manager) { return; }
   }
 }

@@ -4,14 +4,14 @@ import "mythic_base";
 const FAST: int32 = 9;
 const FAST_SIZE: int32 = 512;
 
-export struct Codes {
+export struct MythicJpegCodes {
   fast: uint16[512];    // length << 8 | value, 0 for a longer code
   count: int32[17];
   value: uint8[256];
   set: bool;
 }
 
-export struct Bits {
+export struct MythicJpegBits {
   p: uint8*;
   n: int64;
   at: int64;
@@ -21,7 +21,7 @@ export struct Bits {
 }
 
 /// what a scan adds to a block
-export struct Scan {
+export struct MythicJpegScan {
   progressive: bool;
   from: int32;
   end: int32;
@@ -37,10 +37,10 @@ const PLACE: uint8[64] = [
 ];
 
 /// the place in a block of coefficient k in file order
-export fn place_of(k: int32) -> int32 { return (int32)PLACE[k]; }
+export fn mythic_jpeg_place_of(k: int32) -> int32 { return (int32)PLACE[k]; }
 
 /// counts are 16 bytes, one per code length, with the values behind them. false when they are wrong
-export fn make_codes(c: Codes*, counts: uint8*, total: int32) -> bool {
+export fn mythic_jpeg_make_codes(c: MythicJpegCodes*, counts: uint8*, total: int32) -> bool {
   var code: int32 = 0;
   var k: int32 = 0;
   for i: int32 in 0..FAST_SIZE { c->fast[i] = (uint16)0; }
@@ -64,7 +64,7 @@ export fn make_codes(c: Codes*, counts: uint8*, total: int32) -> bool {
   return true;
 }
 
-fn fill(b: Bits*) {
+fn fill(b: MythicJpegBits*) {
   while (b->have <= 24) {
     var one: uint32 = 0;
     if (!b->marker && b->at < b->n) {
@@ -83,7 +83,7 @@ fn fill(b: Bits*) {
   }
 }
 
-fn bits(b: Bits*, n: int32) -> int32 {
+fn bits(b: MythicJpegBits*, n: int32) -> int32 {
   if (n == 0) { return 0; }
   if (b->have < n) { fill(b); }
   var v: int32 = (int32)(b->hold >> (uint32)(32 - n));
@@ -92,7 +92,7 @@ fn bits(b: Bits*, n: int32) -> int32 {
   return v;
 }
 
-fn symbol(b: Bits*, c: Codes*) -> int32 {
+fn symbol(b: MythicJpegBits*, c: MythicJpegCodes*) -> int32 {
   if (b->have < 16) { fill(b); }
   var e: int32 = (int32)c->fast[(int32)(b->hold >> (uint32)(32 - FAST))];
   if (e != 0) {
@@ -113,13 +113,19 @@ fn symbol(b: Bits*, c: Codes*) -> int32 {
 }
 
 // a value of n bits, where a leading 0 means negative
-fn signed_bits(b: Bits*, n: int32) -> int32 {
+fn signed_bits(b: MythicJpegBits*, n: int32) -> int32 {
   if (n == 0) { return 0; }
   var v: int32 = bits(b, n);
   return if (v < (1 << (n - 1))) v - (1 << n) + 1 else v;
 }
 
-fn first_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*, start: int32) {
+fn first_values(
+  b: MythicJpegBits*,
+  s: MythicJpegScan*,
+  ac: MythicJpegCodes*,
+  to: int16*,
+  start: int32
+) {
   if (s->rest > 0) {
     s->rest = s->rest - 1;
     return;
@@ -139,12 +145,12 @@ fn first_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*, start: int32) {
     }
     k = k + skip;
     if (k > 63) { return; }
-    to[place_of(k)] = (int16)(signed_bits(b, n) * (1 << s->low));
+    to[mythic_jpeg_place_of(k)] = (int16)(signed_bits(b, n) * (1 << s->low));
     k = k + 1;
   }
 }
 
-fn sharpen(b: Bits*, s: Scan*, at: int16*) {
+fn sharpen(b: MythicJpegBits*, s: MythicJpegScan*, at: int16*) {
   if (bits(b, 1) == 0) { return; }
   var step: int32 = 1 << s->low;
   var v: int32 = (int32)*at;
@@ -153,7 +159,7 @@ fn sharpen(b: Bits*, s: Scan*, at: int16*) {
 }
 
 // one more bit for coefficients an earlier scan has begun
-fn more_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*) {
+fn more_values(b: MythicJpegBits*, s: MythicJpegScan*, ac: MythicJpegCodes*, to: int16*) {
   var k: int32 = s->from;
   while (s->rest == 0 && k <= s->end) {
     var one: int32 = symbol(b, ac);
@@ -166,7 +172,7 @@ fn more_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*) {
       break;
     }
     while (k <= s->end) {
-      var at: int16* = to + place_of(k);
+      var at: int16* = to + mythic_jpeg_place_of(k);
       if (*at != (int16)0) { sharpen(b, s, at); }
       else {
         if (skip == 0) {
@@ -181,7 +187,7 @@ fn more_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*) {
   }
   if (s->rest == 0) { return; }
   while (k <= s->end) {
-    var at: int16* = to + place_of(k);
+    var at: int16* = to + mythic_jpeg_place_of(k);
     if (*at != (int16)0) { sharpen(b, s, at); }
     k = k + 1;
   }
@@ -189,7 +195,14 @@ fn more_values(b: Bits*, s: Scan*, ac: Codes*, to: int16*) {
 }
 
 /// reads one block. last is the first coefficient of the block before
-export fn read_block(b: Bits*, s: Scan*, dc: Codes*, ac: Codes*, last: int32*, to: int16*) {
+export fn mythic_jpeg_read_block(
+  b: MythicJpegBits*,
+  s: MythicJpegScan*,
+  dc: MythicJpegCodes*,
+  ac: MythicJpegCodes*,
+  last: int32*,
+  to: int16*
+) {
   if (s->from == 0) {
     if (s->high != 0) {
       if (bits(b, 1) != 0) { to[0] = (int16)((int32)to[0] | (1 << s->low)); }
@@ -206,7 +219,7 @@ export fn read_block(b: Bits*, s: Scan*, dc: Codes*, ac: Codes*, last: int32*, t
 }
 
 /// goes to the next marker of kind RST and starts afresh. false when another one comes
-export fn restart(b: Bits*, s: Scan*) -> bool {
+export fn mythic_jpeg_restart(b: MythicJpegBits*, s: MythicJpegScan*) -> bool {
   b->hold = 0;
   b->have = 0;
   b->marker = false;

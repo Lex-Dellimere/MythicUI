@@ -3,7 +3,7 @@ import "std/mem";
 import "std/io";
 import "mythic_types";
 import "mythic_utf8";
-import "mythic_utf16" as utf16;
+import "mythic_utf16";
 import "mythic_watch_set";
 
 struct W32Point {
@@ -737,7 +737,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   w32_set_scale(self, 0.0);
 
   var cname: string = "MythicWindow";
-  var cls: uint16* = utf16.from_utf8(cname.chars, (int64)cname.length);
+  var cls: uint16* = mythic_utf16_from_utf8(cname.chars, (int64)cname.length);
   var wc: W32WndClassExW;
   wc.cb_size = 80;
   wc.style = 3;                  // CS_HREDRAW | CS_VREDRAW
@@ -758,7 +758,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   var ow: int32 = 0;
   var oh: int32 = 0;
   outer_size(w, cw, ch, &ow, &oh);
-  var title: uint16* = utf16.from_utf8(desc->title, desc->title_len);
+  var title: uint16* = mythic_utf16_from_utf8(desc->title, desc->title_len);
   w->opened = true;
   w->hwnd = mythic_w32_CreateWindowExW(
     0,
@@ -921,7 +921,7 @@ fn take_files(w: MythicW32*, drop: int64) {
     var o: int64 = 0;
     for i: uint32 in 0..n {
       var units: uint32 = query(drop, i, wide, (uint32)(size + 1));
-      o = o + utf16.to_utf8(wide, (int64)units, paths + o) + 1;
+      o = o + mythic_utf16_to_utf8(wide, (int64)units, paths + o) + 1;
     }
     if (w->drop.data != 0) { free(w->drop.data); }
     w->drop.data = paths;
@@ -1030,7 +1030,7 @@ fn w32_now_us(self: rawptr) -> int64 {
 fn w32_set_title(self: rawptr, s: uint8*, n: int64) {
   var w: MythicW32* = (MythicW32*)self;
   if (w->hwnd == 0) { return; }
-  var t: uint16* = utf16.from_utf8(s, n);
+  var t: uint16* = mythic_utf16_from_utf8(s, n);
   mythic_w32_SetWindowTextW(w->hwnd, t);
   free(t);
 }

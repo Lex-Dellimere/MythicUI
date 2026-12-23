@@ -3,7 +3,7 @@ import "mythic_types";
 import "mythic_utf8";
 import "mythic_ttf";
 import "mythic_fonts";
-import "mythic_text_breaks" as breaks;
+import "mythic_text_breaks";
 import "mythic_glyph";
 import "mythic_dl";
 
@@ -73,7 +73,7 @@ var g_mythic_text_lw: MythicVec<float32>;
 // right edge of line [a, e), without '\n' and, with hang, trailing spaces
 fn line_right(it: TItem*, a: int32, e: int32, hang: bool) -> float32 {
   var k: int32 = e - 1;
-  while (k >= a && (it[k].g < 0 || (hang && breaks.is_space(it[k].cp)))) { k = k - 1; }
+  while (k >= a && (it[k].g < 0 || (hang && mythic_break_is_space(it[k].cp)))) { k = k - 1; }
   if (k < a) { return 0.0; }
   return it[k].x + it[k].adv;
 }
@@ -136,7 +136,7 @@ fn build(
     var at: int64 = i;
     i = mythic_utf8_decode(s, len, i, &cp);
     var next_font: int32 = run_font(runs, nruns, &run_at, at, spec.font);
-    var unseen: bool = breaks.is_unseen(cp);
+    var unseen: bool = mythic_break_is_unseen(cp);
     if (cp != (uint32)10 && cp != (uint32)9 && !unseen) {
       next_font = mythic_fonts_pick(f, next_font, cp);
     }
@@ -179,8 +179,8 @@ fn build(
     e->g = g;
     e->adv = adv;
     pen = pen + e->kern;
-    var alone: bool = breaks.is_unspaced(cp);
-    if (alone || breaks.is_space(cp)) {
+    var alone: bool = mythic_break_is_unspaced(cp);
+    if (alone || mythic_break_is_space(cp)) {
       if (word_x >= 0.0) {
         min_w = mythic_maxf(min_w, pen - tr - word_x);
         word_x = -1.0;
@@ -216,7 +216,7 @@ fn build(
     var gx: float32 = x;
     if (j > a) { gx = gx + e2->kern; }
     if (e2->cp == (uint32)9) { e2->adv = tab_advance(gx, tab_stop); }
-    if (wrap && j > a && !breaks.is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
+    if (wrap && j > a && !mythic_break_is_space(e2->cp) && gx + e2->adv > maxw + 0.001) {
       var na: int32 = j;
       if (brk > a && brk <= j) { na = brk; }
       a = na;
@@ -230,7 +230,7 @@ fn build(
     e2->x = gx;
     x = gx + e2->adv + tr;
     var next: uint32 = if (j + 1 < n) it[j + 1].cp else (uint32)32;
-    if (breaks.may_end_between(e2->cp, next)) { brk = j + 1; }
+    if (mythic_break_may_end_between(e2->cp, next)) { brk = j + 1; }
     j = j + 1;
   }
   ls[nl] = n;
@@ -279,7 +279,7 @@ fn build(
         if (rr + tr + ell_adv <= maxw + 0.001) { break; }
         cut = cut - 1;
       }
-      while (cut > la && breaks.is_space(it[cut - 1].cp)) { cut = cut - 1; }
+      while (cut > la && mythic_break_is_space(it[cut - 1].cp)) { cut = cut - 1; }
       add_ell = true;
       lw = line_right(it, la, cut, true);
       if (cut > la) { lw = lw + tr; }

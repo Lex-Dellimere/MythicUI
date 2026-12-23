@@ -200,7 +200,7 @@ fn block(s: Stream*, lengths: Codes*, backs: Codes*) -> bool {
 }
 
 /// unpacks into out and returns how many bytes came, -1 for damaged data or too little room
-export fn unpack(p: uint8*, n: int64, out: uint8*, room: int64) -> int64 {
+export fn mythic_inflate_unpack(p: uint8*, n: int64, out: uint8*, room: int64) -> int64 {
   if (n < 6 || ((int32)p[0] & 15) != 8 || (((int32)p[0] << 8) | (int32)p[1]) % 31 != 0) {
     return -1;
   }

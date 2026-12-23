@@ -2,7 +2,7 @@
 import "mythic_base";
 
 /// the samples of one color part of a picture
-export struct Plane {
+export struct MythicJpegPlane {
   px: uint8*;
   stride: int64;
   w: int64;        // samples that are part of the picture
@@ -49,7 +49,7 @@ fn turn_eight(v: int32*, step: int32, shift: int32) {
 fn limit(v: int32) -> uint8 { return (uint8)mythic_clampi(v, 0, 255); }
 
 /// writes the 64 samples of one block
-export fn draw_block(from: int16*, table: uint16*, out: uint8*, stride: int64) {
+export fn mythic_jpeg_draw_block(from: int16*, table: uint16*, out: uint8*, stride: int64) {
   var v: int32[64];
   var flat: bool = true;
   for i: int32 in 0..64 {
@@ -84,8 +84,8 @@ fn widen(a: int32*, n: int64, unit: int32, out: uint8*, w: int64) {
 }
 
 /// row y of a plane, brought to the full width w. across and down say how often each sample repeats
-export fn full_row(
-  p: Plane*,
+export fn mythic_jpeg_full_row(
+  p: MythicJpegPlane*,
   y: int64,
   w: int64,
   across: int32,
@@ -115,13 +115,13 @@ export fn full_row(
   }
 }
 
-fn row_in(p: Plane*, y: int64) -> int64 {
+fn row_in(p: MythicJpegPlane*, y: int64) -> int64 {
   if (y < 0) { return 0; }
   return if (y >= p->h) p->h - 1 else y;
 }
 
 /// brightness and two color differences to red, green and blue
-export fn to_rgb(y: int32, blue: int32, red: int32, out: uint8*) {
+export fn mythic_jpeg_to_rgb(y: int32, blue: int32, red: int32, out: uint8*) {
   var cb: int32 = blue - 128;
   var cr: int32 = red - 128;
   out[0] = limit(y + ((91881 * cr + 32768) >> 16));

@@ -2,47 +2,49 @@
 import "std/mem";
 import "mythic_types";
 import "mythic_x11_state";
-import "mythic_x11_wire" as wire;
-import "mythic_x11_clipboard" as clip;
+import "mythic_x11_wire";
+import "mythic_x11_clipboard";
 
 const VERSION: int64 = 5;
 const ATOM: int64 = 4;
 
-export fn init(x: MythicX11*) {
+export fn mythic_x11_drop_init(x: MythicX11*) {
   var d: MythicX11Drag* = &x->drag;
-  d->a_enter = wire.intern_atom(x, "XdndEnter", false);
-  d->a_position = wire.intern_atom(x, "XdndPosition", false);
-  d->a_status = wire.intern_atom(x, "XdndStatus", false);
-  d->a_leave = wire.intern_atom(x, "XdndLeave", false);
-  d->a_drop = wire.intern_atom(x, "XdndDrop", false);
-  d->a_finished = wire.intern_atom(x, "XdndFinished", false);
-  d->a_selection = wire.intern_atom(x, "XdndSelection", false);
-  d->a_copy = wire.intern_atom(x, "XdndActionCopy", false);
-  d->a_types = wire.intern_atom(x, "XdndTypeList", false);
-  d->a_files = wire.intern_atom(x, "text/uri-list", false);
+  d->a_enter = mythic_x11_intern_atom(x, "XdndEnter", false);
+  d->a_position = mythic_x11_intern_atom(x, "XdndPosition", false);
+  d->a_status = mythic_x11_intern_atom(x, "XdndStatus", false);
+  d->a_leave = mythic_x11_intern_atom(x, "XdndLeave", false);
+  d->a_drop = mythic_x11_intern_atom(x, "XdndDrop", false);
+  d->a_finished = mythic_x11_intern_atom(x, "XdndFinished", false);
+  d->a_selection = mythic_x11_intern_atom(x, "XdndSelection", false);
+  d->a_copy = mythic_x11_intern_atom(x, "XdndActionCopy", false);
+  d->a_types = mythic_x11_intern_atom(x, "XdndTypeList", false);
+  d->a_files = mythic_x11_intern_atom(x, "text/uri-list", false);
 }
 
 /// tells other programs that this window takes drops
-export fn announce(x: MythicX11*) {
+export fn mythic_x11_drop_announce(x: MythicX11*) {
   var v: uint8[4];
-  wire.wr32(&v[0], 0, VERSION);
-  wire.change_property(x, wire.intern_atom(x, "XdndAware", false), ATOM, 32, &v[0], 4);
+  mythic_x11_wr32(&v[0], 0, VERSION);
+  mythic_x11_change_property(x, mythic_x11_intern_atom(x, "XdndAware", false), ATOM, 32, &v[0], 4);
 }
 
 fn push(x: MythicX11*, kind: int32) {
   var ev: MythicEvent = { kind: kind, x: x->drag.x, y: x->drag.y };
-  wire.push_ev(x, ev);
+  mythic_x11_push_ev(x, ev);
 }
 
 fn offers_files(x: MythicX11*, e: uint8*) -> bool {
-  for i: int64 in 0..3 { if (wire.rd32(e, 20 + i * 4) == x->drag.a_files) { return true; } }
-  if ((wire.rd32(e, 16) & 1) == 0) { return false; }
+  for i: int64 in 0..3 { if (mythic_x11_rd32(e, 20 + i * 4) == x->drag.a_files) { return true; } }
+  if ((mythic_x11_rd32(e, 16) & 1) == 0) { return false; }
   var list: MythicBytes;
   var kind: int64 = 0;
-  if (!wire.read_property_of(x, x->drag.source, x->drag.a_types, &list, &kind)) { return false; }
+  if (!mythic_x11_read_property_of(x, x->drag.source, x->drag.a_types, &list, &kind)) {
+    return false;
+  }
   var found: bool = false;
   for i: int64 in 0..list.len / 4 {
-    if (wire.rd32(list.data, i * 4) == x->drag.a_files) { found = true; }
+    if (mythic_x11_rd32(list.data, i * 4) == x->drag.a_files) { found = true; }
   }
   free(list.data);
   return found;
@@ -51,37 +53,37 @@ fn offers_files(x: MythicX11*, e: uint8*) -> bool {
 // XdndStatus and XdndFinished: our window, whether we take it, and the action
 fn answer(x: MythicX11*, kind: int64, take: bool) {
   var r: uint8[44];
-  wire.zero(&r[0], 44);
-  wire.wr8(&r[0], 0, 25);              // SendEvent
-  wire.wr16(&r[0], 2, 11);
-  wire.wr32(&r[0], 4, x->drag.source);
-  wire.wr8(&r[0], 12, 33);             // ClientMessage
-  wire.wr8(&r[0], 13, 32);
-  wire.wr32(&r[0], 16, x->drag.source);
-  wire.wr32(&r[0], 20, kind);
-  wire.wr32(&r[0], 24, x->win);
+  mythic_x11_zero(&r[0], 44);
+  mythic_x11_wr8(&r[0], 0, 25);              // SendEvent
+  mythic_x11_wr16(&r[0], 2, 11);
+  mythic_x11_wr32(&r[0], 4, x->drag.source);
+  mythic_x11_wr8(&r[0], 12, 33);             // ClientMessage
+  mythic_x11_wr8(&r[0], 13, 32);
+  mythic_x11_wr32(&r[0], 16, x->drag.source);
+  mythic_x11_wr32(&r[0], 20, kind);
+  mythic_x11_wr32(&r[0], 24, x->win);
   if (take) {
-    wire.wr32(&r[0], 28, 1);
+    mythic_x11_wr32(&r[0], 28, 1);
     var action: int64 = 32;
     if (kind == x->drag.a_status) { action = 40; }
-    wire.wr32(&r[0], action, x->drag.a_copy);
+    mythic_x11_wr32(&r[0], action, x->drag.a_copy);
   }
-  wire.send_req(x, &r[0], 44);
+  mythic_x11_send_req(x, &r[0], 44);
 }
 
 fn move_to(x: MythicX11*, root: int64) {
   var r: uint8[16];
-  wire.wr8(&r[0], 0, 40);              // TranslateCoordinates
-  wire.wr8(&r[0], 1, 0);
-  wire.wr16(&r[0], 2, 4);
-  wire.wr32(&r[0], 4, x->root);
-  wire.wr32(&r[0], 8, x->win);
-  wire.wr16(&r[0], 12, root >> 16);
-  wire.wr16(&r[0], 14, root & 0xFFFF);
-  var p: uint8* = wire.wait_reply(x, wire.send_req(x, &r[0], 16));
+  mythic_x11_wr8(&r[0], 0, 40);              // TranslateCoordinates
+  mythic_x11_wr8(&r[0], 1, 0);
+  mythic_x11_wr16(&r[0], 2, 4);
+  mythic_x11_wr32(&r[0], 4, x->root);
+  mythic_x11_wr32(&r[0], 8, x->win);
+  mythic_x11_wr16(&r[0], 12, root >> 16);
+  mythic_x11_wr16(&r[0], 14, root & 0xFFFF);
+  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 16));
   if (p == 0) { return; }
-  x->drag.x = (float32)wire.rds16(p, 12);
-  x->drag.y = (float32)wire.rds16(p, 14);
+  x->drag.x = (float32)mythic_x11_rds16(p, 12);
+  x->drag.y = (float32)mythic_x11_rds16(p, 14);
   free(p);
 }
 
@@ -121,7 +123,7 @@ fn path_of(s: uint8*, n: int64, out: uint8*) -> int64 {
 }
 
 /// turns a text/uri-list into paths, each ended by a zero byte, in place
-export fn paths_from_uris(b: MythicBytes*) {
+export fn mythic_x11_drop_paths_from_uris(b: MythicBytes*) {
   var at: int64 = 0;
   var o: int64 = 0;
   while (at < b->len) {
@@ -140,9 +142,9 @@ export fn paths_from_uris(b: MythicBytes*) {
 
 fn receive(x: MythicX11*, time: int64) {
   var list: MythicBytes;
-  var got: bool = clip.fetch(x, x->drag.a_selection, x->drag.a_files, time, &list) == 1;
+  var got: bool = mythic_x11_clip_fetch(x, x->drag.a_selection, x->drag.a_files, time, &list) == 1;
   if (got) {
-    paths_from_uris(&list);
+    mythic_x11_drop_paths_from_uris(&list);
     if (x->drag.paths.data != 0) { free(x->drag.paths.data); }
     x->drag.paths = list;
     push(x, MYTHIC_EV_DROP);
@@ -153,10 +155,10 @@ fn receive(x: MythicX11*, time: int64) {
 }
 
 /// true when e, a ClientMessage, belongs to a drag
-export fn client_message(x: MythicX11*, e: uint8*) -> bool {
+export fn mythic_x11_drop_client_message(x: MythicX11*, e: uint8*) -> bool {
   var d: MythicX11Drag* = &x->drag;
-  var kind: int64 = wire.rd32(e, 8);
-  var source: int64 = wire.rd32(e, 12);
+  var kind: int64 = mythic_x11_rd32(e, 8);
+  var source: int64 = mythic_x11_rd32(e, 12);
   if (kind == d->a_enter) {
     d->source = source;
     d->files = offers_files(x, e);
@@ -165,12 +167,12 @@ export fn client_message(x: MythicX11*, e: uint8*) -> bool {
   if (kind != d->a_position && kind != d->a_leave && kind != d->a_drop) { return false; }
   if (source != d->source) { return true; }
   if (kind == d->a_position) {
-    move_to(x, wire.rd32(e, 20));
+    move_to(x, mythic_x11_rd32(e, 20));
     if (d->files) { push(x, MYTHIC_EV_DROP_MOVE); }
     answer(x, d->a_status, d->files);
     return true;
   }
-  if (kind == d->a_drop && d->files) { receive(x, wire.rd32(e, 20)); }
+  if (kind == d->a_drop && d->files) { receive(x, mythic_x11_rd32(e, 20)); }
   else if (d->files) { push(x, MYTHIC_EV_DROP_LEAVE); }
   d->source = 0;
   d->files = false;

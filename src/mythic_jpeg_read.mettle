@@ -1,8 +1,8 @@
 // reads JPEG pictures, plain and progressive, as RGBA with 8 bits and turned upright
 import "std/mem";
 import "mythic_base";
-import "mythic_jpeg_codes" as codes;
-import "mythic_jpeg_pixels" as pixels;
+import "mythic_jpeg_codes";
+import "mythic_jpeg_pixels";
 
 const PIXELS_MAX: int64 = 134217728;
 
@@ -19,7 +19,7 @@ struct Part {
   blocks_w: int64;     // that are part of the picture
   blocks_h: int64;
   block: int16*;
-  plane: pixels.Plane;
+  plane: MythicJpegPlane;
 }
 
 struct Jpeg {
@@ -34,8 +34,8 @@ struct Jpeg {
   across: int32;       // most samples per unit
   down: int32;
   table: uint16[256];
-  dc: codes.Codes[4];
-  ac: codes.Codes[4];
+  dc: MythicJpegCodes[4];
+  ac: MythicJpegCodes[4];
   every: int32;        // units between restarts, 0 for none
   adobe: int32;        // color kind it names, -1 for none
   turned: int32;       // how the camera was held, 1 for upright
@@ -47,7 +47,7 @@ fn u16(j: Jpeg*, at: int64) -> int32 {
   return ((int32)j->p[at] << 8) | (int32)j->p[at + 1];
 }
 
-export fn is_jpeg(p: uint8*, n: int64) -> bool {
+export fn mythic_jpeg_is_jpeg(p: uint8*, n: int64) -> bool {
   return n > 4 && p[0] == (uint8)0xFF && p[1] == (uint8)0xD8 && p[2] == (uint8)0xFF;
 }
 
@@ -60,7 +60,7 @@ fn read_tables(j: Jpeg*, from: int64, end: int64) -> bool {
     if ((one & 15) > 3 || at + 1 + size > end) { return false; }
     for k: int32 in 0..64 {
       var v: int32 = if (wide) u16(j, at + 1 + (int64)k * 2) else (int32)j->p[at + 1 + (int64)k];
-      j->table[(one & 15) * 64 + codes.place_of(k)] = (uint16)v;
+      j->table[(one & 15) * 64 + mythic_jpeg_place_of(k)] = (uint16)v;
     }
     at = at + 1 + size;
   }
@@ -74,8 +74,8 @@ fn read_codes(j: Jpeg*, from: int64, end: int64) -> bool {
     var total: int32 = 0;
     for k: int64 in 0..16 { total = total + (int32)j->p[at + 1 + k]; }
     if ((one & 15) > 3 || total > 256 || at + 17 + (int64)total > end) { return false; }
-    var c: codes.Codes* = if ((one >> 4) == 0) &j->dc[one & 15] else &j->ac[one & 15];
-    if (!codes.make_codes(c, j->p + at + 1, total)) { return false; }
+    var c: MythicJpegCodes* = if ((one >> 4) == 0) &j->dc[one & 15] else &j->ac[one & 15];
+    if (!mythic_jpeg_make_codes(c, j->p + at + 1, total)) { return false; }
     at = at + 17 + (int64)total;
   }
   return true;
@@ -123,7 +123,7 @@ fn read_frame(j: Jpeg*, from: int64, end: int64) -> bool {
   return true;
 }
 
-fn read_scan_head(j: Jpeg*, from: int64, end: int64, s: codes.Scan*, which: int32*) -> int32 {
+fn read_scan_head(j: Jpeg*, from: int64, end: int64, s: MythicJpegScan*, which: int32*) -> int32 {
   if (j->parts == 0 || end - from < 6) { return 0; }
   var n: int32 = (int32)j->p[from];
   if (n < 1 || n > j->parts || from + 4 + (int64)n * 2 > end) { return 0; }
@@ -154,24 +154,24 @@ fn read_scan_head(j: Jpeg*, from: int64, end: int64, s: codes.Scan*, which: int3
   return n;
 }
 
-fn has_codes(j: Jpeg*, s: codes.Scan*, c: Part*) -> bool {
+fn has_codes(j: Jpeg*, s: MythicJpegScan*, c: Part*) -> bool {
   var wants_dc: bool = s->from == 0 && s->high == 0;
   var wants_ac: bool = s->from > 0 || !s->progressive;
   return (!wants_dc || j->dc[c->dc].set) && (!wants_ac || j->ac[c->ac].set);
 }
 
-fn read_unit(j: Jpeg*, b: codes.Bits*, s: codes.Scan*, c: Part*, x: int64, y: int64) {
+fn read_unit(j: Jpeg*, b: MythicJpegBits*, s: MythicJpegScan*, c: Part*, x: int64, y: int64) {
   var to: int16* = c->block + (y * c->wide + x) * 64;
-  codes.read_block(b, s, &j->dc[c->dc], &j->ac[c->ac], &c->last, to);
+  mythic_jpeg_read_block(b, s, &j->dc[c->dc], &j->ac[c->ac], &c->last, to);
 }
 
 fn read_scan(j: Jpeg*, from: int64, end: int64) -> bool {
-  var s: codes.Scan;
+  var s: MythicJpegScan;
   var which: int32[4];
   var n: int32 = read_scan_head(j, from, end, &s, &which[0]);
   if (n == 0) { return false; }
   for i: int32 in 0..n { if (!has_codes(j, &s, &j->part[which[i]])) { return false; } }
-  var b: codes.Bits = { p: j->p, n: j->n, at: end };
+  var b: MythicJpegBits = { p: j->p, n: j->n, at: end };
   var one: Part* = &j->part[which[0]];
   var wide: int64 = one->blocks_w;
   var high: int64 = one->blocks_h;
@@ -182,7 +182,7 @@ fn read_scan(j: Jpeg*, from: int64, end: int64) -> bool {
   var left: int32 = j->every;
   for unit: int64 in 0..wide * high {
     if (j->every > 0 && left == 0) {
-      if (!codes.restart(&b, &s)) { break; }
+      if (!mythic_jpeg_restart(&b, &s)) { break; }
       for i: int32 in 0..n { j->part[which[i]].last = 0; }
       left = j->every;
     }
@@ -272,7 +272,7 @@ fn draw_planes(j: Jpeg*) {
       for x: int64 in 0..c->blocks_w {
         var to: uint8* = c->plane.px + y * 8 * c->plane.stride + x * 8;
         var from: int16* = c->block + (y * c->wide + x) * 64;
-        pixels.draw_block(from, &j->table[c->table * 64], to, c->plane.stride);
+        mythic_jpeg_draw_block(from, &j->table[c->table * 64], to, c->plane.stride);
       }
     }
   }
@@ -287,7 +287,7 @@ fn is_plain_rgb(j: Jpeg*) -> bool {
 fn put_inks(j: Jpeg*, row: uint8**, x: int64, to: uint8*) {
   var c: uint8[4] = [row[0][x], row[1][x], row[2][x], 255];
   if (j->adobe == 2) {
-    pixels.to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], &c[0]);
+    mythic_jpeg_to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], &c[0]);
     for k: int32 in 0..3 { c[k] = (uint8)(255 - (int32)c[k]); }
   }
   var black: int32 = (int32)row[3][x];
@@ -310,7 +310,7 @@ fn draw(j: Jpeg*) -> uint8* {
     for i: int32 in 0..j->parts {
       var c: Part* = &j->part[i];
       var across: int32 = j->across / c->across;
-      pixels.full_row(&c->plane, y, j->w, across, j->down / c->down, sums, row[i]);
+      mythic_jpeg_full_row(&c->plane, y, j->w, across, j->down / c->down, sums, row[i]);
     }
     for x: int64 in 0..j->w {
       var to: uint8* = out + (y * j->w + x) * 4;
@@ -318,7 +318,7 @@ fn draw(j: Jpeg*) -> uint8* {
       if (j->parts == 1 || plain) {
         for k: int32 in 0..3 { to[k] = row[if (plain) k else 0][x]; }
       } else if (j->parts == 4) { put_inks(j, &row[0], x, to); }
-      else { pixels.to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], to); }
+      else { mythic_jpeg_to_rgb((int32)row[0][x], (int32)row[1][x], (int32)row[2][x], to); }
     }
   }
   free((rawptr)rows);
@@ -352,8 +352,8 @@ fn turn_upright(j: Jpeg*, px: uint8*) -> uint8* {
 
 /// w * h * 4 bytes the caller frees, or 0 for a damaged picture. a file that ends too early gives
 /// what is there
-export fn read(p: uint8*, n: int64, w: int32*, h: int32*) -> uint8* {
-  if (!is_jpeg(p, n)) { return (uint8*)0; }
+export fn mythic_jpeg_read(p: uint8*, n: int64, w: int32*, h: int32*) -> uint8* {
+  if (!mythic_jpeg_is_jpeg(p, n)) { return (uint8*)0; }
   var j: Jpeg* = new Jpeg;
   j->p = p;
   j->n = n;
