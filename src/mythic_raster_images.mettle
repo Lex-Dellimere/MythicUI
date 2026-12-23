@@ -1,0 +1,163 @@
+// draws images: one px for one, by whole factors or smoothly
+import "mythic_types";
+import "mythic_image";
+import "mythic_image_halves";
+import "mythic_raster_renderer";
+import "mythic_raster_pixels";
+import "mythic_raster_shapes";
+
+// what a column of the screen shows: two columns of the image, and how much of the right one in 256
+struct Column {
+  left: int32;
+  right: int32;
+  share: uint32;
+}
+
+// a row of the image, mixed from left to right for the columns of the tile
+struct MixedRow {
+  row: int32;
+  known: bool;
+  pixels: uint32[64];
+}
+
+// an image on the screen, across and down in px of the image for each px of the screen
+struct Sampler {
+  image: MythicImage*;
+  left: float32;             // place in the image of the left edge of the screen
+  top: float32;
+  across: float32;
+  down: float32;
+  sharp: bool;
+  count: int32;              // columns of the tile that is drawn
+  plain: bool;               // no column mixes two of the image
+  columns: Column[64];
+  rows: MixedRow[2];         // the latest two, as the rows below each other share one
+  mixed: uint32[64];
+}
+
+fn set_columns(sampler: Sampler*, from: int32, to: int32) {
+  var last: int32 = sampler->image->w - 1;
+  sampler->count = to - from;
+  sampler->plain = true;
+
+  for column: int32 in from..to {
+    var place: float32 = sampler->left + ((float32)column + 0.5) * sampler->across;
+    place = if (sampler->sharp) place else place - 0.5;
+    var left: int32 = mythic_px_ifloor(place);
+    var share: uint32 = (uint32)(int32)((place - (float32)left) * 256.0);
+    sampler->columns[column - from] = {
+      left: mythic_clampi(left, 0, last),
+      right: mythic_clampi(left + 1, 0, last),
+      share: if (sampler->sharp) (uint32)0 else share
+    };
+    sampler->plain = sampler->plain && sampler->columns[column - from].share == (uint32)0;
+  }
+}
+
+fn image_row(image: MythicImage*, row: int32) -> uint32* {
+  return image->px + (int64)mythic_clampi(row, 0, image->h - 1) * (int64)image->w;
+}
+
+// a row of the image for the columns of the tile. it stays valid while the next one is asked for
+fn mixed_row(sampler: Sampler*, row: int32) -> uint32* {
+  var from: uint32* = image_row(sampler->image, row);
+  var columns: Column* = &sampler->columns[0];
+
+  if (sampler->plain && sampler->across == 1.0) {
+    var span: int32 = columns[sampler->count - 1].left - columns[0].left;
+
+    if (span == sampler->count - 1) {
+      return from + (int64)columns[0].left;
+    }
+  }
+
+  var slot: MixedRow* = &sampler->rows[row & 1];
+
+  if (slot->known && slot->row == row) {
+    return &slot->pixels[0];
+  }
+
+  slot->known = true;
+  slot->row = row;
+
+  if (sampler->plain) {
+    for i: int32 in 0..sampler->count {
+      slot->pixels[i] = from[columns[i].left];
+    }
+  } else {
+    for i: int32 in 0..sampler->count {
+      var column: Column* = columns + (int64)i;
+      slot->pixels[i] = mythic_px_bilerp(from[column->left], from[column->right], column->share);
+    }
+  }
+
+  return &slot->pixels[0];
+}
+
+// what a row of the screen shows of the image
+fn sample_row(sampler: Sampler*, pixel_row: int32) -> uint32* {
+  var place: float32 = sampler->top + ((float32)pixel_row + 0.5) * sampler->down;
+  place = if (sampler->sharp) place else place - 0.5;
+  var row: int32 = mythic_px_ifloor(place);
+  var share: uint32 = (uint32)(int32)((place - (float32)row) * 256.0);
+  var upper: uint32* = mixed_row(sampler, row);
+
+  if (sampler->sharp || share == (uint32)0) {
+    return upper;
+  }
+
+  var lower: uint32* = mixed_row(sampler, row + 1);
+
+  for i: int32 in 0..sampler->count {
+    sampler->mixed[i] = mythic_px_bilerp(upper[i], lower[i], share);
+  }
+
+  return &sampler->mixed[0];
+}
+
+// b c to d e of the command is the part of the image it shows
+fn sampler_of(command: MythicCmd*, whole: MythicImage*) -> Sampler {
+  var shown_x: float32 = (command->d - command->b) / command->w;
+  var shown_y: float32 = (command->e - command->c) / command->h;
+  var step: float32 = mythic_minf(shown_x * (float32)whole->w, shown_y * (float32)whole->h);
+  var sampler: Sampler;
+  sampler.image = mythic_image_at(whole, mythic_image_level(whole, step));
+  sampler.across = shown_x * (float32)sampler.image->w;
+  sampler.down = shown_y * (float32)sampler.image->h;
+  sampler.left = command->b * (float32)sampler.image->w - command->x * sampler.across;
+  sampler.top = command->c * (float32)sampler.image->h - command->y * sampler.down;
+  sampler.sharp = command->count == 1;
+
+  return sampler;
+}
+
+export fn mythic_px_draw_image(
+  renderer: MythicRenderer*,
+  fb: MythicFramebuffer,
+  pixels: MythicRectI,
+  command: MythicCmd*
+) {
+  var whole: MythicImage* = mythic_images_get(renderer->images, command->res);
+
+  if (whole == 0 || whole->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
+    return;
+  }
+
+  var shape: MythicRShape =
+      mythic_px_make_shape(command->x, command->y, command->w, command->h, command->radii);
+  var box: MythicRectI = mythic_px_shape_box(&shape, pixels);
+  var sampler: Sampler = sampler_of(command, whole);
+  var opacity: float32 =
+      mythic_px_clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
+
+  if (box.x >= box.w) {
+    return;
+  }
+
+  set_columns(&sampler, box.x, box.w);
+
+  for pixel_row: int32 in box.y..box.h {
+    var source: uint32* = sample_row(&sampler, pixel_row);
+    mythic_px_lay_row(fb, &shape, pixel_row, box.x, box.w, source, opacity);
+  }
+}

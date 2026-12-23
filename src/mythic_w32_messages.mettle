@@ -176,7 +176,33 @@ fn is_repeat(lparam: int64) -> bool {
   return ((lparam >> 30) & 1) != 0;
 }
 
+// Windows marks Num Lock as a late key and Pause as an early one, against what keyboards send
+fn place_of(lparam: int64) -> int32 {
+  var code: int32 = (int32)((lparam >> 16) & 255);
+  var late: bool = ((lparam >> 24) & 1) != 0;
+
+  if (code == 0x45) {
+    return if (late) 0x45 else 0xE046;
+  }
+
+  return if (late && code != 0) code | 0xE000 else code;
+}
+
+fn push_stroke(window: MythicW32*, lparam: int64, down: bool) {
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_STROKE,
+    button: if (down) 1 else 0,
+    place: place_of(lparam),
+    repeat: down && is_repeat(lparam)
+  };
+
+  if (event.place != 0) {
+    mythic_w32_push_ev(window, event);
+  }
+}
+
 fn key_pressed(window: MythicW32*, wparam: int64, lparam: int64) {
+  push_stroke(window, lparam, true);
   modifier_key(window, wparam);
   var event: MythicEvent = {
     kind: MYTHIC_EV_KEY_DOWN,
@@ -194,6 +220,7 @@ fn key_pressed(window: MythicW32*, wparam: int64, lparam: int64) {
 
 // true when Windows must not see the release. it would open the system menu and take the next keys
 fn key_released(window: MythicW32*, wparam: int64, lparam: int64) -> bool {
+  push_stroke(window, lparam, false);
   modifier_key(window, wparam);
   var event: MythicEvent = {
     kind: MYTHIC_EV_KEY_UP,

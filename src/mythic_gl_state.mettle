@@ -80,7 +80,9 @@ export struct MythicGlBig {
 
 export struct MythicGlImg {
   tex: uint32;
-  gen: int32;
+  gen: int32;    // of the image when it was last uploaded
+  w: int32;
+  h: int32;
 }
 
 export struct MythicGlPathEnt {

@@ -132,6 +132,7 @@ export const MYTHIC_TEXT_TABULAR: int32 = 4;
 export const MYTHIC_IMAGE_STRETCH: int32 = 0;
 export const MYTHIC_IMAGE_INSIDE: int32 = 1;
 export const MYTHIC_IMAGE_COVER: int32 = 2;
+export const MYTHIC_IMAGE_WHOLE: int32 = 3;
 export const MYTHIC_FONT_REGULAR: int32 = 0;
 export const MYTHIC_FONT_MEDIUM: int32 = 1;
 export const MYTHIC_FONT_SEMIBOLD: int32 = 2;
@@ -168,7 +169,8 @@ export const MYTHIC_CMD_SHADOW: int32 = 3;
 export const MYTHIC_CMD_GRADIENT: int32 = 4;
 // bbox in rect, text color, a size_px, b darken 0 or 1, res font id, first,count glyphs
 export const MYTHIC_CMD_GLYPHS: int32 = 5;
-// dest in rect with radii, tint color, a opacity, uv (b, c) to (d, e), res image id
+// dest in rect with radii, tint color, a opacity, uv (b, c) to (d, e), res image id, count 1 for
+// sharp pixels
 export const MYTHIC_CMD_IMAGE: int32 = 6;
 // bbox in rect, fill color, first,count points
 export const MYTHIC_CMD_PATH_FILL: int32 = 7;
@@ -228,6 +230,7 @@ export struct MythicEvent {
   scale: float32;                         // SCALE
   time_us: int64;
   pad: bool;                              // the key is on the number pad
+  place: int32;                           // STROKE. see MythicStroke
 }
 
 // logical px one wheel notch scrolls
@@ -251,6 +254,7 @@ export const MYTHIC_EV_DROP: int32 = 16;        // files dropped at x, y
 export const MYTHIC_EV_DROP_MOVE: int32 = 17;   // files held over x, y
 export const MYTHIC_EV_MODS: int32 = 19;         // modifier keys changed, mods holds them now
 export const MYTHIC_EV_DROP_LEAVE: int32 = 18;  // the drag left or was given up
+export const MYTHIC_EV_STROKE: int32 = 20;       // any key went down (button 1) or up (button 0)
 export const MYTHIC_MOD_SHIFT: int32 = 1;
 export const MYTHIC_MOD_CTRL: int32 = 2;
 export const MYTHIC_MOD_ALT: int32 = 4;

@@ -1,0 +1,87 @@
+// turns the pixels of an app or another program into premultiplied 0xAARRGGBB
+import "mythic_types";
+
+// bytes in memory. X is a byte that means nothing
+export const MYTHIC_PIXELS_RGBA: int32 = 0;
+export const MYTHIC_PIXELS_BGRA: int32 = 1;
+export const MYTHIC_PIXELS_RGBX: int32 = 2;
+export const MYTHIC_PIXELS_BGRX: int32 = 3;
+
+/// a picture in memory of the app, 4 bytes for each pixel
+export struct MythicPixels {
+  data: uint8*;          // its first pixel
+  stride: int64;         // bytes from one row to the next, 0 when the rows follow each other
+  format: int32;         // MYTHIC_PIXELS_*
+  changed: MythicRectI;  // what to read, all of it when w is 0
+}
+
+const RED_BLUE: uint32 = 0x00FF00FF;
+const ALPHA: uint32 = 0xFF000000;
+const TWO_GREENS: uint64 = 0xFF00FF00FF00FF00;
+const TWO_LOW: uint64 = 0x000000FF000000FF;
+const TWO_ALPHAS: uint64 = 0xFF000000FF000000;
+
+fn swap_red_blue(pixel: uint32) -> uint32 {
+  var both: uint32 = pixel & RED_BLUE;
+
+  return (pixel & ~RED_BLUE) | (both >> (uint32)16) | (both << (uint32)16);
+}
+
+fn premultiply(pixel: uint32) -> uint32 {
+  var alpha: uint32 = pixel >> (uint32)24;
+  var red: uint32 = (((pixel >> (uint32)16) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+  var green: uint32 = (((pixel >> (uint32)8) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+  var blue: uint32 = ((pixel & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+
+  return (alpha << (uint32)24) | (red << (uint32)16) | (green << (uint32)8) | blue;
+}
+
+fn read_clear_row(out: uint32*, from: uint32*, count: int64, swaps: bool) {
+  for i: int64 in 0..count {
+    var pixel: uint32 = from[i];
+
+    if (swaps) {
+      pixel = swap_red_blue(pixel);
+    }
+
+    if ((pixel & ALPHA) != ALPHA) {
+      pixel = premultiply(pixel);
+    }
+
+    out[i] = pixel;
+  }
+}
+
+fn read_solid_row(out: uint32*, from: uint32*, count: int64, swaps: bool) {
+  var two_out: uint64* = (uint64*)out;
+  var two_from: uint64* = (uint64*)from;
+  var pairs: int64 = count / 2;
+
+  if (swaps) {
+    for i: int64 in 0..pairs {
+      var two: uint64 = two_from[i];
+      two_out[i] = (two & TWO_GREENS) | ((two >> (uint64)16) & TWO_LOW)
+          | ((two & TWO_LOW) << (uint64)16) | TWO_ALPHAS;
+    }
+  } else {
+    for i: int64 in 0..pairs {
+      two_out[i] = two_from[i] | TWO_ALPHAS;
+    }
+  }
+
+  if (count % 2 != 0) {
+    var pixel: uint32 = from[count - 1];
+    out[count - 1] = (if (swaps) swap_red_blue(pixel) else pixel) | ALPHA;
+  }
+}
+
+/// reads count pixels of a format from bytes
+export fn mythic_pixels_read_row(out: uint32*, bytes: uint8*, count: int64, format: int32) {
+  var swaps: bool = format == MYTHIC_PIXELS_RGBA || format == MYTHIC_PIXELS_RGBX;
+
+  if (format == MYTHIC_PIXELS_RGBX || format == MYTHIC_PIXELS_BGRX) {
+    read_solid_row(out, (uint32*)bytes, count, swaps);
+  } else {
+    read_clear_row(out, (uint32*)bytes, count, swaps);
+  }
+}

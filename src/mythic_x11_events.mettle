@@ -4,6 +4,7 @@ import "mythic_types";
 import "mythic_x11_state";
 import "mythic_x11_wire";
 import "mythic_x11_keymap";
+import "mythic_x11_places";
 import "mythic_x11_clipboard";
 import "mythic_x11_drop";
 import "mythic_x11_touchpad";
@@ -89,8 +90,22 @@ fn pointer_event(packet: uint8*, kind: int32) -> MythicEvent {
   return event;
 }
 
+fn push_stroke(x11: MythicX11*, packet: uint8*, down: bool, repeat: bool) {
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_STROKE,
+    button: if (down) 1 else 0,
+    place: mythic_x11_place_of((int32)mythic_x11_rd8(packet, 1)),
+    repeat: repeat
+  };
+
+  if (event.place != 0) {
+    mythic_x11_push_ev(x11, event);
+  }
+}
+
 fn key_pressed(x11: MythicX11*, packet: uint8*) {
   var repeat: bool = mythic_x11_keymap_track_key(x11, mythic_x11_rd8(packet, 1), true);
+  push_stroke(x11, packet, true, repeat);
 
   if (!repeat) {
     mythic_x11_keymap_modifier_key(x11, packet, true);
@@ -117,6 +132,7 @@ fn take_repeat(x11: MythicX11*, packet: uint8*) -> bool {
 
   var taken: uint8[32];
   mythic_x11_rq_pop(x11, &taken[0]);
+  push_stroke(x11, &taken[0], true, true);
   mythic_x11_keymap_key_press(x11, &taken[0], true);
 
   return true;
@@ -127,6 +143,7 @@ fn key_released(x11: MythicX11*, packet: uint8*) {
     return;
   }
 
+  push_stroke(x11, packet, false, false);
   var key_code: int64 = mythic_x11_rd8(packet, 1);
   var state: int64 = mythic_x11_rd16(packet, 28);
   mythic_x11_keymap_track_key(x11, key_code, false);

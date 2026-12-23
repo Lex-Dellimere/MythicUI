@@ -1,0 +1,99 @@
+// images at half their size and less, for drawing them small
+import "mythic_types";
+import "mythic_base";
+import "mythic_image";
+
+export const MYTHIC_IMAGE_LEVELS: int32 = 12;
+const RED_BLUE: uint32 = 0x00FF00FF;
+const ROUNDING: uint32 = 0x00020002;
+
+fn mean_of(first: uint32, second: uint32, third: uint32, fourth: uint32) -> uint32 {
+  var low: uint32 = (first & RED_BLUE) + (second & RED_BLUE) + (third & RED_BLUE)
+      + (fourth & RED_BLUE);
+  var high: uint32 = ((first >> (uint32)8) & RED_BLUE) + ((second >> (uint32)8) & RED_BLUE)
+      + ((third >> (uint32)8) & RED_BLUE) + ((fourth >> (uint32)8) & RED_BLUE);
+  low = ((low + ROUNDING) >> (uint32)2) & RED_BLUE;
+  high = ((high + ROUNDING) >> (uint32)2) & RED_BLUE;
+
+  return low | (high << (uint32)8);
+}
+
+// writes one row of half from two rows of image. an odd last row or column counts twice
+fn halve_row(image: MythicImage*, half: MythicImage*, row: int32, from: int32, to: int32) {
+  var width: int64 = (int64)image->w;
+  var up: uint32* = image->px + (int64)row * 2 * width;
+  var down: uint32* = if (row * 2 + 1 < image->h) up + width else up;
+  var out: uint32* = half->px + (int64)row * (int64)half->w;
+
+  for column: int64 in (int64)from..(int64)to {
+    var left: int64 = column * 2;
+    var right: int64 = if (left + 1 < width) left + 1 else left;
+    out[column] = mean_of(up[left], up[right], down[left], down[right]);
+  }
+}
+
+const HALF_BLOCK: int32 = 8;
+
+// a block of image is a quarter of one of half
+fn halve_block(image: MythicImage*, half: MythicImage*, block_column: int32, block_row: int32) {
+  var from: int32 = block_column * HALF_BLOCK;
+  var to: int32 = mythic_mini(from + HALF_BLOCK, half->w);
+  var top: int32 = block_row * HALF_BLOCK;
+
+  for row: int32 in top..mythic_mini(top + HALF_BLOCK, half->h) {
+    halve_row(image, half, row, from, to);
+  }
+
+  half->marks[block_row / 2 * half->blocks_x + block_column / 2] = image->gen;
+}
+
+fn update_half(image: MythicImage*) {
+  var made: bool = image->half == 0;
+
+  if (made) {
+    image->half = new MythicImage;
+    mythic_image_alloc(image->half, (image->w + 1) / 2, (image->h + 1) / 2);
+  }
+
+  var half: MythicImage* = image->half;
+
+  if (!made && half->gen == image->gen) {
+    return;
+  }
+
+  for row: int32 in 0..image->blocks_y {
+    for column: int32 in 0..image->blocks_x {
+      if (made || mythic_image_changed(image, column, row, half->gen)) {
+        halve_block(image, half, column, row);
+      }
+    }
+  }
+
+  half->gen = image->gen;
+}
+
+/// how often an image is halved before one px of the screen covers less than two of its own
+export fn mythic_image_level(image: MythicImage*, step: float32) -> int32 {
+  var level: int32 = 0;
+  var left: float32 = step;
+
+  while (left >= 2.0 && level + 1 < MYTHIC_IMAGE_LEVELS && (image->w >> level) > 1
+      && (image->h >> level) > 1) {
+    left = left / 2.0;
+    level = level + 1;
+  }
+
+  return level;
+}
+
+/// the image halved level times
+export fn mythic_image_at(image: MythicImage*, level: int32) -> MythicImage* {
+  var out: MythicImage* = image;
+
+  for i: int32 in 0..level {
+    update_half(out);
+    out = out->half;
+  }
+
+  return out;
+}

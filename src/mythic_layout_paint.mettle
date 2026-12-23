@@ -6,34 +6,49 @@ import "mythic_ctx";
 import "mythic_paint";
 import "mythic_paint_runs";
 import "mythic_dl";
+import "mythic_image_fit";
+
+// the part of an image that fills rect, in shares of its size
+fn covering_part(rect: MythicRect, image: MythicImage*) -> MythicRect {
+  var across: float32 = rect.w / (float32)image->w;
+  var down: float32 = rect.h / (float32)image->h;
+  var factor: float32 = mythic_maxf(across, down);
+  var part: MythicRect = { w: across / factor, h: down / factor };
+  part.x = (1.0 - part.w) / 2.0;
+  part.y = (1.0 - part.h) / 2.0;
+
+  return part;
+}
 
 fn paint_image(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
   var rect: MythicRect = mythic_paint_dev_rect(painter, node->rect);
-  var part: MythicRect = { w: 1.0, h: 1.0 };
-  var img: MythicImage* = mythic_images_get(ui->images, node->image);
+  var image: MythicImage* = mythic_images_get(ui->images, node->image);
+  var fit: int32 = node->image_fit;
+  var radius: MythicCorners = node->box.radius;
+  var alpha: float32 = painter->opacity;
 
-  if (img != 0 && img->px != 0 && rect.w > 0.0 && rect.h > 0.0) {
-    var across: float32 = rect.w / (float32)img->w;
-    var down: float32 = rect.h / (float32)img->h;
-
-    if (node->image_fit == MYTHIC_IMAGE_INSIDE) {
-      var size: float32 = mythic_minf(across, down);
-      var width: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->w * size));
-      var height: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->h * size));
-      rect.x = rect.x + mythic_floorf((rect.w - width) / 2.0);
-      rect.y = rect.y + mythic_floorf((rect.h - height) / 2.0);
-      rect.w = width;
-      rect.h = height;
-    } else if (node->image_fit == MYTHIC_IMAGE_COVER) {
-      var size: float32 = mythic_maxf(across, down);
-      part.w = across / size;
-      part.h = down / size;
-      part.x = (1.0 - part.w) / 2.0;
-      part.y = (1.0 - part.h) / 2.0;
-    }
+  if (image == 0 || image->px == 0 || rect.w <= 0.0 || rect.h <= 0.0) {
+    return;
   }
 
-  mythic_dl_image_part(painter->dl, rect, node->box.radius, node->image, painter->opacity, part);
+  if (fit == MYTHIC_IMAGE_COVER) {
+    var part: MythicRect = covering_part(rect, image);
+    mythic_dl_image_part(painter->dl, rect, radius, node->image, alpha, part);
+
+    return;
+  }
+
+  var place: MythicImagePlace = { rect: rect };
+
+  if (fit == MYTHIC_IMAGE_INSIDE || fit == MYTHIC_IMAGE_WHOLE) {
+    place = mythic_image_place(rect, image->w, image->h, fit);
+  }
+
+  if (place.sharp) {
+    mythic_dl_image_sharp(painter->dl, place.rect, radius, node->image, alpha);
+  } else {
+    mythic_dl_image(painter->dl, place.rect, radius, node->image, alpha);
+  }
 }
 
 fn paint_box(painter: MythicPainter*, node: MythicNode*) {

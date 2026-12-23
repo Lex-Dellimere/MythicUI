@@ -611,7 +611,63 @@ fn mythic_image_fit(
 fn mythic_picture_read(data: uint8*, len: int64, out_width: int32*, out_height: int32*) -> uint8*
 ```
 
-`mythic_image_load` opens a PNG or JPEG file and returns an ID, or -1 when it cannot be read. `mythic_image_create` copies `pixel_width` by `pixel_height` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` stretches it over the box. `mythic_image_fit` keeps its proportions: `MYTHIC_IMAGE_INSIDE` shows all of it, and `MYTHIC_IMAGE_COVER` fills the box and cuts off the rest. `mythic_image_free` gives the memory back, and the ID must not be used after that. `mythic_picture_read` only turns the bytes of a file into pixels, for your app to free, and may run on another thread.
+`mythic_image_load` opens a PNG or JPEG file and returns an ID, or -1 when it cannot be read. `mythic_image_create` copies `pixel_width` by `pixel_height` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` stretches it over the box. `mythic_image_fit` keeps its proportions: `MYTHIC_IMAGE_INSIDE` shows all of it, `MYTHIC_IMAGE_COVER` fills the box and cuts off the rest, and `MYTHIC_IMAGE_WHOLE` is like `INSIDE` but enlarges only by whole factors, with sharp pixels. `mythic_image_free` gives the memory back, and the ID must not be used after that. `mythic_picture_read` only turns the bytes of a file into pixels, for your app to free, and may run on another thread.
+
+## Pictures of another program
+
+```mettle
+fn mythic_image_write(ui: MythicUi*, image: int32, pixels: MythicPixels) -> bool
+fn mythic_image_resize(
+  ui: MythicUi*,
+  image: int32,
+  pixel_width: int32,
+  pixel_height: int32
+) -> bool
+fn mythic_screen(
+  ui: MythicUi*,
+  label: string,
+  image: int32,
+  options: MythicScreenOpts
+) -> MythicScreen
+```
+
+These show what a game or an emulator draws. Make an image of its size with `mythic_image_create`, with `0` for the bytes, and call `mythic_image_write` in the frame function whenever there is something new. It reads from memory of your app, which may be shared with the other program, and reads it only during the call. `MythicPixels` has these fields:
+
+- `data` points to the first pixel of the whole picture, also when only a part changed.
+- `stride` is the number of bytes from one row to the next, or 0 when the rows follow each other.
+- `format` is `MYTHIC_PIXELS_RGBA`, `MYTHIC_PIXELS_BGRA`, `MYTHIC_PIXELS_RGBX` or `MYTHIC_PIXELS_BGRX`, in the order of the bytes. X is a byte without meaning, and these two are read fastest.
+- `changed` is the part to read, in pixels of the picture, or empty for all of it.
+
+Only the blocks of 16 by 16 pixels that the part touches are uploaded and drawn again. Call it once for each part. The frame function may run three times for one frame, so remember that a part is written. The other program wakes the window with `mythic_wake` or through a handle for `mythic_watch`.
+
+`mythic_screen` shows the image in its proportions. With `whole` it grows only by whole factors and its pixels stay sharp. `background` colors the space beside it. A click gives the view the keyboard, with Tab, Enter and the arrow keys. The result has these fields:
+
+- `over` is true while the pointer is on the picture, and `x` and `y` are the pixel under it. Beside the picture they are the nearest one, which is what a drag needs.
+- `wheel` is the wheel over the view, as from `mythic_wheel_take`.
+- `focused` tells that what is typed is for the picture. When it turns false, release the keys that are still down.
+- `rect` is the place of the picture in the window.
+
+```mettle
+if (app->frame_ready) {
+  app->frame_ready = false;
+  mythic_image_write(ui, app->image, { data: app->shared, format: MYTHIC_PIXELS_BGRX });
+}
+
+var screen: MythicScreen = mythic_screen(ui, "##game", app->image, { whole: true });
+
+if (screen.over && ui->in.mouse_pressed[1]) {
+  send_button(app, 1, screen.x, screen.y);
+}
+
+if (screen.focused) {
+  for i: int64 in 0..ui->in.strokes.len {
+    var stroke: MythicStroke = ui->in.strokes.data[i];
+    send_key(app, stroke.place, stroke.down);
+  }
+}
+```
+
+`ui->in.strokes` lists every key that went down or up since the last frame, Shift and the other modifiers too. `place` tells where the key is and not what it types. It is the scan code of a PC keyboard in set 1, with `0xE000` added for the keys that came later, so the left Ctrl is `0x1D` and the right one `0xE01D`. `repeat` is true while a key is held. For text and shortcuts use `ui->in.keys` and `mythic_take_text`.
 
 ## Fonts
 

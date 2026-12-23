@@ -49,7 +49,6 @@ fn clip_hash(dl: MythicDrawList*, ci: int32) -> uint64 {
 // seed is the clip's hash. clip and first are places in a list, which move when something is added
 // before them, so they stay out
 fn cmd_hash(
-  renderer: MythicRenderer*,
   dl: MythicDrawList*,
   command: MythicCmd*,
   seed: uint64
@@ -62,14 +61,6 @@ fn cmd_hash(
   for i: int32 in 1..9 {
     hash = (hash ^ words[i]) * (uint64)0x9E3779B97F4A7C15;
     hash = hash ^ (hash >> (uint64)29);
-  }
-
-  if (command->kind == MYTHIC_CMD_IMAGE) {
-    var im: MythicImage* = mythic_images_get(renderer->images, command->res);
-
-    if (im != 0) {
-      hash = hmix(hash, (uint64)im->gen * (uint64)0x100000001 + (uint64)(int64)command->res);
-    }
   }
 
   if (command->kind == MYTHIC_CMD_GLYPHS && command->count > 0) {
@@ -170,6 +161,100 @@ fn hash_tiles(renderer: MythicRenderer*, pixels: MythicRectI, hash: uint64) {
   }
 }
 
+// a freed image counts as none
+fn image_of(renderer: MythicRenderer*, command: MythicCmd*) -> MythicImage* {
+  var none: MythicImage* = (MythicImage*)0;
+
+  if (command->kind != MYTHIC_CMD_IMAGE || command->w <= 0.0 || command->h <= 0.0) {
+    return none;
+  }
+
+  var image: MythicImage* = mythic_images_get(renderer->images, command->res);
+
+  return if (image != 0 && image->px != 0) image else none;
+}
+
+// blocks of the image, all inclusive, that show in the px [from, to) of the screen along one axis.
+// place and size are the image on the screen, first and end the part of it that is drawn
+fn blocks_along(
+  from: float32,
+  to: float32,
+  place: float32,
+  size: float32,
+  first: float32,
+  end: float32,
+  image_size: int32
+) -> MythicRectI {
+  var step: float32 = (end - first) * (float32)image_size / size;
+  var reach: float32 = 1.5 * mythic_maxf(1.0, step);    // px that smoothing mixes in
+  var start: float32 = first * (float32)image_size;
+  var low: int32 = mythic_px_ifloor(start + (from - place) * step - reach);
+  var high: int32 = mythic_px_iceil(start + (to - place) * step + reach);
+  var blocks: MythicRectI = {
+    x: mythic_clampi(low, 0, image_size - 1) / MYTHIC_IMAGE_BLOCK,
+    w: mythic_clampi(high, 0, image_size - 1) / MYTHIC_IMAGE_BLOCK
+  };
+
+  return blocks;
+}
+
+// mixes the last changes of the part of an image that a tile shows into hash
+fn hash_image_part(
+  command: MythicCmd*,
+  image: MythicImage*,
+  tile_column: int32,
+  tile_row: int32,
+  hash: uint64
+) -> uint64 {
+  var left: float32 = (float32)(tile_column * MYTHIC_TILE);
+  var top: float32 = (float32)(tile_row * MYTHIC_TILE);
+  var size: float32 = (float32)MYTHIC_TILE;
+  var columns: MythicRectI = blocks_along(
+    left,
+    left + size,
+    command->x,
+    command->w,
+    command->b,
+    command->d,
+    image->w
+  );
+  var rows: MythicRectI = blocks_along(
+    top,
+    top + size,
+    command->y,
+    command->h,
+    command->c,
+    command->e,
+    image->h
+  );
+  var mixed: uint64 = hash;
+
+  for row: int32 in rows.x..rows.w + 1 {
+    for column: int32 in columns.x..columns.w + 1 {
+      mixed = hmix(mixed, (uint64)(uint32)image->marks[row * image->blocks_x + column]);
+    }
+  }
+
+  return mixed;
+}
+
+fn hash_image_tiles(
+  renderer: MythicRenderer*,
+  pixels: MythicRectI,
+  command: MythicCmd*,
+  image: MythicImage*,
+  hash: uint64
+) {
+  var tiles: MythicRectI = tiles_of(pixels);
+
+  for tile_row: int32 in tiles.y..tiles.h + 1 {
+    for tile_column: int32 in tiles.x..tiles.w + 1 {
+      var tile_hash: uint64* = renderer->hash_b + (int64)(tile_row * renderer->tw + tile_column);
+      *tile_hash = hash_image_part(command, image, tile_column, tile_row, hmix(*tile_hash, hash));
+    }
+  }
+}
+
 fn note_boxes(renderer: MythicRenderer*, dl: MythicDrawList*) {
   var clip: int32 = -1;
   var clip_pixels: MythicRectI;
@@ -258,8 +343,17 @@ fn hash_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
       seed = clip_hash(dl, clip);
     }
 
-    if (pixels.x < pixels.w && pixels.y < pixels.h) {
-      hash_tiles(renderer, pixels, cmd_hash(renderer, dl, command, seed));
+    if (pixels.x >= pixels.w || pixels.y >= pixels.h) {
+      continue;
+    }
+
+    var hash: uint64 = cmd_hash(dl, command, seed);
+    var image: MythicImage* = image_of(renderer, command);
+
+    if (image != 0) {
+      hash_image_tiles(renderer, pixels, command, image, hash);
+    } else {
+      hash_tiles(renderer, pixels, hash);
     }
   }
 }

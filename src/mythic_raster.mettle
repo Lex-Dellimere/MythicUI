@@ -5,6 +5,7 @@ import "mythic_raster_shadow";
 import "mythic_raster_renderer";
 import "mythic_raster_pixels";
 import "mythic_raster_shapes";
+import "mythic_raster_images";
 import "mythic_raster_shadows";
 import "mythic_raster_lines";
 import "mythic_raster_glyphs";

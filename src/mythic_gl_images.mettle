@@ -1,0 +1,150 @@
+// images as textures, of which only the changed blocks are uploaded again
+import "std/mem";
+import "glint/glint";
+import "mythic_types";
+import "mythic_image";
+import "mythic_image_halves";
+import "mythic_gl_state";
+import "mythic_gl_quads";
+
+// textures of images the app freed
+export fn mythic_gl_drop_freed(renderer: MythicGLRenderer*) {
+  for i: int64 in 0..renderer->imgs.len {
+    var stored: MythicGlImg* = &renderer->imgs.data[i];
+    var image: MythicImage* = mythic_images_get(renderer->images, (int32)i / MYTHIC_IMAGE_LEVELS);
+
+    if (stored->tex == (uint32)0 || (image != 0 && image->px != 0)) {
+      continue;
+    }
+
+    glDeleteTextures(1, &stored->tex);
+    stored->tex = (uint32)0;
+  }
+}
+
+// uploads blocks [from, to) of the rows of blocks [top, bottom) into the bound texture
+fn upload_blocks(image: MythicImage*, from: int32, to: int32, top: int32, bottom: int32) {
+  var left: int32 = from * MYTHIC_IMAGE_BLOCK;
+  var up: int32 = top * MYTHIC_IMAGE_BLOCK;
+  glTexSubImage2D(
+    GL_TEXTURE_2D,
+    0,
+    left,
+    up,
+    mythic_mini(to * MYTHIC_IMAGE_BLOCK, image->w) - left,
+    mythic_mini(bottom * MYTHIC_IMAGE_BLOCK, image->h) - up,
+    GL_BGRA,
+    GL_UNSIGNED_BYTE,
+    (rawptr)(image->px + (int64)up * (int64)image->w + (int64)left)
+  );
+}
+
+// first block from column on that changed after gen, or did not when changed is false
+fn next_block(
+  image: MythicImage*,
+  block_row: int32,
+  column: int32,
+  gen: int32,
+  changed: bool
+) -> int32 {
+  var at: int32 = column;
+
+  while (at < image->blocks_x && mythic_image_changed(image, at, block_row, gen) != changed) {
+    at = at + 1;
+  }
+
+  return at;
+}
+
+fn upload_changes(image: MythicImage*, gen: int32) {
+  var width: int32 = image->blocks_x;
+  var row: int32 = 0;
+
+  while (row < image->blocks_y) {
+    var top: int32 = row;
+
+    // rows that changed from end to end go in one piece
+    while (row < image->blocks_y && next_block(image, row, 0, gen, false) == width) {
+      row = row + 1;
+    }
+
+    if (row > top) {
+      upload_blocks(image, 0, width, top, row);
+      continue;
+    }
+
+    var from: int32 = next_block(image, row, 0, gen, true);
+
+    while (from < width) {
+      var to: int32 = next_block(image, row, from, gen, false);
+      upload_blocks(image, from, to, row, row + 1);
+      from = next_block(image, row, to, gen, true);
+    }
+
+    row = row + 1;
+  }
+}
+
+fn upload_whole(image: MythicImage*) {
+  glTexImage2D(
+    GL_TEXTURE_2D,
+    0,
+    (int32)GL_RGBA8,
+    image->w,
+    image->h,
+    0,
+    GL_BGRA,
+    GL_UNSIGNED_BYTE,
+    (rawptr)image->px
+  );
+}
+
+fn stored_image(renderer: MythicGLRenderer*, id: int32, level: int32) -> MythicGlImg* {
+  var empty: MythicGlImg;
+  var at: int64 = (int64)id * (int64)MYTHIC_IMAGE_LEVELS + (int64)level;
+
+  while (renderer->imgs.len <= at) {
+    mythic_vec_push<MythicGlImg>(&renderer->imgs, empty);
+  }
+
+  return &renderer->imgs.data[at];
+}
+
+/// the texture of image id halved level times, which is image, with its latest pixels
+export fn mythic_gl_image_tex(
+  renderer: MythicGLRenderer*,
+  id: int32,
+  level: int32,
+  image: MythicImage*
+) -> uint32 {
+  var stored: MythicGlImg* = stored_image(renderer, id, level);
+  var made: bool = stored->tex == (uint32)0;
+
+  if (!made && stored->gen == image->gen) {
+    return stored->tex;
+  }
+
+  glActiveTexture(GL_TEXTURE0 + (uint32)2);
+
+  if (made) {
+    stored->tex = mythic_gl_tex_new(GL_TEXTURE_2D);
+  } else {
+    glBindTexture(GL_TEXTURE_2D, stored->tex);
+  }
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, image->w);
+
+  if (made || stored->w != image->w || stored->h != image->h) {
+    upload_whole(image);
+  } else {
+    upload_changes(image, stored->gen);
+  }
+
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  stored->gen = image->gen;
+  stored->w = image->w;
+  stored->h = image->h;
+
+  return stored->tex;
+}

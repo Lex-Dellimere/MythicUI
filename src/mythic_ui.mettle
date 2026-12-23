@@ -90,6 +90,13 @@ export struct MythicKeyEvent {
   pad: bool;             // on the number pad
 }
 
+/// a key that went down or up, Shift and the other modifiers too
+export struct MythicStroke {
+  place: int32;          // of the key on the keyboard, whatever it types: scan code of a PC (set 1)
+  down: bool;
+  repeat: bool;          // it is held
+}
+
 export struct MythicInput {
   mouse: MythicVec2;     // logical px
   mouse_down: bool[4];   // index = MythicEvent.button
@@ -99,6 +106,7 @@ export struct MythicInput {
   wheel_px: MythicVec2;  // touchpad deltas in logical px, applied unsmoothed
   mods: int32;
   keys: MythicVec<MythicKeyEvent>;
+  strokes: MythicVec<MythicStroke>;
   text: MythicVec<uint32>;
   mouse_inside: bool;
   key_downs: int32;      // key presses fed this frame, including ones a widget consumed

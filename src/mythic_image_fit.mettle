@@ -1,0 +1,46 @@
+// where an image goes in a box of another shape
+import "mythic_types";
+import "mythic_base";
+
+export struct MythicImagePlace {
+  rect: MythicRect;    // device px, on whole ones
+  sharp: bool;         // each px of the image is a square of whole px
+}
+
+fn in_middle(room: MythicRect, width: float32, height: float32) -> MythicRect {
+  var rect: MythicRect = {
+    x: room.x + mythic_floorf((room.w - width) / 2.0),
+    y: room.y + mythic_floorf((room.h - height) / 2.0),
+    w: width,
+    h: height
+  };
+
+  return rect;
+}
+
+/// the place of a whole image in room, in device px. fit is MYTHIC_IMAGE_WHOLE for whole factors
+/// where the image is smaller than room, and else it gets as large as fits
+export fn mythic_image_place(
+  room: MythicRect,
+  image_width: int32,
+  image_height: int32,
+  fit: int32
+) -> MythicImagePlace {
+  var width: float32 = (float32)image_width;
+  var height: float32 = (float32)image_height;
+  var factor: float32 = mythic_minf(room.w / width, room.h / height);
+  var place: MythicImagePlace;
+  place.sharp = fit == MYTHIC_IMAGE_WHOLE && factor >= 1.0;
+
+  if (place.sharp) {
+    factor = mythic_floorf(factor);
+  }
+
+  place.rect = in_middle(
+    room,
+    mythic_maxf(1.0, mythic_roundf(width * factor)),
+    mythic_maxf(1.0, mythic_roundf(height * factor))
+  );
+
+  return place;
+}

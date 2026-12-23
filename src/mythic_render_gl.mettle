@@ -11,6 +11,7 @@ import "mythic_gl_state";
 import "mythic_gl_quads";
 import "mythic_gl_program";
 import "mythic_gl_atlas";
+import "mythic_gl_images";
 import "mythic_gl_paths";
 import "mythic_gl_commands";
 import "mythic_gl_groups";

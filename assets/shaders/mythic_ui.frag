@@ -10,7 +10,7 @@
 // 3 SHADOW  | shape (1/4 px grid) | radii         | sigma
 // 4 GRAD    | shape               | radii         | x0 y0 dx/l2 dy/l2    |      (colors premultiplied)
 // 5 GLYPH   | atlas dx dy page darken
-// 6 IMAGE   | shape               | radii         | ix iy isx isy        | opacity
+// 6 IMAGE   | shape               | radii         | ix iy isx isy        | opacity sharp
 // 7 PATH    | sprite dx dy        (u_paths, the sprite atlas)
 // 8 PATH    | band dx dy          (u_image, the band texture of an oversized path)
 // 9 GROUP   | opacity             (u_image, a picture as large as the window)
@@ -175,8 +175,12 @@ ivec4 gradient_px(vec2 p) {
   return ivec4(a, clamp(v.y, 0, a), clamp(v.z, 0, a), clamp(v.w, 0, a));
 }
 
-ivec4 image_px(vec2 p) {     // bilinear, edge clamped, premultiplied (shade_px)
+ivec4 image_px(vec2 p) {     // bilinear or sharp, edge clamped, premultiplied (sample_row)
   ivec2 sz = textureSize(u_image, 0);
+  if (v_d.y > 0.5) {
+    ivec2 q = ivec2(floor(v_c.xy + (p + 0.5) * v_c.zw));
+    return texel_argb(clamp(q, ivec2(0), sz - 1));
+  }
   float sx = v_c.x + (p.x + 0.5) * v_c.z - 0.5;
   float sy = v_c.y + (p.y + 0.5) * v_c.w - 0.5;
   float fx0 = floor(sx);

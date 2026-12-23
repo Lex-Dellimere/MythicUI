@@ -244,6 +244,24 @@ export fn mythic_dl_gradient(
   command->d = p1.y;
 }
 
+fn image_cmd(
+  dl: MythicDrawList*,
+  rect: MythicRect,
+  radii: MythicCorners,
+  image: int32,
+  opacity: float32
+) -> MythicCmd* {
+  var command: MythicCmd* = mythic_dl_cmd(dl, MYTHIC_CMD_IMAGE);
+  set_shape(command, rect, radii);
+  command->color = 0xFFFFFFFF;
+  command->a = opacity;
+  command->d = 1.0;
+  command->e = 1.0;
+  command->res = image;
+
+  return command;
+}
+
 export fn mythic_dl_image(
   dl: MythicDrawList*,
   rect: MythicRect,
@@ -251,7 +269,18 @@ export fn mythic_dl_image(
   image: int32,
   opacity: float32
 ) {
-  mythic_dl_image_part(dl, rect, radii, image, opacity, { w: 1.0, h: 1.0 });
+  image_cmd(dl, rect, radii, image, opacity);
+}
+
+/// each pixel of the screen takes one of the image, for a rect some whole number of times as large
+export fn mythic_dl_image_sharp(
+  dl: MythicDrawList*,
+  rect: MythicRect,
+  radii: MythicCorners,
+  image: int32,
+  opacity: float32
+) {
+  image_cmd(dl, rect, radii, image, opacity)->count = 1;
 }
 
 /// part is what to show of the image, in shares of its width and height
@@ -263,15 +292,11 @@ export fn mythic_dl_image_part(
   opacity: float32,
   part: MythicRect
 ) {
-  var command: MythicCmd* = mythic_dl_cmd(dl, MYTHIC_CMD_IMAGE);
-  set_shape(command, rect, radii);
-  command->color = 0xFFFFFFFF;
-  command->a = opacity;
+  var command: MythicCmd* = image_cmd(dl, rect, radii, image, opacity);
   command->b = part.x;
   command->c = part.y;
   command->d = part.x + part.w;
   command->e = part.y + part.h;
-  command->res = image;
 }
 
 fn path_cmd(

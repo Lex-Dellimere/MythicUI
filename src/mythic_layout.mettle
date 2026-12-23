@@ -229,8 +229,8 @@ export fn mythic_image(
   mythic_image_fit(ui, image, width, height, radius, MYTHIC_IMAGE_STRETCH);
 }
 
-/// keeps the image's proportions: MYTHIC_IMAGE_INSIDE shows all of it in the middle of the box,
-/// MYTHIC_IMAGE_COVER fills the box and cuts off what stands over
+/// fit is MYTHIC_IMAGE_*. INSIDE shows the whole image and COVER fills the box, both in the
+/// image's proportions. WHOLE is INSIDE that enlarges only by whole factors, with sharp pixels
 export fn mythic_image_fit(
   ui: MythicUi*,
   image: int32,

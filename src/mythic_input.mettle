@@ -16,6 +16,7 @@ export fn mythic_ctx_input_begin(ui: MythicUi*) {
   ui->in.wheel_px.x = 0.0;
   ui->in.wheel_px.y = 0.0;
   mythic_vec_clear<MythicKeyEvent>(&ui->in.keys);
+  mythic_vec_clear<MythicStroke>(&ui->in.strokes);
   mythic_vec_clear<uint32>(&ui->in.text);
   ui->in.key_downs = 0;
   ui->in.moved = false;
@@ -378,6 +379,11 @@ export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
 
     case MYTHIC_EV_MODS: {
       ui->in.mods = ev->mods;
+    }
+
+    case MYTHIC_EV_STROKE: {
+      var stroke: MythicStroke = { place: ev->place, down: ev->button == 1, repeat: ev->repeat };
+      mythic_vec_push<MythicStroke>(&ui->in.strokes, stroke);
     }
 
     default: {

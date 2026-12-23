@@ -7,10 +7,12 @@ import "mythic_ttf";
 import "mythic_fonts";
 import "mythic_glyph";
 import "mythic_image";
+import "mythic_image_halves";
 import "mythic_raster";
 import "mythic_gl_state";
 import "mythic_gl_quads";
 import "mythic_gl_atlas";
+import "mythic_gl_images";
 import "mythic_gl_paths";
 import "mythic_raster_pixels";
 
@@ -389,6 +391,7 @@ fn emit_image(
   inst->c2 = step.x;
   inst->c3 = step.y;
   inst->d0 = mythic_px_clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
+  inst->d1 = (float32)command->count;
 }
 
 fn emit_cmd(renderer: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, reg: MythicRectI) {

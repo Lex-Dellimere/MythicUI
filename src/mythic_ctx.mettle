@@ -51,6 +51,7 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   mythic_vec_free<MythicFocusEnt>(&ui->focus_a);
   mythic_vec_free<MythicFocusEnt>(&ui->focus_b);
   mythic_vec_free<MythicKeyEvent>(&ui->in.keys);
+  mythic_vec_free<MythicStroke>(&ui->in.strokes);
   mythic_vec_free<uint32>(&ui->in.text);
   mythic_map_free<MythicWState>(&ui->states);
   mythic_map_free<MythicNumberState>(&ui->numbers);
@@ -209,6 +210,7 @@ export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
     }
 
     mythic_vec_clear<MythicKeyEvent>(&ui->in.keys);
+    mythic_vec_clear<MythicStroke>(&ui->in.strokes);
     mythic_vec_clear<uint32>(&ui->in.text);
     ui->in.wheel.x = 0.0;
     ui->in.wheel.y = 0.0;
@@ -701,7 +703,23 @@ export fn mythic_image_create(
 }
 
 export fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*) {
-  mythic_images_update(ui->images, image, rgba);
+  mythic_images_write(ui->images, image, { data: rgba });
+}
+
+/// reads the changed part of a picture into the image, which has the same size. pixels.data is only
+/// read during the call. false when there is no such image
+export fn mythic_image_write(ui: MythicUi*, image: int32, pixels: MythicPixels) -> bool {
+  return mythic_images_write(ui->images, image, pixels);
+}
+
+/// the image keeps its id and becomes see through
+export fn mythic_image_resize(
+  ui: MythicUi*,
+  image: int32,
+  pixel_width: int32,
+  pixel_height: int32
+) -> bool {
+  return mythic_images_resize(ui->images, image, pixel_width, pixel_height);
 }
 
 /// gives the memory back. the id must not be used again

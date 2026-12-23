@@ -1,6 +1,5 @@
-// rounded rects: coverage, fills, strokes, gradients and images
+// rounded rects: coverage, fills, strokes and gradients
 import "mythic_types";
-import "mythic_image";
 import "mythic_raster_renderer";
 import "mythic_raster_pixels";
 
@@ -491,107 +490,135 @@ export fn mythic_px_draw_stroke(fb: MythicFramebuffer, pixels: MythicRectI, comm
   );
 }
 
+/// the pixels of the screen a shape touches inside pixels, as x0 y0 x1 y1 in x y w h
+export fn mythic_px_shape_box(shape: MythicRShape*, pixels: MythicRectI) -> MythicRectI {
+  var box: MythicRectI = {
+    x: mythic_maxi(mythic_px_ifloor(shape->x0), pixels.x),
+    y: mythic_maxi(mythic_px_ifloor(shape->y0), pixels.y),
+    w: mythic_mini(mythic_px_iceil(shape->x1), pixels.w),
+    h: mythic_mini(mythic_px_iceil(shape->y1), pixels.h)
+  };
+
+  return box;
+}
+
+// lays pixels over a row where each is covered by its own share
+fn lay_edge(
+  row: uint32*,
+  shape: MythicRShape*,
+  pixel_row: int32,
+  from: int32,
+  to: int32,
+  source: uint32*,
+  opacity: float32
+) {
+  for column: int32 in from..to {
+    var cov: float32 = mythic_px_rr_cov(shape, column, pixel_row);
+    var cover: uint32 = (uint32)(int32)(cov * opacity * 256.0 + 0.5);
+
+    if (cov > 0.0 && cover > (uint32)0) {
+      row[column] = mythic_px_blend_pm(row[column], source[column - from], cover);
+    }
+  }
+}
+
+const TWO_ALPHAS: uint64 = 0xFF000000FF000000;
+
+// lays pixels over others that they cover as far as their alpha goes
+fn lay_full(out: uint32*, source: uint32*, count: int32) {
+  var at: int32 = 0;
+
+  while (at < count) {
+    var two: uint64* = (uint64*)(source + (int64)at);
+
+    if (at + 1 < count && (*two & TWO_ALPHAS) == TWO_ALPHAS) {
+      *(uint64*)(out + (int64)at) = *two;
+      at = at + 2;
+    } else {
+      out[at] = mythic_px_blend_pm(out[at], source[at], (uint32)256);
+      at = at + 1;
+    }
+  }
+}
+
+/// lays premultiplied pixels for the columns [from, to) of a row over the screen, inside a shape
+export fn mythic_px_lay_row(
+  fb: MythicFramebuffer,
+  shape: MythicRShape*,
+  pixel_row: int32,
+  from: int32,
+  to: int32,
+  source: uint32*,
+  opacity: float32
+) {
+  var top: float32 = (float32)pixel_row;
+  var row: uint32* = fb.px + (int64)pixel_row * (int64)fb.stride;
+  var cov: float32 = mythic_minf(top + 1.0, shape->y1) - mythic_maxf(top, shape->y0);
+  var cover: uint32 = (uint32)(int32)(mythic_px_clamp01(cov) * opacity * 256.0 + 0.5);
+  var left_inset: float32 = row_lr(shape, pixel_row, true);
+  var right_inset: float32 = row_lr(shape, pixel_row, false);
+  var inner_from: int32 = mythic_clampi(mythic_px_iceil(shape->x0 + left_inset), from, to);
+  var inner_to: int32 = mythic_px_ifloor(shape->x1 - right_inset);
+  inner_to = mythic_clampi(inner_to, inner_from, to);
+  lay_edge(row, shape, pixel_row, from, inner_from, source, opacity);
+  var behind: uint32* = source + (int64)(inner_to - from);
+  lay_edge(row, shape, pixel_row, inner_to, to, behind, opacity);
+
+  if (cover == (uint32)256) {
+    lay_full(row + (int64)inner_from, source + (int64)(inner_from - from), inner_to - inner_from);
+  } else if (cover > (uint32)0) {
+    for column: int32 in inner_from..inner_to {
+      row[column] = mythic_px_blend_pm(row[column], source[column - from], cover);
+    }
+  }
+}
+
+// a gradient, as the start and the change along it per px and the colors at its ends
 struct Shade {
-  kind: int32;
   gx: float32;
   gy: float32;
   gdx: float32;
   gdy: float32;
   c0: float32[4];
   c1: float32[4];
-  img: MythicImage*;
-  ix: float32;
-  iy: float32;
-  isx: float32;
-  isy: float32;
-  op: float32;
 }
 
 fn shade_px(shade: Shade*, pixel_column: int32, pixel_row: int32) -> uint32 {
-  var fx: float32 = (float32)pixel_column + 0.5;
-  var fy: float32 = (float32)pixel_row + 0.5;
+  var across: float32 = (float32)pixel_column + 0.5 - shade->gx;
+  var down: float32 = (float32)pixel_row + 0.5 - shade->gy;
+  var share: float32 = mythic_px_clamp01(across * shade->gdx + down * shade->gdy);
+  var dither: float32 = mythic_px_bayer(pixel_column, pixel_row) + 0.5;
+  var parts: int32[4];
 
-  if (shade->kind == MYTHIC_CMD_GRADIENT) {
-    var share: float32 =
-        mythic_px_clamp01((fx - shade->gx) * shade->gdx + (fy - shade->gy) * shade->gdy);
-    var dither: float32 = mythic_px_bayer(pixel_column, pixel_row) + 0.5;
-    var alpha: int32 = (int32)(shade->c0[0] + (shade->c1[0] - shade->c0[0]) * share + dither);
-    var red: int32 = (int32)(shade->c0[1] + (shade->c1[1] - shade->c0[1]) * share + dither);
-    var green: int32 = (int32)(shade->c0[2] + (shade->c1[2] - shade->c0[2]) * share + dither);
-    var blue: int32 = (int32)(shade->c0[3] + (shade->c1[3] - shade->c0[3]) * share + dither);
-    alpha = mythic_clampi(alpha, 0, 255);
-    red = mythic_clampi(red, 0, alpha);
-    green = mythic_clampi(green, 0, alpha);
-    blue = mythic_clampi(blue, 0, alpha);
-
-    return ((uint32)alpha << (uint32)24) | ((uint32)red << (uint32)16)
-        | ((uint32)green << (uint32)8) | (
-      uint32
-    )blue;
+  for i: int32 in 0..4 {
+    parts[i] = (int32)(shade->c0[i] + (shade->c1[i] - shade->c0[i]) * share + dither);
   }
 
-  var im: MythicImage* = shade->img;
-  var sx: float32 = shade->ix + fx * shade->isx - 0.5;
-  var sy: float32 = shade->iy + fy * shade->isy - 0.5;
-  var x0: int32 = mythic_px_ifloor(sx);
-  var y0: int32 = mythic_px_ifloor(sy);
-  var wx: uint32 = (uint32)(int32)((sx - (float32)x0) * 256.0);
-  var wy: uint32 = (uint32)(int32)((sy - (float32)y0) * 256.0);
-  var xa: int32 = mythic_clampi(x0, 0, im->w - 1);
-  var xb: int32 = mythic_clampi(x0 + 1, 0, im->w - 1);
-  var ya: int32 = mythic_clampi(y0, 0, im->h - 1);
-  var yb: int32 = mythic_clampi(y0 + 1, 0, im->h - 1);
-  var ra: uint32* = im->px + (int64)ya * (int64)im->w;
-  var rb: uint32* = im->px + (int64)yb * (int64)im->w;
+  var alpha: int32 = mythic_clampi(parts[0], 0, 255);
+  var pixel: uint32 = (uint32)alpha << (uint32)24;
 
-  return mythic_px_bilerp(
-    mythic_px_bilerp(ra[xa], ra[xb], wx),
-    mythic_px_bilerp(rb[xa], rb[xb], wx),
-    wy
-  );
+  for i: int32 in 1..4 {
+    pixel = pixel | ((uint32)mythic_clampi(parts[i], 0, alpha) << (uint32)(24 - 8 * i));
+  }
+
+  return pixel;
 }
 
-fn draw_rrect_shaded(
+fn draw_shade(
   fb: MythicFramebuffer,
   pixels: MythicRectI,
   shape: MythicRShape*,
-  shade: Shade*,
-  opacity: float32
+  shade: Shade*
 ) {
-  var ry0: int32 = mythic_maxi(mythic_px_ifloor(shape->y0), pixels.y);
-  var ry1: int32 = mythic_mini(mythic_px_iceil(shape->y1), pixels.h);
-  var rx0: int32 = mythic_maxi(mythic_px_ifloor(shape->x0), pixels.x);
-  var rx1: int32 = mythic_mini(mythic_px_iceil(shape->x1), pixels.w);
+  var box: MythicRectI = mythic_px_shape_box(shape, pixels);
+  var source: uint32[64];    // MYTHIC_TILE
 
-  for py: int32 in ry0..ry1 {
-    var fy: float32 = (float32)py;
-    var row: uint32* = fb.px + (int64)py * (int64)fb.stride;
-    var covy: float32 = mythic_px_clamp01(mythic_minf(
-      fy + 1.0,
-      shape->y1
-    ) - mythic_maxf(fy, shape->y0));
-    var mx0: int32 = mythic_px_iceil(shape->x0 + row_lr(shape, py, true));
-    var mx1: int32 = mythic_px_ifloor(shape->x1 - row_lr(shape, py, false));
-
-    for column: int32 in rx0..rx1 {
-      var cov: float32 = covy;
-
-      if (column < mx0 || column >= mx1) {
-        cov = mythic_px_rr_cov(shape, column, py);
-      }
-
-      if (cov <= 0.0) {
-        continue;
-      }
-
-      var cover: uint32 = (uint32)(int32)(cov * opacity * 256.0 + 0.5);
-
-      if (cover == (uint32)0) {
-        continue;
-      }
-
-      row[column] = mythic_px_blend_pm(row[column], shade_px(shade, column, py), cover);
+  for pixel_row: int32 in box.y..box.h {
+    for column: int32 in box.x..box.w {
+      source[column - box.x] = shade_px(shade, column, pixel_row);
     }
+
+    mythic_px_lay_row(fb, shape, pixel_row, box.x, box.w, &source[0], 1.0);
   }
 }
 
@@ -604,7 +631,6 @@ export fn mythic_px_draw_gradient(fb: MythicFramebuffer, pixels: MythicRectI, co
     command->radii
   );
   var shade: Shade;
-  shade.kind = MYTHIC_CMD_GRADIENT;
   shade.gx = command->a;
   shade.gy = command->b;
   var dx: float32 = command->c - command->a;
@@ -625,43 +651,7 @@ export fn mythic_px_draw_gradient(fb: MythicFramebuffer, pixels: MythicRectI, co
     shade.c1[i] = (float32)((p1 >> sh) & (uint32)255);
   }
 
-  draw_rrect_shaded(fb, pixels, &shape, &shade, 1.0);
-}
-
-export fn mythic_px_draw_image(
-  renderer: MythicRenderer*,
-  fb: MythicFramebuffer,
-  pixels: MythicRectI,
-  command: MythicCmd*
-) {
-  var im: MythicImage* = mythic_images_get(renderer->images, command->res);
-
-  if (im == 0 || im->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
-    return;
-  }
-
-  var step: float32 = mythic_minf(
-    (command->d - command->b) * (float32)im->w / command->w,
-    (command->e - command->c) * (float32)im->h / command->h
-  );
-  im = mythic_image_at(im, mythic_image_level(im, step));
-  var shape: MythicRShape = mythic_px_make_shape(
-    command->x,
-    command->y,
-    command->w,
-    command->h,
-    command->radii
-  );
-  var shade: Shade;
-  shade.kind = MYTHIC_CMD_IMAGE;
-  shade.img = im;
-  // source px = (u0 + (x - dest.x) / dest.w * (u1 - u0)) * iw
-  shade.isx = (command->d - command->b) * (float32)im->w / command->w;
-  shade.isy = (command->e - command->c) * (float32)im->h / command->h;
-  shade.ix = command->b * (float32)im->w - command->x * shade.isx;
-  shade.iy = command->c * (float32)im->h - command->y * shade.isy;
-  var op: float32 = mythic_px_clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
-  draw_rrect_shaded(fb, pixels, &shape, &shade, op);
+  draw_shade(fb, pixels, &shape, &shade);
 }
 
 export fn mythic_px_clip_rshape(cl: MythicClip) -> MythicRShape {

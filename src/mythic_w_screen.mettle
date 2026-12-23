@@ -1,0 +1,161 @@
+// a view of a picture that something else draws, with the pointer in its pixels and the keyboard
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_image";
+import "mythic_image_fit";
+import "mythic_dl";
+import "mythic_paint";
+import "mythic_layout";
+
+export struct MythicScreenOpts {
+  width: MythicSize;     // both grow by default
+  height: MythicSize;
+  whole: bool;           // larger only by whole factors, with sharp pixels
+  background: uint32;    // beside the picture, 0 for none
+}
+
+export struct MythicScreen {
+  over: bool;            // the pointer is on the picture
+  x: int32;              // pixel of the picture under the pointer, or the nearest one to it
+  y: int32;
+  wheel: MythicWheel;
+  focused: bool;         // what is typed is for the picture
+  rect: MythicRect;      // the picture in the window, logical px
+}
+
+struct ScreenPaint {
+  id: uint64;
+  image: int32;
+  fit: int32;
+  background: uint32;
+}
+
+// the place is kept for the next frame's pointer, in f
+fn paint_screen(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: ScreenPaint* = (ScreenPaint*)data;
+  var image: MythicImage* = mythic_images_get(ui->images, paint->image);
+  var square: MythicCorners;
+  mythic_paint_fill(painter, rect, square, paint->background);
+
+  if (mythic_focus_ring_on(ui, paint->id)) {
+    mythic_paint_focus_ring(painter, rect, 0.0, mythic_theme(ui)->colors.focus_ring, 1.0);
+  }
+
+  var room: MythicRect = mythic_paint_dev_rect(painter, rect);
+
+  if (image == 0 || image->px == 0 || room.w <= 0.0 || room.h <= 0.0) {
+    return;
+  }
+
+  var place: MythicImagePlace = mythic_image_place(room, image->w, image->h, paint->fit);
+  var state: MythicWState* = mythic_state(ui, paint->id);
+  state->f[0] = place.rect.x;
+  state->f[1] = place.rect.y;
+  state->f[2] = place.rect.w;
+  state->f[3] = place.rect.h;
+
+  if (place.sharp) {
+    mythic_dl_image_sharp(painter->dl, place.rect, square, paint->image, painter->opacity);
+  } else {
+    mythic_dl_image(painter->dl, place.rect, square, paint->image, painter->opacity);
+  }
+}
+
+fn add_box(
+  ui: MythicUi*,
+  id: uint64,
+  image: int32,
+  options: MythicScreenOpts*
+) -> MythicResp {
+  var box: MythicBox = { id: id, width: options->width, height: options->height, clip: true };
+
+  if (box.width.mode == MYTHIC_FIT && box.width.value == 0.0) {
+    box.width = mythic_grow();
+  }
+
+  if (box.height.mode == MYTHIC_FIT && box.height.value == 0.0) {
+    box.height = mythic_grow();
+  }
+
+  mythic_box_begin(ui, box);
+  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
+  var typed: int32 = MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS;
+  mythic_focusable(ui, id, typed | MYTHIC_FOCUS_WANTS_TAB | MYTHIC_FOCUS_WANTS_ENTER);
+  mythic_end(ui);
+  var paint: ScreenPaint* =
+      (ScreenPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(ScreenPaint));
+  paint->id = id;
+  paint->image = image;
+  paint->fit = if (options->whole) MYTHIC_IMAGE_WHOLE else MYTHIC_IMAGE_INSIDE;
+  paint->background = options->background;
+  mythic_node_paint(ui, &paint_screen, (rawptr)paint);
+
+  return response;
+}
+
+// a press of any button takes the keyboard, as a program in a window of its own would
+fn take_focus(ui: MythicUi*, id: uint64, hovered: bool) {
+  if (hovered && (ui->in.mouse_pressed[2] || ui->in.mouse_pressed[3])) {
+    mythic_focus_set(ui, id);
+    ui->focus_visible = false;
+  }
+}
+
+// pixel under a place, both in device px along one axis, kept in the picture
+fn pixel_at(point: float32, start: float32, length: float32, pixel_count: int32) -> int32 {
+  if (length <= 0.0) {
+    return 0;
+  }
+
+  var pixel: int32 = (int32)mythic_floorf((point - start) / length * (float32)pixel_count);
+
+  return mythic_clampi(pixel, 0, pixel_count - 1);
+}
+
+fn find_pointer(ui: MythicUi*, id: uint64, image: MythicImage*, screen: MythicScreen*) {
+  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var state: MythicWState* = mythic_state(ui, id);
+  var place: MythicRect = { x: state->f[0], y: state->f[1], w: state->f[2], h: state->f[3] };
+  var pointer: MythicVec2 = { x: ui->in.mouse.x * scale, y: ui->in.mouse.y * scale };
+  screen->x = pixel_at(pointer.x, place.x, place.w, image->w);
+  screen->y = pixel_at(pointer.y, place.y, place.h, image->h);
+  screen->over = mythic_in_rect(place, pointer);
+  screen->rect = {
+    x: place.x / scale,
+    y: place.y / scale,
+    w: place.w / scale,
+    h: place.h / scale
+  };
+}
+
+/// shows an image in its proportions. a click gives it the keyboard, Tab and Enter included, and
+/// mythic_last tells presses and drags
+export fn mythic_screen(
+  ui: MythicUi*,
+  label: string,
+  image: int32,
+  options: MythicScreenOpts
+) -> MythicScreen {
+  var id: uint64 = mythic_id(ui, label);
+  var response: MythicResp = add_box(ui, id, image, &options);
+  var shown: MythicImage* = mythic_images_get(ui->images, image);
+  var screen: MythicScreen;
+  take_focus(ui, id, response.hovered);
+
+  if (shown != 0 && shown->px != 0) {
+    find_pointer(ui, id, shown, &screen);
+  }
+
+  screen.over = screen.over && response.hovered;
+  screen.wheel = mythic_wheel_take(ui, id);
+  screen.focused = ui->focus_id == id && ui->disabled_depth == 0;
+  response.focused = screen.focused;
+  ui->last = response;
+
+  return screen;
+}

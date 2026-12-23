@@ -3,7 +3,6 @@ import "std/mem";
 import "std/io";
 import "glint/glint";
 import "mythic_glyph";
-import "mythic_image";
 import "mythic_gl_state";
 import "mythic_gl_quads";
 
@@ -108,64 +107,4 @@ export fn mythic_gl_glyph_sync_end(renderer: MythicGLRenderer*) {
 
   renderer->glyph_all = false;
   renderer->glyph_count = cache->map.count;
-}
-
-// textures of images the app freed
-export fn mythic_gl_drop_freed(renderer: MythicGLRenderer*) {
-  for i: int64 in 0..renderer->imgs.len {
-    var stored: MythicGlImg* = &renderer->imgs.data[i];
-    var img: MythicImage* = mythic_images_get(renderer->images, (int32)i / MYTHIC_IMAGE_LEVELS);
-
-    if (stored->tex == (uint32)0 || (img != 0 && img->px != 0)) {
-      continue;
-    }
-
-    glDeleteTextures(1, &stored->tex);
-    stored->tex = (uint32)0;
-  }
-}
-
-// img is image id halved level times
-export fn mythic_gl_image_tex(
-  renderer: MythicGLRenderer*,
-  id: int32,
-  level: int32,
-  img: MythicImage*
-) -> uint32 {
-  var empty: MythicGlImg;
-  var at: int64 = (int64)id * (int64)MYTHIC_IMAGE_LEVELS + (int64)level;
-
-  while (renderer->imgs.len <= at) {
-    mythic_vec_push<MythicGlImg>(&renderer->imgs, empty);
-  }
-
-  var stored: MythicGlImg* = &renderer->imgs.data[at];
-
-  if (stored->tex != (uint32)0 && stored->gen == img->gen) {
-    return stored->tex;
-  }
-
-  glActiveTexture(GL_TEXTURE0 + (uint32)2);
-
-  if (stored->tex == (uint32)0) {
-    stored->tex = mythic_gl_tex_new(GL_TEXTURE_2D);
-  } else {
-    glBindTexture(GL_TEXTURE_2D, stored->tex);
-  }
-
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexImage2D(
-    GL_TEXTURE_2D,
-    0,
-    (int32)GL_RGBA8,
-    img->w,
-    img->h,
-    0,
-    GL_BGRA,
-    GL_UNSIGNED_BYTE,
-    (rawptr)img->px
-  );
-  stored->gen = img->gen;
-
-  return stored->tex;
 }
