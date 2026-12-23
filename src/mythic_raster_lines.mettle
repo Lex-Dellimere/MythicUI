@@ -1,7 +1,7 @@
 // draws paths, filled and stroked
 import "mythic_types";
 import "mythic_raster_path";
-import "mythic_raster_renderer";
+import "mythic_raster_scratch";
 import "mythic_raster_pixels";
 
 // adds the edges of the closed path that reach the box to the accumulator
@@ -77,7 +77,7 @@ fn fill_path_row(row: uint32*, changes: float32*, pixel_width: int32, color: uin
 }
 
 export fn mythic_px_draw_path_fill(
-  renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   fb: MythicFramebuffer,
   pixels: MythicRectI,
   command: MythicCmd*,
@@ -85,7 +85,7 @@ export fn mythic_px_draw_path_fill(
 ) {
   var width: int32 = pixels.w - pixels.x;
   var height: int32 = pixels.h - pixels.y;
-  var accum: MythicAccum* = &renderer->acc;
+  var accum: MythicAccum* = &scratch->accum;
   mythic_r_acc_reset(accum, width, height);
   add_edges(accum, &dl->points.data[(int64)command->first], command->count, pixels);
 
@@ -169,7 +169,7 @@ fn cover_lines(cover: float32*, pixels: MythicRectI, command: MythicCmd*, points
 }
 
 export fn mythic_px_draw_path_stroke(
-  renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   fb: MythicFramebuffer,
   pixels: MythicRectI,
   command: MythicCmd*,
@@ -177,7 +177,7 @@ export fn mythic_px_draw_path_stroke(
 ) {
   var width: int32 = pixels.w - pixels.x;
   var height: int32 = pixels.h - pixels.y;
-  var cover: float32* = renderer->cov;
+  var cover: float32* = scratch->lines;
   memset((rawptr)cover, 0, (int64)width * (int64)height * 4);
   cover_lines(cover, pixels, command, &dl->points.data[(int64)command->first]);
   var strength: float32 = (float32)(command->color >> (uint32)24);

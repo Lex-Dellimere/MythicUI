@@ -1,0 +1,55 @@
+// what one thread writes to while it draws a tile, beside the pixels of the tile
+import "mythic_memory";
+import "mythic_types";
+import "mythic_raster_path";
+
+export const MYTHIC_TILE: int32 = 64;
+
+const TILE_PIXELS: int64 = 4096;
+
+export struct MythicScratch {
+  cover: uint8*;         // glyph coverage to blend alpha, for cover_key
+  cover_key: int32;      // color alpha, plus 256 when darkened
+  accum: MythicAccum;    // path fills
+  lines: float32*;       // coverage of path strokes, a tile
+  profiles: float32*;    // of shadows, 4 rows of a tile
+  alphas: uint32*;       // of one row of a shadow
+  layer: uint32*;        // a premultiplied tile for rounded clips
+  groups: uint32*;       // a tile for each open group, 0 until a frame has groups
+  drawn: int32;          // commands, counted per tile
+}
+
+export fn mythic_scratch_open(scratch: MythicScratch*) {
+  if (scratch->cover != 0) {
+    return;
+  }
+
+  scratch->cover = (uint8*)mythic_malloc(256);
+  scratch->cover_key = -1;
+  scratch->lines = (float32*)mythic_malloc(TILE_PIXELS * 4);
+  scratch->profiles = (float32*)mythic_malloc((int64)MYTHIC_TILE * 16);
+  scratch->alphas = (uint32*)mythic_malloc((int64)MYTHIC_TILE * 4);
+  scratch->layer = (uint32*)mythic_malloc(TILE_PIXELS * 4);
+  mythic_r_acc_reset(&scratch->accum, MYTHIC_TILE, MYTHIC_TILE);
+}
+
+export fn mythic_scratch_need_groups(scratch: MythicScratch*) {
+  if (scratch->groups == 0) {
+    scratch->groups = (uint32*)mythic_malloc(TILE_PIXELS * (int64)MYTHIC_GROUPS_MOST * 4);
+  }
+}
+
+export fn mythic_scratch_free(scratch: MythicScratch*) {
+  if (scratch->cover == 0) {
+    return;
+  }
+
+  free((rawptr)scratch->cover);
+  free((rawptr)scratch->accum.acc);
+  free((rawptr)scratch->lines);
+  free((rawptr)scratch->profiles);
+  free((rawptr)scratch->alphas);
+  free((rawptr)scratch->layer);
+  free((rawptr)scratch->groups);
+  scratch->cover = (uint8*)0;
+}

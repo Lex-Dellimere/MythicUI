@@ -1,0 +1,60 @@
+// threads on Linux, and sleeping until a number changes
+extern fn pthread_create(
+  thread: int64*,
+  attributes: rawptr,
+  mythic_worker_cb: fn(rawptr) -> rawptr,
+  data: rawptr
+) -> int32 = "pthread_create";
+extern fn pthread_join(thread: int64, result: rawptr) -> int32 = "pthread_join";
+
+const FUTEX: int64 = 202;
+const WAIT_PRIVATE: int64 = 128;
+const WAKE_PRIVATE: int64 = 129;
+const EVERYONE: int64 = 0x7FFFFFFF;
+const GET_AFFINITY: int64 = 204;
+
+var g_worker_start: fn(rawptr) -> void;
+
+fn run_thread(data: rawptr) -> rawptr {
+  var worker_start: fn(rawptr) -> void = g_worker_start;
+  worker_start(data);
+
+  return 0;
+}
+
+/// 0 when the system gives no more threads. mythic_worker_cb is the same for
+/// all of them
+export fn start_thread(mythic_worker_cb: fn(rawptr) -> void, data: rawptr) -> int64 {
+  var thread: int64 = 0;
+  g_worker_start = mythic_worker_cb;
+
+  return if (pthread_create(&thread, 0, &run_thread, data) == 0) thread else 0;
+}
+
+export fn join_thread(thread: int64) {
+  pthread_join(thread, 0);
+}
+
+/// sleeps while the number is seen. it may also return early
+export fn wait_while(number: int32*, seen: int32) {
+  syscall(FUTEX, number, WAIT_PRIVATE, (int64)seen, 0, 0, 0);
+}
+
+export fn wake_all(number: int32*) {
+  syscall(FUTEX, number, WAKE_PRIVATE, EVERYONE, 0, 0, 0);
+}
+
+/// cores this program may run on
+export fn count_cores() -> int32 {
+  var mask: uint8[128];
+  var filled: int64 = syscall(GET_AFFINITY, 0, 128, &mask[0]);
+  var cores: int32 = 0;
+
+  for i: int64 in 0..filled {
+    for bit: int32 in 0..8 {
+      cores = cores + (((int32)mask[i] >> bit) & 1);
+    }
+  }
+
+  return cores;
+}

@@ -1,0 +1,89 @@
+// threads on Windows, and sleeping until a number changes
+extern fn CreateThread(
+  attributes: rawptr,
+  stack_bytes: uint64,
+  mythic_worker_cb: fn(rawptr) -> uint32,
+  data: rawptr,
+  flags: uint32,
+  id: uint32*
+) -> int64 = "CreateThread";
+extern fn WaitForSingleObject(handle: int64, milliseconds: uint32) -> uint32 =
+    "WaitForSingleObject";
+extern fn CloseHandle(handle: int64) -> int32 = "CloseHandle";
+extern fn AcquireSRWLockExclusive(lock: int64*) = "AcquireSRWLockExclusive";
+extern fn ReleaseSRWLockExclusive(lock: int64*) = "ReleaseSRWLockExclusive";
+extern fn SleepConditionVariableSRW(
+  condition: int64*,
+  lock: int64*,
+  milliseconds: uint32,
+  flags: uint32
+) -> int32 = "SleepConditionVariableSRW";
+extern fn WakeAllConditionVariable(condition: int64*) = "WakeAllConditionVariable";
+extern fn GetCurrentProcess() -> int64 = "GetCurrentProcess";
+extern fn GetProcessAffinityMask(process: int64, own: uint64*, system: uint64*) -> int32 =
+    "GetProcessAffinityMask";
+extern fn compare_exchange(number: int32*, wanted: int32, seen: int32) -> int32 =
+    "mettle_atomic_compare_exchange_i32";
+
+const FOREVER: uint32 = 0xFFFFFFFF;
+
+var g_worker_start: fn(rawptr) -> void;
+var g_lock: int64 = 0;
+var g_changed: int64 = 0;
+
+fn run_thread(data: rawptr) -> uint32 {
+  var worker_start: fn(rawptr) -> void = g_worker_start;
+  worker_start(data);
+
+  return 0;
+}
+
+/// 0 when the system gives no more threads. mythic_worker_cb is the same for
+/// all of them
+export fn start_thread(mythic_worker_cb: fn(rawptr) -> void, data: rawptr) -> int64 {
+  var id: uint32 = 0;
+  g_worker_start = mythic_worker_cb;
+
+  return CreateThread(0, 0, &run_thread, data, 0, &id);
+}
+
+export fn join_thread(thread: int64) {
+  WaitForSingleObject(thread, FOREVER);
+  CloseHandle(thread);
+}
+
+/// sleeps while the number is seen. it may also return early
+export fn wait_while(number: int32*, seen: int32) {
+  AcquireSRWLockExclusive(&g_lock);
+
+  // whoever changes it takes the lock before waking, so no wake falls between the look and the
+  // sleep
+  if (compare_exchange(number, seen, seen) == seen) {
+    SleepConditionVariableSRW(&g_changed, &g_lock, FOREVER, 0);
+  }
+
+  ReleaseSRWLockExclusive(&g_lock);
+}
+
+export fn wake_all(number: int32*) {
+  AcquireSRWLockExclusive(&g_lock);
+  WakeAllConditionVariable(&g_changed);
+  ReleaseSRWLockExclusive(&g_lock);
+}
+
+/// cores this program may run on
+export fn count_cores() -> int32 {
+  var own: uint64 = 0;
+  var system: uint64 = 0;
+  var cores: int32 = 0;
+
+  if (GetProcessAffinityMask(GetCurrentProcess(), &own, &system) == 0) {
+    return 1;
+  }
+
+  for bit: uint64 in 0..64 {
+    cores = cores + (int32)((own >> bit) & (uint64)1);
+  }
+
+  return cores;
+}

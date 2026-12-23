@@ -2,6 +2,8 @@
 import "mythic_types";
 import "mythic_dl";
 import "mythic_raster_shadow";
+import "mythic_raster_scratch";
+import "mythic_workers";
 import "mythic_raster_renderer";
 import "mythic_raster_pixels";
 import "mythic_raster_shapes";
@@ -13,6 +15,7 @@ import "mythic_raster_damage";
 
 fn draw_kind(
   renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   fb: MythicFramebuffer,
   dl: MythicDrawList*,
   ci: int32,
@@ -27,22 +30,22 @@ fn draw_kind(
   } else if (kind == MYTHIC_CMD_STROKE) {
     mythic_px_draw_stroke(fb, pixels, command);
   } else if (kind == MYTHIC_CMD_GLYPHS) {
-    mythic_px_draw_glyphs(renderer, fb, pixels, command, dl);
+    mythic_px_draw_glyphs(renderer, scratch, fb, pixels, command, dl);
   } else if (kind == MYTHIC_CMD_SHADOW) {
     var oc: MythicOccl;
     var has: bool = !masked && mythic_px_shadow_occluder(dl, ci, &oc);
-    mythic_px_draw_shadow(renderer, fb, pixels, command, if (has) &oc else (MythicOccl*)0);
+    mythic_px_draw_shadow(renderer, scratch, fb, pixels, command, if (has) &oc else (MythicOccl*)0);
   } else if (kind == MYTHIC_CMD_GRADIENT) {
     mythic_px_draw_gradient(fb, pixels, command);
   } else if (kind == MYTHIC_CMD_IMAGE) {
     mythic_px_draw_image(renderer, fb, pixels, command);
   } else if (kind == MYTHIC_CMD_PATH_FILL) {
     if (command->count >= 3) {
-      mythic_px_draw_path_fill(renderer, fb, pixels, command, dl);
+      mythic_px_draw_path_fill(scratch, fb, pixels, command, dl);
     }
   } else if (kind == MYTHIC_CMD_PATH_STROKE) {
     if (command->count >= 2) {
-      mythic_px_draw_path_stroke(renderer, fb, pixels, command, dl);
+      mythic_px_draw_path_stroke(scratch, fb, pixels, command, dl);
     }
   }
 }
@@ -218,6 +221,7 @@ fn put_layer(
 
 fn draw_cmd(
   renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   fb: MythicFramebuffer,
   dl: MythicDrawList*,
   ci: int32,
@@ -237,13 +241,13 @@ fn draw_cmd(
   }
 
   if (!clip_hits_corners(dl, command->clip, pixels)) {
-    draw_kind(renderer, fb, dl, ci, command, pixels, false);
+    draw_kind(renderer, scratch, fb, dl, ci, command, pixels, false);
 
     return;
   }
 
-  var layer: MythicFramebuffer = clear_layer(renderer->layer, fb, tb, pixels);
-  draw_kind(renderer, layer, dl, ci, command, pixels, true);
+  var layer: MythicFramebuffer = clear_layer(scratch->layer, fb, tb, pixels);
+  draw_kind(renderer, scratch, layer, dl, ci, command, pixels, true);
   put_layer(fb, layer, dl, command->clip, pixels);
 }
 
@@ -267,19 +271,15 @@ fn cut_to_tile(box: MythicRectI, tile: MythicRectI) -> MythicRectI {
 }
 
 fn open_group(
-  renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   layers: Layers*,
   tile: MythicRectI,
   box: MythicRectI,
   alpha: float32
 ) {
   var room: int64 = (int64)MYTHIC_TILE * (int64)MYTHIC_TILE;
-
-  if (renderer->groups == 0) {
-    renderer->groups = (uint32*)mythic_malloc(room * (int64)MYTHIC_GROUPS_MOST * 4);
-  }
-
-  var first: uint32* = renderer->groups + (int64)layers->depth * room;
+  mythic_scratch_need_groups(scratch);
+  var first: uint32* = scratch->groups + (int64)layers->depth * room;
   var pixels: MythicRectI = cut_to_tile(box, tile);
   layers->depth = layers->depth + 1;
   layers->targets[layers->depth] = clear_layer(first, layers->targets[0], tile, pixels);
@@ -340,6 +340,7 @@ fn last_hiding(
 
 fn draw_tile(
   renderer: MythicRenderer*,
+  scratch: MythicScratch*,
   fb: MythicFramebuffer,
   dl: MythicDrawList*,
   tile_index: int32
@@ -367,17 +368,99 @@ fn draw_tile(
     var command: MythicCmd* = &dl->cmds.data[(int64)command_index];
 
     if (command->kind == MYTHIC_CMD_GROUP_BEGIN) {
-      open_group(renderer, &layers, tile, renderer->boxes.data[(int64)command_index], command->a);
+      open_group(scratch, &layers, tile, renderer->boxes.data[(int64)command_index], command->a);
     } else if (command->kind == MYTHIC_CMD_GROUP_END) {
       close_group(&layers);
     } else if (!covered(renderer, dl, k, end, tile)) {
-      draw_cmd(renderer, layers.targets[layers.depth], dl, command_index, tile);
-      renderer->stat_drawn = renderer->stat_drawn + 1;
+      draw_cmd(renderer, scratch, layers.targets[layers.depth], dl, command_index, tile);
+      scratch->drawn = scratch->drawn + 1;
     }
   }
 
   while (layers.depth > 0) {
     close_group(&layers);
+  }
+}
+
+// fills the caches with what a command draws, so that drawing it only reads them
+fn ready_command(renderer: MythicRenderer*, dl: MythicDrawList*, command: MythicCmd*) {
+  if (command->kind == MYTHIC_CMD_GLYPHS) {
+    mythic_px_ready_glyphs(renderer, command, dl);
+  } else if (command->kind == MYTHIC_CMD_SHADOW) {
+    mythic_px_ready_shadow(renderer, command);
+  } else if (command->kind == MYTHIC_CMD_IMAGE) {
+    mythic_px_ready_image(renderer, command);
+  } else if (command->kind == MYTHIC_CMD_GROUP_BEGIN) {
+    for i: int32 in 0..MYTHIC_DRAWERS {
+      mythic_scratch_need_groups(&renderer->scratch[i]);
+    }
+  }
+}
+
+fn ready_commands(renderer: MythicRenderer*, dl: MythicDrawList*) {
+  var count: int64 = dl->cmds.len;
+  var in_use: uint8* = (uint8*)mythic_calloc(count + 1, 1);
+
+  for i: int32 in 0..renderer->tile_start[renderer->ntiles] {
+    var command: int32 = renderer->bins.data[(int64)i];
+
+    if (in_use[command] == (uint8)0) {
+      in_use[command] = 1;
+      ready_command(renderer, dl, &dl->cmds.data[(int64)command]);
+    }
+  }
+
+  free((rawptr)in_use);
+}
+
+// a frame that several threads draw
+struct Job {
+  renderer: MythicRenderer*;
+  fb: MythicFramebuffer;
+  dl: MythicDrawList*;
+}
+
+fn draw_item(data: rawptr, place: int32, item: int32) {
+  var job: Job* = (Job*)data;
+  var tile: int32 = job->renderer->todo.data[(int64)item];
+  draw_tile(job->renderer, &job->renderer->scratch[place], job->fb, job->dl, tile);
+}
+
+// with fewer tiles, as while typing, waking the others gains nothing
+const TILES_TO_SHARE: int32 = 16;
+
+fn draw_together(renderer: MythicRenderer*, fb: MythicFramebuffer, dl: MythicDrawList*) {
+  var job: Job = { renderer: renderer, fb: fb, dl: dl };
+
+  for i: int32 in 0..MYTHIC_DRAWERS {
+    mythic_scratch_open(&renderer->scratch[i]);
+  }
+
+  ready_commands(renderer, dl);
+  mythic_workers_run(
+    mythic_renderer_crew(),
+    &draw_item,
+    (rawptr)&job,
+    (int32)renderer->todo.len
+  );
+}
+
+fn list_dirty_tiles(renderer: MythicRenderer*) {
+  mythic_vec_clear<int32>(&renderer->todo);
+
+  for i: int32 in 0..renderer->ntiles {
+    if (renderer->dirty_tiles[i] != (uint8)0) {
+      mythic_vec_push<int32>(&renderer->todo, i);
+    }
+  }
+}
+
+fn count_drawn(renderer: MythicRenderer*) {
+  renderer->stat_drawn = 0;
+
+  for i: int32 in 0..MYTHIC_DRAWERS {
+    renderer->stat_drawn = renderer->stat_drawn + renderer->scratch[i].drawn;
+    renderer->scratch[i].drawn = 0;
   }
 }
 
@@ -399,13 +482,17 @@ export fn mythic_renderer_render(
   }
 
   mythic_px_bin_dirty(renderer, (int32)dl->cmds.len);
-  renderer->stat_drawn = 0;
+  list_dirty_tiles(renderer);
 
-  for i: int32 in 0..renderer->ntiles {
-    if (renderer->dirty_tiles[i] != (uint8)0) {
-      draw_tile(renderer, fb, dl, i);
+  if (renderer->todo.len >= (int64)TILES_TO_SHARE && mythic_renderer_crew()->helper_count > 0) {
+    draw_together(renderer, fb, dl);
+  } else {
+    for i: int64 in 0..renderer->todo.len {
+      draw_tile(renderer, &renderer->scratch[0], fb, dl, renderer->todo.data[i]);
     }
   }
+
+  count_drawn(renderer);
 
   return mythic_px_damage_finish(renderer, dirty_count);
 }
@@ -457,16 +544,13 @@ export fn mythic_renderer_destroy(renderer: MythicRenderer*) {
   mythic_vec_free<MythicRectI>(&renderer->dirty);
   mythic_shadow_cache_free(&renderer->shadows);
 
-  if (renderer->acc.acc != 0) {
-    free((rawptr)renderer->acc.acc);
+  mythic_vec_free<int32>(&renderer->todo);
+
+  for i: int32 in 0..MYTHIC_DRAWERS {
+    mythic_scratch_free(&renderer->scratch[i]);
   }
 
   free((rawptr)renderer->gamma);
-  free((rawptr)renderer->cover);
-  free((rawptr)renderer->cov);
-  free((rawptr)renderer->prof);
-  free((rawptr)renderer->alpha);
-  free((rawptr)renderer->layer);
-  free((rawptr)renderer->groups);
   free((rawptr)renderer);
+  mythic_renderer_leave_crew();
 }

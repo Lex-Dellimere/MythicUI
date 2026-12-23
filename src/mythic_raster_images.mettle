@@ -131,15 +131,31 @@ fn sampler_of(command: MythicCmd*, whole: MythicImage*) -> Sampler {
   return sampler;
 }
 
+fn image_of(renderer: MythicRenderer*, command: MythicCmd*) -> MythicImage* {
+  var whole: MythicImage* = mythic_images_get(renderer->images, command->res);
+  var empty: bool = whole == 0 || whole->px == 0 || command->w <= 0.0 || command->h <= 0.0;
+
+  return if (empty) (MythicImage*)0 else whole;
+}
+
+/// makes the smaller copies of an image that a command shows, so that several threads can read them
+export fn mythic_px_ready_image(renderer: MythicRenderer*, command: MythicCmd*) {
+  var whole: MythicImage* = image_of(renderer, command);
+
+  if (whole != 0) {
+    sampler_of(command, whole);
+  }
+}
+
 export fn mythic_px_draw_image(
   renderer: MythicRenderer*,
   fb: MythicFramebuffer,
   pixels: MythicRectI,
   command: MythicCmd*
 ) {
-  var whole: MythicImage* = mythic_images_get(renderer->images, command->res);
+  var whole: MythicImage* = image_of(renderer, command);
 
-  if (whole == 0 || whole->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
+  if (whole == 0) {
     return;
   }
 

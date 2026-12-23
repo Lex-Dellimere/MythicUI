@@ -1,0 +1,176 @@
+// a few threads that share out the items of a job with the thread that has it. they sleep between
+// jobs
+import "std/mem";
+import "mythic_worker_os.linux" as os if linux;
+import "mythic_worker_os.windows" as os if windows;
+
+extern fn compare_exchange(number: int32*, wanted: int32, seen: int32) -> int32 =
+    "mettle_atomic_compare_exchange_i32";
+extern fn add_one(number: int32*) -> int32 = "mettle_atomic_inc_i32";
+extern fn take_one(number: int32*) -> int32 = "mettle_atomic_dec_i32";
+extern fn getenv(name: cstring) -> cstring = "getenv";
+
+const HELPERS_MOST: int32 = 3;
+const CLOSED: int32 = 0x10000;      // added to inside while no job is open
+const LOOKS: int32 = 4000;          // at a number before sleeping, about 20 us
+
+struct Helper {
+  crew: MythicWorkers*;
+  place: int32;                     // from 1, as 0 is the thread with the job
+  thread: int64;
+}
+
+export struct MythicWorkers {
+  round: int32;                     // counts jobs, and helpers sleep on it
+  inside: int32;                    // helpers at the job, and CLOSED
+  next: int32;                      // items handed out
+  item_count: int32;
+  quits: bool;
+  work: fn(rawptr, int32, int32) -> void;
+  data: rawptr;
+  helper_count: int32;
+  helpers: Helper[3];
+}
+
+fn load(number: int32*) -> int32 {
+  return compare_exchange(number, 0, 0);
+}
+
+fn add(number: int32*, added: int32) -> int32 {
+  while (true) {
+    var seen: int32 = load(number);
+
+    if (compare_exchange(number, seen + added, seen) == seen) {
+      return seen + added;
+    }
+  }
+
+  return 0;
+}
+
+fn take_items(crew: MythicWorkers*, place: int32) {
+  var work: fn(rawptr, int32, int32) -> void = crew->work;
+  var item: int32 = add_one(&crew->next) - 1;
+
+  while (item < crew->item_count) {
+    work(crew->data, place, item);
+    item = add_one(&crew->next) - 1;
+  }
+}
+
+// a helper that comes late finds the job closed and leaves at once
+fn help(crew: MythicWorkers*, place: int32) {
+  if (add_one(&crew->inside) < CLOSED) {
+    take_items(crew, place);
+  }
+
+  if (take_one(&crew->inside) == CLOSED) {
+    os.wake_all(&crew->inside);
+  }
+}
+
+// returns the round that follows seen
+fn next_round(crew: MythicWorkers*, seen: int32) -> int32 {
+  var round: int32 = load(&crew->round);
+
+  while (round == seen) {
+    os.wait_while(&crew->round, seen);
+    round = load(&crew->round);
+  }
+
+  return round;
+}
+
+fn run_helper(data: rawptr) {
+  var helper: Helper* = (Helper*)data;
+  var crew: MythicWorkers* = helper->crew;
+  var round: int32 = next_round(crew, 0);
+
+  while (!crew->quits) {
+    help(crew, helper->place);
+    round = next_round(crew, round);
+  }
+}
+
+// MYTHIC_THREADS is how many draw in all, for tests
+fn count_wanted() -> int32 {
+  var asked: cstring = getenv("MYTHIC_THREADS");
+  var wanted: int32 = os.count_cores() - 1;
+
+  if (asked != 0 && asked[0] >= 49 && asked[0] <= 57) {
+    wanted = (int32)asked[0] - 49;
+  }
+
+  return if (wanted > HELPERS_MOST) HELPERS_MOST else wanted;
+}
+
+/// starts one thread less than there are cores, at most 3
+export fn mythic_workers_start() -> MythicWorkers* {
+  var crew: MythicWorkers* = new MythicWorkers;
+  crew->inside = CLOSED;
+
+  for i: int32 in 0..count_wanted() {
+    var helper: Helper* = &crew->helpers[i];
+    helper->crew = crew;
+    helper->place = i + 1;
+    helper->thread = os.start_thread(&run_helper, (rawptr)helper);
+
+    if (helper->thread == 0) {
+      break;
+    }
+
+    crew->helper_count = crew->helper_count + 1;
+  }
+
+  return crew;
+}
+
+fn wait_for_helpers(crew: MythicWorkers*) {
+  var looks: int32 = 0;
+  var inside: int32 = load(&crew->inside);
+
+  while (inside != CLOSED) {
+    if (looks >= LOOKS) {
+      os.wait_while(&crew->inside, inside);
+    }
+
+    looks = looks + 1;
+    inside = load(&crew->inside);
+  }
+}
+
+/// calls mythic_work_cb with data, a place from 0 to helper_count and each item, from several
+/// threads at once. returns when all are done. one job at a time
+export fn mythic_workers_run(
+  crew: MythicWorkers*,
+  mythic_work_cb: fn(rawptr, int32, int32) -> void,
+  data: rawptr,
+  item_count: int32
+) {
+  crew->work = mythic_work_cb;
+  crew->data = data;
+  crew->item_count = item_count;
+  crew->next = 0;
+  add(&crew->inside, -CLOSED);
+  add_one(&crew->round);
+  os.wake_all(&crew->round);
+  take_items(crew, 0);
+  add(&crew->inside, CLOSED);
+  wait_for_helpers(crew);
+}
+
+export fn mythic_workers_stop(crew: MythicWorkers*) {
+  if (crew == 0) {
+    return;
+  }
+
+  crew->quits = true;
+  add_one(&crew->round);
+  os.wake_all(&crew->round);
+
+  for i: int32 in 0..crew->helper_count {
+    os.join_thread(crew->helpers[i].thread);
+  }
+
+  free((rawptr)crew);
+}
