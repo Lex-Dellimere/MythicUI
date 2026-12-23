@@ -16,6 +16,7 @@ import "mythic_x11_drop";
 import "mythic_x11_touchpad";
 import "mythic_x11_image";
 import "mythic_x11_scale";
+import "mythic_x11_place";
 import "mythic_x11_monitors";
 import "mythic_x11_events";
 import "mythic_x11_window";
@@ -88,6 +89,7 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
 
   x11->wake_fd = syscall(290, 0, NONBLOCK_CLOEXEC);    // eventfd2
   mythic_x11_scale_start(x11, desc);
+  mythic_x11_place_start(x11, desc);
   x11->win_w = mythic_x11_scale_device_px(x11, desc->width);
   x11->win_h = mythic_x11_scale_device_px(x11, desc->height);
   mythic_x11_intern_atoms(x11);
@@ -197,7 +199,7 @@ fn x11_wait(self: rawptr, timeout_ms: int32) {
       break;
     }
 
-    if (mythic_x11_scale_follow(x11)) {
+    if (mythic_x11_scale_follow(x11) || mythic_x11_place_follow(x11)) {
       continue;
     }
 

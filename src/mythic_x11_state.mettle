@@ -74,13 +74,21 @@ export struct MythicX11Monitors {
   changed: bool;       // the list is out of date
 }
 
+/// where on the screen the program wants what the window shows
+export struct MythicX11Place {
+  wanted: bool;
+  due: bool;           // the window has just come up and may stand somewhere else
+  checked: bool;       // the user may have moved it since
+  across: int32;
+  down: int32;
+}
+
 export struct MythicX11Sizing {
   min_width: int32;    // logical px
   min_height: int32;
   resizable: bool;
   configured: float32; // from MYTHIC_SCALE or Xft.dpi, 0 follows the monitor
   asked: float32;      // by the program, 0 for none
-  placed: bool;        // it opens at a place the program chose
   moved: bool;         // the window may be on another monitor
 }
 
@@ -174,6 +182,7 @@ export struct MythicX11 {
   scroll: MythicX11Scroll;
   monitors: MythicX11Monitors;
   sizing: MythicX11Sizing;
+  place: MythicX11Place;
   mods: int32;                        // of the newest pointer event
   own_time: int64;                    // server time of the copy
   last_reader: int64;                 // window that asked last, it may be gone by our answer

@@ -380,6 +380,7 @@ fn take_window_change(x11: MythicX11*, packet: uint8*, code: int64) {
     case MAP: {
       if (mythic_x11_rd32(packet, 8) == x11->win) {
         x11->mapped = code == MAP;
+        x11->place.due = x11->place.wanted && x11->mapped && !x11->place.checked;
       }
     }
 

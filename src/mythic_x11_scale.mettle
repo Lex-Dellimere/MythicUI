@@ -41,7 +41,6 @@ export fn mythic_x11_scale_start(x11: MythicX11*, desc: MythicWindowDesc*) {
   sizing->min_width = desc->min_width;
   sizing->min_height = desc->min_height;
   sizing->resizable = desc->resizable;
-  sizing->placed = desc->placed;
   sizing->configured = configured(x11);
   sizing->asked = desc->scale;
   x11->scale = if (desc->scale > 0.0) desc->scale else sizing->configured;
@@ -74,7 +73,7 @@ export fn mythic_x11_scale_set_size_hints(x11: MythicX11*) {
     mythic_x11_wr32(&hints[0], 32, (int64)x11->win_h);
   }
 
-  if (sizing->placed) {
+  if (x11->place.wanted) {
     var flags: int64 = mythic_x11_rd32(&hints[0], 0);
     mythic_x11_wr32(&hints[0], 0, flags | GRAVITY | USER_PLACE);
     mythic_x11_wr32(&hints[0], 68, STATIC);
