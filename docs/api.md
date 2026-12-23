@@ -379,12 +379,13 @@ Geist Serif sets body text, Geist Sans sets labels, buttons and titles, and JetB
 fn mythic_font_load(ui: MythicUi*, path: string) -> int32
 fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32
 fn mythic_font_fallback(ui: MythicUi*, font: int32, other: int32)
+fn mythic_font_fallback_last(ui: MythicUi*, font: int32, other: int32) -> bool
 fn mythic_font_system(ui: MythicUi*, on: bool)
 ```
 
 `mythic_font_load` reads a `.ttf` or `.otf` file, or the first font of a `.ttc`, and returns the font to put in `MythicTextStyle.font`, or -1 when the file is no font. `mythic_font_add` does the same for bytes your app keeps.
 
-A character a font lacks comes from another font. The built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, and `mythic_font_fallback` puts a font of yours in front of them. For any other character, such as Japanese, a window looks through the fonts of the system. That takes a few frames, and a box shows until then. `mythic_font_system(ui, false)` turns the search off. Arabic letters are not joined, Hebrew and Arabic are drawn from left to right, and color emoji are not drawn.
+A character a font lacks comes from another font. The built-in ones cover Latin, Greek, Cyrillic, arrows, math, box drawing and block characters, `mythic_font_fallback` puts a font of yours in front of them and `mythic_font_fallback_last` behind them. A font takes 12. For any other character, such as Japanese, a window looks through the fonts of the system. That takes a few frames, and a box shows until then. `mythic_font_system(ui, false)` turns the search off. Arabic letters are not joined, Hebrew and Arabic are drawn from left to right, and color emoji are not drawn.
 
 A tab character moves to the next multiple of 4 spaces, or of `MythicTextStyle.tab` spaces when that is set.
 

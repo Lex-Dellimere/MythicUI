@@ -12,7 +12,7 @@ export const MYTHIC_FONT_MONO_ALT: int32 = 4;
 // box drawing, blocks and Powerline arrows, drawn by assets/fonts/build_box_font.py
 export const MYTHIC_FONT_BOX: int32 = 5;
 
-const FALLBACKS: int32 = 6;
+const FALLBACKS: int32 = 12;
 
 // Geist Serif ships one weight, so the medium and semibold roles (labels, buttons, titles) use
 // Geist Sans, which has the same vertical metrics.
@@ -25,7 +25,7 @@ var g_mythic_font_box: string = import_str "../assets/fonts/MythicBox-Regular.tt
 
 // fonts tried in order for a glyph the first one lacks
 export struct MythicFallbacks {
-  font: int32[6];
+  font: int32[12];
   n: int32;
 }
 
@@ -163,7 +163,7 @@ export fn mythic_fonts_load(f: MythicFonts*, path: string) -> int32 {
   return id;
 }
 
-/// glyphs that font lacks come from other, tried before the fallbacks it has. at most 6 are kept
+/// glyphs that font lacks come from other, tried before the fallbacks it has. at most 12 are kept
 export fn mythic_fonts_fallback(f: MythicFonts*, font: int32, other: int32) {
   if (font < 0 || font >= f->count || other < 0 || other >= f->count) { return; }
   var c: MythicFallbacks* = &f->fallbacks.data[font];
@@ -175,6 +175,17 @@ export fn mythic_fonts_fallback(f: MythicFonts*, font: int32, other: int32) {
   }
   c->font[0] = other;
   f->chain_version = f->chain_version + 1;
+}
+
+/// the same, tried after the fallbacks font has. false when it has 12 already
+export fn mythic_fonts_fallback_last(f: MythicFonts*, font: int32, other: int32) -> bool {
+  if (font < 0 || font >= f->count || other < 0 || other >= f->count) { return false; }
+  var c: MythicFallbacks* = &f->fallbacks.data[font];
+  if (c->n == FALLBACKS) { return false; }
+  c->font[c->n] = other;
+  c->n = c->n + 1;
+  f->chain_version = f->chain_version + 1;
+  return true;
 }
 
 fn found_with(f: MythicFonts*, cp: uint32) -> int32 {

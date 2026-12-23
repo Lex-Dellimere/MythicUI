@@ -422,9 +422,14 @@ export fn mythic_font_load(ui: MythicUi*, path: string) -> int32 {
 }
 /// characters no other font has come from the fonts of the system. on at first in a window
 export fn mythic_font_system(ui: MythicUi*, on: bool) { ui->fonts->system.on = on; }
-/// glyphs missing in font come from other
+/// glyphs missing in font come from other, before the fallbacks it has
 export fn mythic_font_fallback(ui: MythicUi*, font: int32, other: int32) {
   mythic_fonts_fallback(ui->fonts, font, other);
+}
+/// the same behind the fallbacks it has, so that lines of boxes keep their own font. false when
+/// font has 12 already
+export fn mythic_font_fallback_last(ui: MythicUi*, font: int32, other: int32) -> bool {
+  return mythic_fonts_fallback_last(ui->fonts, font, other);
 }
 export fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32 {
   return mythic_images_add(ui->images, w, h, rgba);
