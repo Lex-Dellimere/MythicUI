@@ -4,10 +4,12 @@ import "mythic_base";
 import "mythic_rule_tables";
 import "mythic_rule_word";
 import "mythic_rule_marks";
+import "mythic_rule_spacing";
+import "mythic_rule_filter";
 
 const DEPTH_MOST: int32 = 6;          // rules that call rules
 const CONTEXT_MOST: int32 = 32;       // glyphs one rule may look at
-const LOOKUPS_MOST: int32 = 512;
+const LOOKUPS_MOST: int32 = 1024;
 
 // a part of a lookup, tried at one glyph
 struct Attempt {
@@ -16,6 +18,7 @@ struct Attempt {
   word: MythicRuleWord*;
   place: int32;
   at: int64;
+  only: uint32;                       // bits of which each glyph it takes has one, 0 for any
   chained: bool;                      // it also looks before and behind
   depth: int32;
   places: int32[32];                  // of the glyphs the rule takes
@@ -52,8 +55,18 @@ fn is_named(table: MythicRuleTable*, naming: Naming, value: int32, glyph: int32)
   return mythic_rule_covered(table, naming.base + (int64)value, glyph) >= 0;
 }
 
+// whether a rule may look at a glyph: when syllables are apart, those behind what it takes may be
+// in another one, as in HarfBuzz
+fn is_in_reach(attempt: Attempt*, one: MythicRuleGlyph*, takes: bool, step: int32) -> bool {
+  var first: MythicRuleGlyph* = &attempt->word->glyphs.data[attempt->place];
+  var wanted: bool = attempt->only == (uint32)0 || (one->uses & attempt->only) != (uint32)0;
+  var may_leave: bool = !attempt->word->apart || (!takes && step > 0);
+
+  return (wanted || !takes) && (may_leave || one->syllable.number == first->syllable.number);
+}
+
 // compares the numbers from at on with the glyphs beside from. returns the last one's place, -1
-// when they differ. places gets them when it is not 0
+// when they differ. places gets them when the rule takes them, and is 0 for those around it
 fn match_row(
   attempt: Attempt*,
   from: int32,
@@ -66,23 +79,32 @@ fn match_row(
   var table: MythicRuleTable* = attempt->lookup->table;
   var word: MythicRuleWord* = attempt->word;
   var place: int32 = from;
+  var i: int32 = 0;
 
-  for i: int32 in 0..row_length {
+  while (i < row_length) {
     place = mythic_rule_beside(attempt->rules, attempt->lookup, word, place, step);
 
     if (place < 0) {
       return -1;
     }
 
+    var one: MythicRuleGlyph* = &word->glyphs.data[place];
     var value: int32 = mythic_rule_u16(table, at + (int64)i * 2);
+    var named: bool = is_named(table, naming, value, one->glyph);
 
-    if (!is_named(table, naming, value, word->glyphs.data[place].glyph)) {
+    if (!named && places == 0 && one->syllable.joiner) {
+      continue;
+    }
+
+    if (!named || !is_in_reach(attempt, one, places != 0, step)) {
       return -1;
     }
 
     if (places != 0) {
       places[i] = place;
     }
+
+    i = i + 1;
   }
 
   return place;
@@ -119,29 +141,65 @@ fn read_pattern(attempt: Attempt*, at: int64, names_first: bool) -> Pattern {
   return pattern;
 }
 
+// glyphs that a call adds behind the one at which count as taken too, and those it removes do not.
+// returns how many are taken then
+fn shift_places(places: int32*, count: int32, which: int32, grown: int32) -> int32 {
+  var next: int32 = which + 1;
+  var added: int32 = mythic_mini(grown, CONTEXT_MOST - count);
+
+  if (added < 0) {
+    added = mythic_maxi(added, next - count);
+    next = next - added;
+  }
+
+  var moved: int32[32];
+
+  for i: int32 in next..count {
+    moved[i] = places[i] + grown;
+  }
+
+  for i: int32 in next..count {
+    places[i + added] = moved[i];
+  }
+
+  for i: int32 in which + 1..next + added {
+    places[i] = places[i - 1] + 1;
+  }
+
+  return count + added;
+}
+
 // runs the lookups a rule calls, each at one of the glyphs it takes
 fn call_lookups(attempt: Attempt*, pattern: Pattern*) -> int32 {
   var table: MythicRuleTable* = attempt->lookup->table;
   var word: MythicRuleWord* = attempt->word;
   var places: int32* = &attempt->places[0];
-  var end: int32 = places[pattern->taken - 1] + 1;
+  var taken: int32 = pattern->taken;
+  var end: int32 = places[taken - 1] + 1;
 
   for i: int32 in 0..pattern->calls {
     var entry: int64 = pattern->calls_at + (int64)i * 4;
     var which: int32 = mythic_rule_u16(table, entry);
 
-    if (which >= pattern->taken) {
+    if (which >= taken) {
       continue;
     }
 
     var length: int64 = word->glyphs.len;
     var called: int32 = mythic_rule_u16(table, entry + 2);
     var inner: MythicLookup = mythic_rule_lookup(table, called, attempt->lookup->placing);
-    apply_lookup(attempt->rules, &inner, word, places[which], attempt->depth + 1);
+    apply_lookup(
+      attempt->rules,
+      &inner,
+      word,
+      places[which],
+      attempt->only,
+      attempt->depth + 1
+    );
     var grown: int32 = (int32)(word->glyphs.len - length);
 
-    for k: int32 in which + 1..pattern->taken {
-      places[k] = mythic_maxi(places[k] + grown, places[which]);
+    if (grown != 0) {
+      taken = shift_places(places, taken, which, grown);
     }
 
     end = mythic_maxi(end + grown, places[which]);
@@ -325,7 +383,8 @@ fn try_letters(attempt: Attempt*, kind: int32) -> int32 {
   return mythic_rule_split(attempt->rules, word, attempt->place, table, set);
 }
 
-// kinds of lookups in GSUB: 1 to 4 letters, 5 and 6 contexts. in GPOS: 4 to 6 marks, 7 and 8
+// kinds of lookups in GSUB: 1 to 4 letters, 5 and 6 contexts. in GPOS: 1 and 2 widths,
+// 3 strokes that meet, 4 to 6 marks, 7 and 8 contexts
 fn try_part(attempt: Attempt*, kind: int32) -> int32 {
   var placing: bool = attempt->lookup->placing;
   var context: int32 = if (placing) 7 else 5;
@@ -337,6 +396,27 @@ fn try_part(attempt: Attempt*, kind: int32) -> int32 {
 
   if (!placing) {
     return try_letters(attempt, kind);
+  }
+
+  if (kind == 3) {
+    return mythic_rule_join_strokes(
+      attempt->rules,
+      attempt->lookup,
+      attempt->word,
+      attempt->place,
+      attempt->at
+    );
+  }
+
+  if (kind == 1 || kind == 2) {
+    return mythic_rule_space(
+      attempt->rules,
+      attempt->lookup,
+      attempt->word,
+      attempt->place,
+      attempt->at,
+      kind
+    );
   }
 
   if (kind < 4 || kind > 6) {
@@ -359,6 +439,7 @@ fn apply_lookup(
   lookup: MythicLookup*,
   word: MythicRuleWord*,
   place: int32,
+  only: uint32,
   depth: int32
 ) -> int32 {
   if (depth > DEPTH_MOST || lookup->at == 0 || (int64)place >= word->glyphs.len) {
@@ -369,7 +450,8 @@ fn apply_lookup(
     return -1;
   }
 
-  var attempt: Attempt = { rules: rules, lookup: lookup, word: word, place: place, depth: depth };
+  var attempt: Attempt = { rules: rules, lookup: lookup, word: word, place: place, only: only };
+  attempt.depth = depth;
 
   for i: int32 in 0..lookup->part_count {
     var kind: int32 = 0;
@@ -384,14 +466,22 @@ fn apply_lookup(
   return -1;
 }
 
-fn run_lookup(rules: MythicFontRules*, lookup: MythicLookup*, word: MythicRuleWord*, form: int32) {
+fn run_lookup(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  picked: MythicPickedLookup*,
+  word: MythicRuleWord*,
+  only: uint32
+) {
   var place: int32 = 0;
 
   while ((int64)place < word->glyphs.len) {
     var end: int32 = -1;
+    var one: MythicRuleGlyph* = &word->glyphs.data[place];
+    var wanted: bool = only == (uint32)0 || (one->uses & only) != (uint32)0;
 
-    if (form == 0 || word->glyphs.data[place].form == form) {
-      end = apply_lookup(rules, lookup, word, place, 0);
+    if (wanted && mythic_rule_may_start(picked, one->glyph)) {
+      end = apply_lookup(rules, lookup, word, place, only, 0);
     }
 
     place = if (end < 0) place + 1 else end;
@@ -431,30 +521,129 @@ fn mark_wanted(table: MythicRuleTable*, language: int64, tags: string, wanted: b
   }
 }
 
-/// applies the features named in tags, four letters each, in the order the font lists its rules.
-/// with a form it only touches glyphs of that form. placing takes them from GPOS
-export fn mythic_font_rules_run(
-  rules: MythicFontRules*,
-  word: MythicRuleWord*,
-  script: string,
-  tags: string,
-  form: int32,
-  placing: bool
-) {
-  var table: MythicRuleTable* = if (placing) &rules->marks else &rules->letters;
-  var language: int64 = mythic_rule_language(table, script);
-
-  if (language == 0 || table->features == 0 || table->lookups == 0) {
-    return;
+fn may_start_in(picked: MythicPickedLookup*, word: MythicRuleWord*) -> bool {
+  for i: int64 in 0..word->glyphs.len {
+    if (mythic_rule_may_start(picked, word->glyphs.data[i].glyph)) {
+      return true;
+    }
   }
 
-  var wanted: bool[512];
+  return false;
+}
+
+fn plan_key(script: string, tags: string, placing: bool) -> uint64 {
+  var key: uint64 = mythic_hash(if (placing) 1 else 2, (uint8*)script.chars, script.length);
+
+  return mythic_hash(key, (uint8*)tags.chars, tags.length);
+}
+
+fn make_plan(
+  rules: MythicFontRules*,
+  script: string,
+  tags: string,
+  placing: bool
+) -> MythicRulePlan {
+  var table: MythicRuleTable* = if (placing) &rules->marks else &rules->letters;
+  var language: int64 = mythic_rule_language(table, script);
+  var plan: MythicRulePlan = { first: (int32)rules->picked.len };
+  plan.key = plan_key(script, tags, placing);
+
+  if (language == 0 || table->features == 0 || table->lookups == 0) {
+    return plan;
+  }
+
+  var wanted: bool[1024];
   mark_wanted(table, language, tags, &wanted[0]);
 
   for i: int32 in 0..LOOKUPS_MOST {
     if (wanted[i]) {
       var lookup: MythicLookup = mythic_rule_lookup(table, i, placing);
-      run_lookup(rules, &lookup, word, form);
+      mythic_vec_push<MythicPickedLookup>(&rules->picked, mythic_rule_filter(&lookup, i));
+      plan.count = plan.count + 1;
     }
   }
+
+  return plan;
+}
+
+fn plan_for(
+  rules: MythicFontRules*,
+  script: string,
+  tags: string,
+  placing: bool
+) -> MythicRulePlan {
+  var key: uint64 = plan_key(script, tags, placing);
+
+  for i: int64 in 0..rules->plans.len {
+    if (rules->plans.data[i].key == key) {
+      return rules->plans.data[i];
+    }
+  }
+
+  var made: MythicRulePlan = make_plan(rules, script, tags, placing);
+  mythic_vec_push<MythicRulePlan>(&rules->plans, made);
+
+  return made;
+}
+
+/// applies the features named in tags, four letters each, in the order the font lists its rules.
+/// only is 0, or the bits of which each glyph has to have one. placing takes the rules from GPOS
+export fn mythic_font_rules_run(
+  rules: MythicFontRules*,
+  word: MythicRuleWord*,
+  script: string,
+  tags: string,
+  only: uint32,
+  placing: bool
+) {
+  var table: MythicRuleTable* = if (placing) &rules->marks else &rules->letters;
+  var plan: MythicRulePlan = plan_for(rules, script, tags, placing);
+
+  for i: int32 in plan.first..plan.first + plan.count {
+    var picked: MythicPickedLookup = rules->picked.data[i];
+
+    if (may_start_in(&picked, word)) {
+      var lookup: MythicLookup = mythic_rule_lookup(table, picked.index, placing);
+      run_lookup(rules, &lookup, &picked, word, only);
+    }
+  }
+}
+
+var g_trial: MythicRuleWord;
+var g_trial_owners: int32[4];
+
+/// whether features would change these glyphs when they stand alone. third is -1 for two glyphs
+export fn mythic_font_rules_would(
+  rules: MythicFontRules*,
+  script: string,
+  tags: string,
+  first: int32,
+  second: int32,
+  third: int32
+) -> bool {
+  var glyphs: int32[3] = [first, second, third];
+  var count: int32 = if (third < 0) 2 else 3;
+  mythic_vec_clear<MythicRuleGlyph>(&g_trial.glyphs);
+  g_trial.owner = &g_trial_owners[0];
+  g_trial.count = count;
+  g_trial.ligatures = 0;
+
+  for i: int32 in 0..count {
+    var one: MythicRuleGlyph = { glyph: glyphs[i], item: i, on: -1, kind: MYTHIC_RULE_LETTER };
+    mythic_vec_push<MythicRuleGlyph>(&g_trial.glyphs, one);
+  }
+
+  mythic_font_rules_run(rules, &g_trial, script, tags, 0, false);
+
+  if (g_trial.glyphs.len != (int64)count) {
+    return true;
+  }
+
+  for i: int32 in 0..count {
+    if (g_trial.glyphs.data[i].past.changed) {
+      return true;
+    }
+  }
+
+  return false;
 }

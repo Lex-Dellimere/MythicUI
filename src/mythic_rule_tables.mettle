@@ -1,6 +1,7 @@
 // reads the rules a font brings for its glyphs: the GSUB, GPOS and GDEF tables. a place that lies
 // outside of a table reads as 0, which ends every search
 import "mythic_types";
+import "mythic_base";
 import "mythic_ttf";
 
 export const MYTHIC_RULE_LETTER: int32 = 1;
@@ -16,6 +17,20 @@ export struct MythicRuleTable {
   lookups: int64;
 }
 
+/// a lookup and a rough test for the glyphs it can start at
+export struct MythicPickedLookup {
+  index: int32;
+  by_low: uint64;              // a bit for the lowest 6 bits of each such glyph
+  by_high: uint64;             // and one for the next 6
+}
+
+/// the lookups that some features of a script name, in the order of the font
+export struct MythicRulePlan {
+  key: uint64;                 // of the script and the features
+  first: int32;                // in picked
+  count: int32;
+}
+
 export struct MythicFontRules {
   letters: MythicRuleTable;    // GSUB, one glyph for another
   marks: MythicRuleTable;      // GPOS, where marks go
@@ -24,6 +39,9 @@ export struct MythicFontRules {
   mark_kinds: int64;
   mark_sets: int64;
   read: bool;
+  plans: MythicVec<MythicRulePlan>;
+  picked: MythicVec<MythicPickedLookup>;    // of all plans
+  ranks: MythicMap<int32>;     // of consonants in a syllable, by glyph + 1
 }
 
 /// one rule set
@@ -103,6 +121,12 @@ export fn mythic_font_rules_open(face: MythicTtf*) -> MythicFontRules {
   }
 
   return rules;
+}
+
+export fn mythic_font_rules_free(rules: MythicFontRules*) {
+  mythic_vec_free<MythicRulePlan>(&rules->plans);
+  mythic_vec_free<MythicPickedLookup>(&rules->picked);
+  mythic_map_free<int32>(&rules->ranks);
 }
 
 /// place of a glyph in a coverage table, -1 when it is not there
@@ -243,6 +267,10 @@ fn script_at(table: MythicRuleTable*, tag: string) -> int64 {
   }
 
   return 0;
+}
+
+export fn mythic_rule_knows_script(table: MythicRuleTable*, script: string) -> bool {
+  return script_at(table, script) != 0;
 }
 
 /// the features of a script, or of the font when it does not know the script

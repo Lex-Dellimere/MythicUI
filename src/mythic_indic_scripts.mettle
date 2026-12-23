@@ -1,0 +1,95 @@
+// how the nine Indian scripts differ, and the syllable that is being shaped
+import "mythic_indic_table";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+
+// how a Ra at the start asks to become a mark over the syllable
+export const MYTHIC_REPH_BY_HALANT: int32 = 0;
+export const MYTHIC_REPH_BY_JOINER: int32 = 1;      // a halant and a joiner
+export const MYTHIC_REPH_BY_SIGN: int32 = 2;        // a character of its own
+
+// bits of a glyph for the features that are not for all of them
+export const MYTHIC_USE_REPH: uint32 = 1;
+export const MYTHIC_USE_HALF: uint32 = 2;
+export const MYTHIC_USE_BELOW: uint32 = 4;
+export const MYTHIC_USE_ABOVE: uint32 = 8;
+export const MYTHIC_USE_POST: uint32 = 16;
+export const MYTHIC_USE_PRE: uint32 = 32;
+export const MYTHIC_USE_START: uint32 = 64;
+
+const DEVANAGARI: int32 = 0;
+const TAMIL: int32 = 5;
+const TELUGU: int32 = 6;
+const KANNADA: int32 = 7;
+const MALAYALAM: int32 = 8;
+
+export struct MythicIndicScript {
+  block: int32;
+  tag: string;
+  old: bool;             // the font has rules for the first tag of the script only
+  reph_rank: int32;
+  reph_way: int32;       // MYTHIC_REPH_*
+}
+
+export struct MythicSyllable {
+  rules: MythicFontRules*;
+  word: MythicRuleWord*;
+  script: MythicIndicScript;
+  halant: int32;         // its glyph
+  base: int32;           // place of the consonant that carries the others, the count for none
+}
+
+const NEW_TAGS: string[9] = [
+  "dev2", "bng2", "gur2", "gjr2", "ory2", "tml2", "tel2", "knd2", "mlm2"
+];
+const OLD_TAGS: string[9] = [
+  "deva", "beng", "guru", "gujr", "orya", "taml", "telu", "knda", "mlym"
+];
+const REPH_RANKS: int32[9] = [
+  MYTHIC_RANK_BEFORE_POST, MYTHIC_RANK_AFTER_SUB, MYTHIC_RANK_BEFORE_SUB, MYTHIC_RANK_BEFORE_POST,
+  MYTHIC_RANK_AFTER_MAIN, MYTHIC_RANK_AFTER_POST, MYTHIC_RANK_AFTER_POST, MYTHIC_RANK_AFTER_POST,
+  MYTHIC_RANK_AFTER_MAIN
+];
+
+export fn mythic_indic_script(rules: MythicFontRules*, block: int32) -> MythicIndicScript {
+  var script: MythicIndicScript = { block: block, reph_rank: REPH_RANKS[block] };
+  script.old = !mythic_rule_knows_script(&rules->letters, NEW_TAGS[block]);
+  script.tag = if (script.old) OLD_TAGS[block] else NEW_TAGS[block];
+
+  if (block == TELUGU) {
+    script.reph_way = MYTHIC_REPH_BY_JOINER;
+  } else if (block == MALAYALAM) {
+    script.reph_way = MYTHIC_REPH_BY_SIGN;
+  }
+
+  return script;
+}
+
+/// the tag to look for in GPOS
+export fn mythic_indic_placing_tag(rules: MythicFontRules*, block: int32) -> string {
+  var known: bool = mythic_rule_knows_script(&rules->marks, NEW_TAGS[block]);
+
+  return if (known) NEW_TAGS[block] else OLD_TAGS[block];
+}
+
+/// whether consonants before the base can take forms below it
+export fn mythic_indic_has_early_below(script: MythicIndicScript*) -> bool {
+  return !script->old && script->block != TELUGU && script->block != KANNADA;
+}
+
+/// whether a consonant without its vowel keeps its shape and shows the halant
+export fn mythic_indic_shows_halant(script: MythicIndicScript*) -> bool {
+  return script->block == TAMIL || script->block == MALAYALAM;
+}
+
+export fn mythic_indic_is_devanagari(script: MythicIndicScript*) -> bool {
+  return script->block == DEVANAGARI;
+}
+
+export fn mythic_indic_is_kannada(script: MythicIndicScript*) -> bool {
+  return script->block == KANNADA;
+}
+
+export fn mythic_indic_is_malayalam(script: MythicIndicScript*) -> bool {
+  return script->block == MALAYALAM;
+}

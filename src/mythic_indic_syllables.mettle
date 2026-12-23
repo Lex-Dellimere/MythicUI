@@ -1,0 +1,227 @@
+// finds where a syllable of an Indian script ends: consonants tied by halants, then vowel signs
+import "mythic_indic_table";
+import "mythic_indic_chars";
+
+/// characters by their roles, and how far they are read
+struct Cursor {
+  codes: uint32*;
+  count: int32;
+  at: int32;
+}
+
+fn role_at(cursor: Cursor*, ahead: int32) -> int32 {
+  if (cursor->at + ahead >= cursor->count) {
+    return -1;
+  }
+
+  return mythic_indic_part(cursor->codes[cursor->at + ahead]).role;
+}
+
+fn take(cursor: Cursor*, role: int32) -> bool {
+  if (role_at(cursor, 0) != role) {
+    return false;
+  }
+
+  cursor->at = cursor->at + 1;
+
+  return true;
+}
+
+fn take_joiner(cursor: Cursor*) -> bool {
+  return take(cursor, MYTHIC_ROLE_JOINER) || take(cursor, MYTHIC_ROLE_NO_JOINER);
+}
+
+fn take_nuktas(cursor: Cursor*) {
+  if (take(cursor, MYTHIC_ROLE_NUKTA)) {
+    take(cursor, MYTHIC_ROLE_NUKTA);
+  }
+}
+
+fn take_consonant(cursor: Cursor*) -> bool {
+  if (!take(cursor, MYTHIC_ROLE_LETTER) && !take(cursor, MYTHIC_ROLE_RA)) {
+    return false;
+  }
+
+  take(cursor, MYTHIC_ROLE_JOINER);
+  take_nuktas(cursor);
+
+  return true;
+}
+
+fn take_halant(cursor: Cursor*) -> bool {
+  var from: int32 = cursor->at;
+  take_joiner(cursor);
+
+  if (!take(cursor, MYTHIC_ROLE_HALANT)) {
+    cursor->at = from;
+
+    return false;
+  }
+
+  if (take(cursor, MYTHIC_ROLE_JOINER)) {
+    take(cursor, MYTHIC_ROLE_NUKTA);
+  }
+
+  return true;
+}
+
+// a vowel sign with what may stand before and behind it
+fn take_matra(cursor: Cursor*) -> bool {
+  var from: int32 = cursor->at;
+
+  while (take_joiner(cursor)) {
+  }
+
+  if (!take(cursor, MYTHIC_ROLE_MATRA)) {
+    take(cursor, MYTHIC_ROLE_SIGN);
+
+    if (!take(cursor, MYTHIC_ROLE_LATE_MATRA)) {
+      cursor->at = from;
+
+      return false;
+    }
+  }
+
+  take(cursor, MYTHIC_ROLE_NUKTA);
+  take(cursor, MYTHIC_ROLE_HALANT);
+
+  return true;
+}
+
+fn take_signs(cursor: Cursor*) {
+  var from: int32 = cursor->at;
+  take_joiner(cursor);
+
+  if (take(cursor, MYTHIC_ROLE_SIGN)) {
+    take(cursor, MYTHIC_ROLE_SIGN);
+    take(cursor, MYTHIC_ROLE_NO_JOINER);
+  } else {
+    cursor->at = from;
+  }
+
+  while (take(cursor, MYTHIC_ROLE_ACCENT)) {
+  }
+}
+
+// everything behind the first letter
+fn take_tail(cursor: Cursor*) {
+  while (true) {
+    var from: int32 = cursor->at;
+
+    if (!take_halant(cursor) || !take_consonant(cursor)) {
+      cursor->at = from;
+
+      break;
+    }
+  }
+
+  take(cursor, MYTHIC_ROLE_MEDIAL);
+
+  if (take_halant(cursor)) {
+    take(cursor, MYTHIC_ROLE_NO_JOINER);
+  } else {
+    while (take_matra(cursor)) {
+    }
+  }
+
+  take_signs(cursor);
+}
+
+// a Ra that becomes a mark over the syllable
+fn take_reph(cursor: Cursor*) {
+  if (take(cursor, MYTHIC_ROLE_REPHA)) {
+    return;
+  }
+
+  if (role_at(cursor, 0) == MYTHIC_ROLE_RA && role_at(cursor, 1) == MYTHIC_ROLE_HALANT) {
+    cursor->at = cursor->at + 2;
+  }
+}
+
+fn consonant_end(cursor: Cursor) -> int32 {
+  var from: int32 = cursor.at;
+
+  if (!take(&cursor, MYTHIC_ROLE_REPHA)) {
+    take(&cursor, MYTHIC_ROLE_STACKER);
+  }
+
+  if (!take_consonant(&cursor)) {
+    return from;
+  }
+
+  take_tail(&cursor);
+
+  return cursor.at;
+}
+
+fn vowel_end(cursor: Cursor) -> int32 {
+  var from: int32 = cursor.at;
+  take_reph(&cursor);
+
+  if (!take(&cursor, MYTHIC_ROLE_VOWEL)) {
+    return from;
+  }
+
+  take_nuktas(&cursor);
+  var joined: Cursor = cursor;
+  take(&joined, MYTHIC_ROLE_JOINER);
+  take_tail(&cursor);
+
+  return if (joined.at > cursor.at) joined.at else cursor.at;
+}
+
+// a digit or another character that stands in for a consonant
+fn placeholder_end(cursor: Cursor) -> int32 {
+  var from: int32 = cursor.at;
+
+  if (role_at(&cursor, 0) == MYTHIC_ROLE_REPHA || role_at(&cursor, 0) == MYTHIC_ROLE_STACKER) {
+    cursor.at = cursor.at + (if (role_at(&cursor, 1) == MYTHIC_ROLE_PLACEHOLDER) 1 else 0);
+  }
+
+  if (!take(&cursor, MYTHIC_ROLE_PLACEHOLDER)) {
+    take_reph(&cursor);
+
+    if (!take(&cursor, MYTHIC_ROLE_CIRCLE)) {
+      return from;
+    }
+  }
+
+  take_nuktas(&cursor);
+  take_tail(&cursor);
+
+  return cursor.at;
+}
+
+fn symbol_end(cursor: Cursor) -> int32 {
+  if (take(&cursor, MYTHIC_ROLE_SYMBOL)) {
+    take(&cursor, MYTHIC_ROLE_NUKTA);
+    take_signs(&cursor);
+  }
+
+  return cursor.at;
+}
+
+// signs without a letter
+fn broken_end(cursor: Cursor) -> int32 {
+  take_reph(&cursor);
+  take_nuktas(&cursor);
+  take_tail(&cursor);
+
+  return cursor.at;
+}
+
+/// the end of the syllable that starts at from, always behind it
+export fn mythic_indic_syllable_end(codes: uint32*, code_count: int32, from: int32) -> int32 {
+  var cursor: Cursor = { codes: codes, count: code_count, at: from };
+  var ends: int32[5] = [
+    consonant_end(cursor), vowel_end(cursor), placeholder_end(cursor), symbol_end(cursor),
+    broken_end(cursor)
+  ];
+  var longest: int32 = from + 1;
+
+  for end in ends {
+    longest = if (end > longest) end else longest;
+  }
+
+  return longest;
+}

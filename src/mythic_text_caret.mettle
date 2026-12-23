@@ -101,6 +101,26 @@ fn behind(layout: MythicTextLayout*, glyph_index: int32, end: int32) -> int32 {
   return next;
 }
 
+// of the room of a character, which may have several glyphs
+fn middle_of(layout: MythicTextLayout*, glyph_index: int32) -> float32 {
+  var offset: int32 = layout->offsets[glyph_index];
+  var left: float32 = layout->lefts[glyph_index];
+  var right: float32 = left + layout->widths[glyph_index];
+  var from: int32 = glyph_index;
+
+  while (from > 0 && layout->offsets[from - 1] == offset) {
+    from = from - 1;
+  }
+
+  while (from < layout->glyph_count && layout->offsets[from] == offset) {
+    left = mythic_minf(left, layout->lefts[from]);
+    right = mythic_maxf(right, layout->lefts[from] + layout->widths[from]);
+    from = from + 1;
+  }
+
+  return (left + right) * 0.5;
+}
+
 /// the glyph in front of which a caret is nearest to across, among [first, end) and end
 export fn mythic_text_nearest_glyph(
   layout: MythicTextLayout*,
@@ -124,7 +144,7 @@ export fn mythic_text_nearest_glyph(
     return first;
   }
 
-  var on_left: bool = across < layout->lefts[hit] + layout->widths[hit] * 0.5;
+  var on_left: bool = across < middle_of(layout, hit);
 
   return if (on_left != mythic_text_is_turned(layout, hit)) hit else behind(layout, hit, end);
 }

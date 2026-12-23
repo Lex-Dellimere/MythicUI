@@ -1,0 +1,183 @@
+// moves glyphs and changes their widths, alone and in pairs, by the values in GPOS
+import "mythic_types";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+
+const PAIRS: int32 = 2;
+const ACROSS: int32 = 1;          // which values a font lists, two bytes each
+const UP: int32 = 2;
+const WIDER: int32 = 4;
+
+fn value_bytes(format: int32) -> int64 {
+  var bytes: int64 = 0;
+
+  for i: int32 in 0..8 {
+    bytes = bytes + (int64)((format >> i) & 1) * 2;
+  }
+
+  return bytes;
+}
+
+fn add_value(table: MythicRuleTable*, at: int64, format: int32, one: MythicRuleGlyph*) {
+  if ((format & ACROSS) != 0) {
+    one->spacing.across = one->spacing.across + mythic_rule_i16(table, at);
+  }
+
+  if ((format & UP) != 0) {
+    var up: int64 = at + value_bytes(format & ACROSS);
+    one->spacing.up = one->spacing.up + mythic_rule_i16(table, up);
+  }
+
+  if ((format & WIDER) != 0) {
+    var wider: int64 = at + value_bytes(format & (ACROSS | UP));
+    one->spacing.wider = one->spacing.wider + mythic_rule_i16(table, wider);
+  }
+}
+
+// where the values for a pair are, 0 for none
+fn listed_pair(table: MythicRuleTable*, at: int64, index: int32, second: int32) -> int64 {
+  var formats: int32 = mythic_rule_u16(table, at + 4);
+  var bytes: int64 = 2 + value_bytes(formats) + value_bytes(mythic_rule_u16(table, at + 6));
+  var set: int64 = mythic_rule_below(table, at, 10 + (int64)index * 2);
+  var low: int32 = 0;
+  var high: int32 = if (set == 0) 0 else mythic_rule_u16(table, set);
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+    var entry: int64 = set + 2 + (int64)middle * bytes;
+    var glyph: int32 = mythic_rule_u16(table, entry);
+
+    if (glyph == second) {
+      return entry + 2;
+    }
+
+    if (glyph < second) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return 0;
+}
+
+fn classed_pair(table: MythicRuleTable*, at: int64, first: int32, second: int32) -> int64 {
+  var row: int32 = mythic_rule_class(table, mythic_rule_below(table, at, 8), first);
+  var column: int32 = mythic_rule_class(table, mythic_rule_below(table, at, 10), second);
+  var columns: int32 = mythic_rule_u16(table, at + 14);
+  var bytes: int64 = value_bytes(mythic_rule_u16(table, at + 4))
+      + value_bytes(mythic_rule_u16(table, at + 6));
+
+  if (row >= mythic_rule_u16(table, at + 12) || column >= columns) {
+    return 0;
+  }
+
+  return at + 16 + ((int64)row * (int64)columns + (int64)column) * bytes;
+}
+
+fn space_pair(
+  table: MythicRuleTable*,
+  word: MythicRuleWord*,
+  place: int32,
+  beside: int32,
+  at: int64,
+  index: int32
+) -> int32 {
+  if (beside < 0) {
+    return -1;
+  }
+
+  var first: MythicRuleGlyph* = &word->glyphs.data[place];
+  var second: MythicRuleGlyph* = &word->glyphs.data[beside];
+  var by_class: bool = mythic_rule_u16(table, at) == 2;
+  var values: int64 = if (by_class) classed_pair(
+    table,
+    at,
+    first->glyph,
+    second->glyph
+  ) else listed_pair(table, at, index, second->glyph);
+
+  if (values == 0) {
+    return -1;
+  }
+
+  var first_format: int32 = mythic_rule_u16(table, at + 4);
+  var second_format: int32 = mythic_rule_u16(table, at + 6);
+  add_value(table, values, first_format, first);
+  add_value(table, values + value_bytes(first_format), second_format, second);
+
+  return if (second_format != 0) beside + 1 else beside;
+}
+
+/// moves the glyph at place, or it and the one beside it for kind 2, by a part of a lookup.
+/// returns the place to go on from, -1 when the part says nothing about it
+export fn mythic_rule_space(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  word: MythicRuleWord*,
+  place: int32,
+  at: int64,
+  kind: int32
+) -> int32 {
+  var table: MythicRuleTable* = lookup->table;
+  var one: MythicRuleGlyph* = &word->glyphs.data[place];
+  var index: int32 = mythic_rule_covered(table, mythic_rule_below(table, at, 2), one->glyph);
+
+  if (index < 0) {
+    return -1;
+  }
+
+  if (kind == PAIRS) {
+    var beside: int32 = mythic_rule_beside(rules, lookup, word, place, 1);
+
+    return space_pair(table, word, place, beside, at, index);
+  }
+
+  var format: int32 = mythic_rule_u16(table, at + 4);
+  var each: bool = mythic_rule_u16(table, at) == 2;
+  add_value(table, if (each) at + 8 + (int64)index * value_bytes(format) else at + 6, format, one);
+
+  return place + 1;
+}
+
+// the anchor where a stroke comes in, or leaves with side 1. 0 for none
+fn stroke_anchor(table: MythicRuleTable*, at: int64, glyph: int32, side: int64) -> int64 {
+  var index: int32 = mythic_rule_covered(table, mythic_rule_below(table, at, 2), glyph);
+
+  return if (index < 0) 0 else mythic_rule_below(table, at, 6 + (int64)index * 4 + side * 2);
+}
+
+/// moves the glyph at place so that its stroke goes on from that of the one before it
+export fn mythic_rule_join_strokes(
+  rules: MythicFontRules*,
+  lookup: MythicLookup*,
+  word: MythicRuleWord*,
+  place: int32,
+  at: int64
+) -> int32 {
+  var table: MythicRuleTable* = lookup->table;
+  var one: MythicRuleGlyph* = &word->glyphs.data[place];
+  var enters: int64 = stroke_anchor(table, at, one->glyph, 0);
+  var beside: int32 = mythic_rule_beside(rules, lookup, word, place, -1);
+
+  if (enters == 0 || beside < 0) {
+    return -1;
+  }
+
+  var before: MythicRuleGlyph* = &word->glyphs.data[beside];
+  var leaves: int64 = stroke_anchor(table, at, before->glyph, 1);
+
+  if (leaves == 0) {
+    return -1;
+  }
+
+  var inset: int32 = mythic_rule_i16(table, enters + 2) + one->spacing.across;
+  before->spacing.wider = mythic_rule_i16(table, leaves + 2) + before->spacing.across;
+  before->spacing.ends = true;
+  one->spacing.wider = one->spacing.wider - inset;
+  one->spacing.across = one->spacing.across - inset;
+  one->spacing.up = before->spacing.up + mythic_rule_i16(table, leaves + 4)
+      - mythic_rule_i16(table, enters + 4);
+
+  return place + 1;
+}

@@ -632,6 +632,11 @@ export fn mythic_fonts_destroy(fonts: MythicFonts*) {
   mythic_color_glyphs_free(&fonts->colors);
   mythic_vec_free<MythicTtf>(&fonts->ttfs);
   mythic_vec_free<int32>(&fonts->tnum);
+
+  for i: int64 in 0..fonts->rules.len {
+    mythic_font_rules_free(&fonts->rules.data[i]);
+  }
+
   mythic_vec_free<MythicFontRules>(&fonts->rules);
   mythic_vec_free<MythicFallbacks>(&fonts->fallbacks);
   mythic_vec_free<MythicFaces>(&fonts->faces);

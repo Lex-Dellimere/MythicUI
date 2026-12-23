@@ -1,0 +1,431 @@
+// puts the parts of a syllable in the order they are drawn in, before the font joins them. follows
+// the OpenType notes on Indian scripts, and HarfBuzz where they leave something open
+import "mythic_base";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+import "mythic_font_rules";
+import "mythic_indic_table";
+import "mythic_indic_chars";
+import "mythic_indic_scripts";
+
+fn role_of(syllable: MythicSyllable*, place: int32) -> int32 {
+  return syllable->word->glyphs.data[place].syllable.role;
+}
+
+fn would(syllable: MythicSyllable*, tags: string, first: int32, second: int32) -> bool {
+  return mythic_font_rules_would(syllable->rules, syllable->script.tag, tags, first, second, -1);
+}
+
+// fonts list a halant with its consonant in either order
+fn would_either(syllable: MythicSyllable*, tags: string, glyph: int32) -> bool {
+  return would(syllable, tags, syllable->halant, glyph)
+      || would(syllable, tags, glyph, syllable->halant);
+}
+
+// where the font can draw a consonant next to the base: below it, behind it or neither
+fn find_rank(syllable: MythicSyllable*, glyph: int32) -> int32 {
+  if (would_either(syllable, "blwfvatu", glyph)) {
+    return MYTHIC_RANK_BELOW;
+  }
+
+  if (would_either(syllable, "pstf", glyph) || would_either(syllable, "pref", glyph)) {
+    return MYTHIC_RANK_POST;
+  }
+
+  return MYTHIC_RANK_BASE;
+}
+
+fn rank_of(syllable: MythicSyllable*, glyph: int32) -> int32 {
+  var key: uint64 = (uint64)(glyph + 1);
+  var known: int32* = mythic_map_get<int32>(&syllable->rules->ranks, key, false);
+
+  if (known != 0) {
+    return *known;
+  }
+
+  var rank: int32 = find_rank(syllable, glyph);
+  *mythic_map_get<int32>(&syllable->rules->ranks, key, true) = rank;
+
+  return rank;
+}
+
+fn rank_consonants(syllable: MythicSyllable*) {
+  if (syllable->halant == 0) {
+    return;
+  }
+
+  for i: int64 in 0..syllable->word->glyphs.len {
+    var one: MythicRuleGlyph* = &syllable->word->glyphs.data[i];
+
+    if (one->syllable.rank == MYTHIC_RANK_BASE) {
+      one->syllable.rank = rank_of(syllable, one->glyph);
+    }
+  }
+}
+
+// characters at the start that become a mark over the syllable, 0 for none
+fn count_reph(syllable: MythicSyllable*) -> int32 {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var way: int32 = syllable->script.reph_way;
+
+  if (way == MYTHIC_REPH_BY_SIGN) {
+    return if (role_of(syllable, 0) == MYTHIC_ROLE_REPHA) 1 else 0;
+  }
+
+  if (syllable->word->glyphs.len < 3 || role_of(syllable, 0) != MYTHIC_ROLE_RA
+      || role_of(syllable, 1) != MYTHIC_ROLE_HALANT) {
+    return 0;
+  }
+
+  var by_joiner: bool = way == MYTHIC_REPH_BY_JOINER;
+  var third: int32 = role_of(syllable, 2);
+  var asked: bool =
+      if (by_joiner) third == MYTHIC_ROLE_JOINER else !mythic_indic_is_joiner(&glyphs[2]);
+
+  if (!asked) {
+    return 0;
+  }
+
+  var forms: bool = would(syllable, "rphf", glyphs[0].glyph, glyphs[1].glyph)
+      || (by_joiner && mythic_font_rules_would(
+        syllable->rules,
+        syllable->script.tag,
+        "rphf",
+        glyphs[0].glyph,
+        glyphs[1].glyph,
+        glyphs[2].glyph
+      ));
+
+  return if (forms) 2 else 0;
+}
+
+// the last consonant at or behind limit that is not drawn below or behind another one
+fn last_base(syllable: MythicSyllable*, limit: int32, none: int32) -> int32 {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var base: int32 = none;
+  var below: bool = false;
+  var place: int32 = (int32)syllable->word->glyphs.len - 1;
+
+  while (place >= limit) {
+    var one: MythicRuleGlyph* = &glyphs[place];
+
+    if (mythic_indic_is_consonant(one)) {
+      base = place;
+      var moves: bool = one->syllable.rank == MYTHIC_RANK_BELOW
+          || (one->syllable.rank == MYTHIC_RANK_POST && !below);
+
+      if (!moves) {
+        break;
+      }
+
+      below = below || one->syllable.rank == MYTHIC_RANK_BELOW;
+    } else if (place > 0 && one->syllable.role == MYTHIC_ROLE_JOINER
+        && mythic_indic_is_halant(&glyphs[place - 1])) {
+      // a joiner behind a halant asks for the half form
+      break;
+    }
+
+    place = place - 1;
+  }
+
+  return base;
+}
+
+// finds the base, and returns whether the syllable starts with a reph
+fn find_base(syllable: MythicSyllable*) -> bool {
+  var count: int32 = (int32)syllable->word->glyphs.len;
+  var reph: int32 = count_reph(syllable);
+  var limit: int32 = reph;
+
+  while (reph > 0 && limit < count
+      && mythic_indic_is_joiner(&syllable->word->glyphs.data[limit])) {
+    limit = limit + 1;
+  }
+
+  syllable->base = last_base(syllable, limit, if (reph > 0) 0 else count);
+
+  // a Ra alone is the base itself
+  return reph > 0 && !(syllable->base == 0 && limit <= 2);
+}
+
+// fonts with old rules want the first halant behind the base after the last consonant
+fn move_old_halant(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var count: int32 = (int32)syllable->word->glyphs.len;
+  var stays: bool = mythic_indic_is_kannada(&syllable->script);
+
+  for i: int32 in syllable->base + 1..count {
+    if (glyphs[i].syllable.role != MYTHIC_ROLE_HALANT) {
+      continue;
+    }
+
+    var to: int32 = count - 1;
+
+    while (to > i && !mythic_indic_is_consonant(&glyphs[to])
+        && !(stays && glyphs[to].syllable.role == MYTHIC_ROLE_HALANT)) {
+      to = to - 1;
+    }
+
+    if (to > i && glyphs[to].syllable.role != MYTHIC_ROLE_HALANT) {
+      mythic_indic_move(glyphs, i, to);
+    }
+
+    return;
+  }
+}
+
+fn is_attached(role: int32) -> bool {
+  return role == MYTHIC_ROLE_JOINER || role == MYTHIC_ROLE_NO_JOINER || role == MYTHIC_ROLE_NUKTA
+      || role == MYTHIC_ROLE_MEDIAL || role == MYTHIC_ROLE_HALANT;
+}
+
+// the rank before that of a vowel sign at the left, which a halant does not move with
+fn rank_before_matra(glyphs: MythicRuleGlyph*, place: int32) -> int32 {
+  var at: int32 = place;
+
+  while (at > 0) {
+    if (glyphs[at - 1].syllable.rank != MYTHIC_RANK_PRE_MATRA) {
+      return glyphs[at - 1].syllable.rank;
+    }
+
+    at = at - 1;
+  }
+
+  return glyphs[place].syllable.rank;
+}
+
+// nuktas, halants and joiners go where the glyph before them goes
+fn attach_marks(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var last: int32 = MYTHIC_RANK_START;
+
+  for i: int32 in 0..(int32)syllable->word->glyphs.len {
+    var part: MythicSyllablePart* = &glyphs[i].syllable;
+
+    if (is_attached(part->role)) {
+      part->rank = last;
+
+      if (part->role == MYTHIC_ROLE_HALANT && last == MYTHIC_RANK_PRE_MATRA) {
+        part->rank = rank_before_matra(glyphs, i);
+      }
+
+      continue;
+    }
+
+    if (part->rank == MYTHIC_RANK_SIGN) {
+      continue;
+    }
+
+    if (part->role == MYTHIC_ROLE_LATE_MATRA && i > 0
+        && glyphs[i - 1].syllable.role == MYTHIC_ROLE_SIGN) {
+      glyphs[i - 1].syllable.rank = part->rank;
+    }
+
+    last = part->rank;
+  }
+}
+
+// consonants behind the base take along what stands between them and the one before
+fn own_what_is_before(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var last: int32 = syllable->base;
+
+  for i: int32 in syllable->base + 1..(int32)syllable->word->glyphs.len {
+    var role: int32 = glyphs[i].syllable.role;
+
+    if (mythic_indic_is_consonant(&glyphs[i])) {
+      for between: int32 in last + 1..i {
+        if (glyphs[between].syllable.rank < MYTHIC_RANK_SIGN) {
+          glyphs[between].syllable.rank = glyphs[i].syllable.rank;
+        }
+      }
+
+      last = i;
+    } else if (role == MYTHIC_ROLE_MATRA || role == MYTHIC_ROLE_LATE_MATRA) {
+      last = i;
+    }
+  }
+}
+
+fn set_ranks(syllable: MythicSyllable*, has_reph: bool) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+
+  for i: int32 in 0..syllable->base {
+    glyphs[i].syllable.rank = mythic_mini(MYTHIC_RANK_PRE, glyphs[i].syllable.rank);
+  }
+
+  if ((int64)syllable->base < syllable->word->glyphs.len) {
+    glyphs[syllable->base].syllable.rank = MYTHIC_RANK_BASE;
+  }
+
+  if (has_reph) {
+    glyphs[0].syllable.rank = MYTHIC_RANK_REPH;
+  }
+}
+
+// by rank, and those of one rank stay as they are
+fn sort(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+
+  for i: int32 in 1..(int32)syllable->word->glyphs.len {
+    var to: int32 = i;
+
+    while (to > 0 && glyphs[to - 1].syllable.rank > glyphs[i].syllable.rank) {
+      to = to - 1;
+    }
+
+    mythic_indic_move(glyphs, i, to);
+  }
+}
+
+fn reverse(glyphs: MythicRuleGlyph*, first: int32, end: int32) {
+  for i: int32 in first..end {
+    mythic_indic_move(glyphs, end - 1, i);
+  }
+}
+
+// several vowel signs at the left stand in the opposite order, each with its marks behind it
+fn turn_left_matras(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var count: int32 = (int32)syllable->word->glyphs.len;
+  var first: int32 = 0;
+
+  while (first < count && glyphs[first].syllable.rank < MYTHIC_RANK_PRE_MATRA) {
+    first = first + 1;
+  }
+
+  var end: int32 = first;
+
+  while (end < count && glyphs[end].syllable.rank == MYTHIC_RANK_PRE_MATRA) {
+    end = end + 1;
+  }
+
+  if (end - first < 2) {
+    return;
+  }
+
+  reverse(glyphs, first, end);
+  var from: int32 = first;
+
+  for i: int32 in first..end {
+    if (mythic_indic_is_matra(&glyphs[i])) {
+      reverse(glyphs, from, i + 1);
+      from = i + 1;
+    }
+  }
+}
+
+fn find_ranked_base(syllable: MythicSyllable*) {
+  var count: int32 = (int32)syllable->word->glyphs.len;
+  syllable->base = 0;
+
+  while (syllable->base < count
+      && syllable->word->glyphs.data[syllable->base].syllable.rank != MYTHIC_RANK_BASE) {
+    syllable->base = syllable->base + 1;
+  }
+}
+
+fn set_uses(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var early: uint32 = MYTHIC_USE_HALF;
+  var late: uint32 = MYTHIC_USE_BELOW | MYTHIC_USE_ABOVE | MYTHIC_USE_POST;
+
+  if (mythic_indic_has_early_below(&syllable->script)) {
+    early = early | MYTHIC_USE_BELOW;
+  }
+
+  for i: int32 in 0..(int32)syllable->word->glyphs.len {
+    var uses: uint32 = if (glyphs[i].syllable.rank == MYTHIC_RANK_REPH) MYTHIC_USE_REPH else 0;
+
+    if (i < syllable->base) {
+      uses = uses | early;
+    } else if (i > syllable->base) {
+      uses = late;
+    }
+
+    glyphs[i].uses = uses;
+  }
+}
+
+// fonts with old rules draw a Ra below half forms too
+fn use_old_vattu(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+
+  for i: int32 in 0..syllable->base - 1 {
+    var is_pair: bool = glyphs[i].syllable.role == MYTHIC_ROLE_RA
+        && glyphs[i + 1].syllable.role == MYTHIC_ROLE_HALANT;
+
+    if (is_pair && (i + 2 == syllable->base
+        || glyphs[i + 2].syllable.role != MYTHIC_ROLE_JOINER)) {
+      glyphs[i].uses = glyphs[i].uses | MYTHIC_USE_BELOW;
+      glyphs[i + 1].uses = glyphs[i + 1].uses | MYTHIC_USE_BELOW;
+    }
+  }
+}
+
+// the first halant and Ra behind the base that the font draws in front of it
+fn use_early_ra(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+
+  for i: int32 in syllable->base + 1..(int32)syllable->word->glyphs.len - 1 {
+    if (would(syllable, "pref", glyphs[i].glyph, glyphs[i + 1].glyph)) {
+      glyphs[i].uses = glyphs[i].uses | MYTHIC_USE_PRE;
+      glyphs[i + 1].uses = glyphs[i + 1].uses | MYTHIC_USE_PRE;
+
+      return;
+    }
+  }
+}
+
+// a character against joining keeps the consonant before it whole
+fn heed_joiners(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+
+  for i: int32 in 1..(int32)syllable->word->glyphs.len {
+    if (glyphs[i].syllable.role != MYTHIC_ROLE_NO_JOINER) {
+      continue;
+    }
+
+    var back: int32 = i - 1;
+    glyphs[back].uses = glyphs[back].uses & ~MYTHIC_USE_HALF;
+
+    while (back > 0 && !mythic_indic_is_consonant(&glyphs[back])) {
+      back = back - 1;
+      glyphs[back].uses = glyphs[back].uses & ~MYTHIC_USE_HALF;
+    }
+  }
+}
+
+/// orders the glyphs of a syllable by where they are drawn and says which features each takes
+export fn mythic_indic_order(syllable: MythicSyllable*) {
+  var glyphs: MythicRuleGlyph* = syllable->word->glyphs.data;
+  var ra_first: bool = syllable->word->glyphs.len >= 3 && role_of(syllable, 0) == MYTHIC_ROLE_RA
+      && role_of(syllable, 1) == MYTHIC_ROLE_HALANT && role_of(syllable, 2) == MYTHIC_ROLE_JOINER;
+
+  // Kannada texts write the joiner on either side of the halant
+  if (ra_first && mythic_indic_is_kannada(&syllable->script)) {
+    mythic_indic_move(glyphs, 1, 2);
+  }
+
+  rank_consonants(syllable);
+  var has_reph: bool = find_base(syllable);
+  set_ranks(syllable, has_reph);
+
+  if (syllable->script.old) {
+    move_old_halant(syllable);
+  }
+
+  attach_marks(syllable);
+  own_what_is_before(syllable);
+  sort(syllable);
+  turn_left_matras(syllable);
+  find_ranked_base(syllable);
+  set_uses(syllable);
+
+  if (syllable->script.old && mythic_indic_is_devanagari(&syllable->script)) {
+    use_old_vattu(syllable);
+  }
+
+  use_early_ra(syllable);
+  heed_joiners(syllable);
+}

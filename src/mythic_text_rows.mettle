@@ -64,7 +64,10 @@ export fn mythic_row_step(layout: MythicTextLayout*, offset: int64, to_right: bo
   var last: int32 = end_glyph(layout, row);
 
   for i: int32 in layout->line_first[row]..last + 1 {
-    if (i < last && layout->widths[i] <= 0.0) {
+    // glyphs without room, and those behind the first one of a character
+    var first: bool = i == 0 || layout->offsets[i] != layout->offsets[i - 1];
+
+    if (i < last && (layout->widths[i] <= 0.0 || !first)) {
       continue;
     }
 

@@ -5,10 +5,42 @@ import "mythic_rule_tables";
 
 const GLYPHS_MOST: int64 = 4096;    // a damaged font must not grow a word without end
 
+/// what the rules did to a glyph
+export struct MythicRulePast {
+  joined: bool;       // it stands for several
+  split: bool;        // it is one of several that stand for one, and joined nothing since
+  piece: int32;       // which of them, from 0
+  changed: bool;
+}
+
+/// how far the font moves a glyph and those behind it, in font units
+export struct MythicRuleSpacing {
+  across: int32;
+  up: int32;
+  wider: int32;       // or its whole width when it ends where the next one starts
+  ends: bool;
+}
+
+/// what a glyph does in a syllable, for scripts that reorder them
+export struct MythicSyllablePart {
+  role: int32;        // MYTHIC_ROLE_*
+  rank: int32;        // MYTHIC_RANK_*
+  number: int32;      // of its syllable
+  joiner: bool;       // rules look past it around what they take
+}
+
+/// width is what the font gives the glyph
+export fn mythic_rule_width(one: MythicRuleGlyph*, width: int32) -> int32 {
+  return if (one->spacing.ends) one->spacing.wider else width + one->spacing.wider;
+}
+
 export struct MythicRuleGlyph {
   glyph: int32;
   item: int32;        // the character it stands for
-  form: int32;        // the one set of rules for forms that applies, 0 for none
+  uses: uint32;       // a bit for each set of rules that is not for every glyph
+  past: MythicRulePast;
+  spacing: MythicRuleSpacing;
+  syllable: MythicSyllablePart;
   kind: int32;        // MYTHIC_RULE_*
   ligature: int32;    // marks and ligatures that belong together share a number
   part: int32;        // of the ligature, from 1, that a mark sits on
@@ -23,6 +55,7 @@ export struct MythicRuleWord {
   glyphs: MythicVec<MythicRuleGlyph>;
   owner: int32*;
   count: int32;       // characters
+  apart: bool;        // rules stay in one syllable
   ligatures: int32;   // numbers given so far
 }
 
@@ -89,7 +122,8 @@ export fn mythic_rule_set_glyph(
 ) {
   var kind: int32 = mythic_rule_kind_of(rules, glyph);
   one->glyph = glyph;
-  one->kind = if (kind != 0) kind else one->kind;
+  one->kind = if (rules->kinds != 0) kind else one->kind;
+  one->past.changed = true;
 }
 
 fn remove_glyph(word: MythicRuleWord*, place: int32) {
@@ -137,6 +171,8 @@ export fn mythic_rule_split(
   for i: int32 in 0..added {
     var glyph: int32 = mythic_rule_u16(table, at + 2 + (int64)i * 2);
     word->glyphs.data[place + i] = one;
+    word->glyphs.data[place + i].past.split = one.past.split || added > 1;
+    word->glyphs.data[place + i].past.piece = if (one.ligature > 0) 0 else i;
     mythic_rule_set_glyph(rules, &word->glyphs.data[place + i], glyph);
   }
 
@@ -216,6 +252,11 @@ export fn mythic_rule_join(
   var joined: MythicRuleGlyph* = &word->glyphs.data[places[0]];
   joined->kind = if (marks) MYTHIC_RULE_MARK else MYTHIC_RULE_LIGATURE;
   mythic_rule_set_glyph(rules, joined, glyph);
+
+  if (place_count > 1) {
+    joined->past.joined = true;
+    joined->past.split = false;
+  }
 
   if (!marks) {
     joined->ligature = word->ligatures;

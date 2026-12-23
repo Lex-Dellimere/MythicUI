@@ -1,0 +1,83 @@
+// a rough and fast test for whether a lookup can start at a glyph, before its tables are read
+import "mythic_types";
+import "mythic_rule_tables";
+
+const ALL: uint64 = 0xFFFFFFFFFFFFFFFF;
+
+fn bit_of(value: int32) -> uint64 {
+  return (uint64)1 << (uint64)(value & 63);
+}
+
+export fn mythic_rule_may_start(picked: MythicPickedLookup*, glyph: int32) -> bool {
+  return (picked->by_low & bit_of(glyph)) != (uint64)0
+      && (picked->by_high & bit_of(glyph >> 6)) != (uint64)0;
+}
+
+// the bits of all values from first to last, which start over after 64
+fn bits_of(first: int32, last: int32) -> uint64 {
+  var bits: uint64 = 0;
+
+  if (last - first >= 63) {
+    return ALL;
+  }
+
+  for value: int32 in first..last + 1 {
+    bits = bits | bit_of(value);
+  }
+
+  return bits;
+}
+
+fn add_range(picked: MythicPickedLookup*, first: int32, last: int32) {
+  picked->by_low = picked->by_low | bits_of(first, last);
+  picked->by_high = picked->by_high | bits_of(first >> 6, last >> 6);
+}
+
+fn add_covered(picked: MythicPickedLookup*, table: MythicRuleTable*, at: int64) {
+  var format: int32 = mythic_rule_u16(table, at);
+
+  if (at == 0) {
+    return;
+  }
+
+  for i: int32 in 0..mythic_rule_u16(table, at + 2) {
+    if (format == 2) {
+      var range: int64 = at + 4 + (int64)i * 6;
+      add_range(picked, mythic_rule_u16(table, range), mythic_rule_u16(table, range + 2));
+    } else {
+      var glyph: int32 = mythic_rule_u16(table, at + 4 + (int64)i * 2);
+      add_range(picked, glyph, glyph);
+    }
+  }
+}
+
+// where a part of a lookup says which glyphs it starts at
+fn start_field(table: MythicRuleTable*, at: int64, kind: int32, placing: bool) -> int64 {
+  var context: int32 = if (placing) 7 else 5;
+
+  if (kind < context || mythic_rule_u16(table, at) != 3) {
+    return 2;
+  }
+
+  if (kind == context) {
+    return 6;
+  }
+
+  return 6 + (int64)mythic_rule_u16(table, at + 2) * 2;
+}
+
+export fn mythic_rule_filter(lookup: MythicLookup*, index: int32) -> MythicPickedLookup {
+  var picked: MythicPickedLookup = { index: index };
+
+  for i: int32 in 0..lookup->part_count {
+    var kind: int32 = 0;
+    var at: int64 = mythic_rule_part(lookup, i, &kind);
+
+    if (at != 0) {
+      var field: int64 = start_field(lookup->table, at, kind, lookup->placing);
+      add_covered(&picked, lookup->table, mythic_rule_below(lookup->table, at, field));
+    }
+  }
+
+  return picked;
+}

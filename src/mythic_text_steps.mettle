@@ -1,9 +1,11 @@
 // steps over what a reader takes for one character: a letter with its marks, a flag, a family
 import "mythic_bidi";
 import "mythic_emoji";
+import "mythic_indic_chars";
 import "mythic_text_breaks";
 import "mythic_utf8";
 
+const NO_JOINER: uint32 = 0x200C;
 const LOOK_BACK: int32 = 64;         // characters read before the one a step to the left ends at
 
 /// what a step has read so far
@@ -12,11 +14,13 @@ export struct MythicTextStep {
   flag_letters: int32;               // in a row
   picture: bool;                     // a picture and nothing but marks behind it
   tied: bool;                        // the last one is a joiner behind a picture
+  consonant: bool;                   // an Indian one and nothing but signs behind it
+  linked: bool;                      // one of these signs is a halant, which ties the next one
 }
 
 fn sits_on_letter(code: uint32) -> bool {
   return mythic_bidi_is_mark(code) || mythic_break_is_unseen(code)
-      || mythic_emoji_is_modifier(code);
+      || mythic_emoji_is_modifier(code) || mythic_indic_is_sign(code);
 }
 
 // a line feed and others that no mark can sit on
@@ -34,7 +38,8 @@ export fn mythic_text_step_holds(step: MythicTextStep*, code: uint32) -> bool {
     return false;
   }
 
-  if (sits_on_letter(code) || (step->tied && mythic_emoji_is_picture(code))) {
+  if (sits_on_letter(code) || (step->tied && mythic_emoji_is_picture(code))
+      || (step->linked && mythic_indic_joins(code))) {
     return true;
   }
 
@@ -46,8 +51,28 @@ export fn mythic_text_step_add(step: MythicTextStep*, code: uint32) {
   step->tied = code == MYTHIC_EMOJI_JOINER && step->picture;
   step->picture = is_picture || (step->picture && sits_on_letter(code));
 
+  if (mythic_indic_is_halant_code(code)) {
+    step->linked = step->consonant;
+  } else if (code == NO_JOINER || !sits_on_letter(code)) {
+    step->linked = false;
+  }
+
+  step->consonant = mythic_indic_joins(code) || (step->consonant && sits_on_letter(code));
   step->flag_letters = if (mythic_emoji_is_flag_letter(code)) step->flag_letters + 1 else 0;
   step->last = code;
+}
+
+/// the place behind what a reader takes for one character at from, among characters
+export fn mythic_text_step_end(codes: uint32*, code_count: int32, from: int32) -> int32 {
+  var step: MythicTextStep;
+  var at: int32 = from;
+
+  while (at < code_count && mythic_text_step_holds(&step, codes[at])) {
+    mythic_text_step_add(&step, codes[at]);
+    at = at + 1;
+  }
+
+  return at;
 }
 
 /// the byte behind what a reader takes for one character at byte_index, or len at the end

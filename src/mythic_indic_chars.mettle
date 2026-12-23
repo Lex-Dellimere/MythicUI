@@ -1,0 +1,125 @@
+// what characters and glyphs do in the syllables of Indian scripts, Devanagari to Malayalam
+import "mythic_indic_table";
+import "mythic_rule_word";
+
+const FIRST_CODE: uint32 = 0x900;
+const END_CODE: uint32 = 0xD80;
+const HALANT_IN_BLOCK: uint32 = 0x4D;
+const TAMIL: int32 = 5;
+
+/// whether a character is in one of the nine scripts
+export fn mythic_indic_has(code: uint32) -> bool {
+  return code >= FIRST_CODE && code < END_CODE;
+}
+
+/// the place of a script among the nine
+export fn mythic_indic_block(code: uint32) -> int32 {
+  return (int32)((code - FIRST_CODE) >> (uint32)7);
+}
+
+/// the sign that takes the vowel off a consonant
+export fn mythic_indic_halant(block: int32) -> uint32 {
+  return FIRST_CODE + (uint32)block * 0x80 + HALANT_IN_BLOCK;
+}
+
+export fn mythic_indic_part(code: uint32) -> MythicSyllablePart {
+  var low: int32 = 0;
+  var high: int32 = MYTHIC_INDIC_CHARS_COUNT;
+
+  while (high - low > 1) {
+    var middle: int32 = (low + high) / 2;
+
+    if ((MYTHIC_INDIC_CHARS[middle] >> (uint32)9) <= code) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+
+  var entry: uint32 = MYTHIC_INDIC_CHARS[low];
+  var part: MythicSyllablePart = { role: (int32)(entry & (uint32)31) };
+  part.rank = (int32)((entry >> (uint32)5) & (uint32)15);
+
+  return part;
+}
+
+/// the first of the two characters that code stands for, and the second one. 0 when it stands for
+/// itself
+export fn mythic_indic_split(code: uint32, second: uint32*) -> uint32 {
+  for i: int32 in 0..MYTHIC_INDIC_PAIRS_COUNT / 3 {
+    if (MYTHIC_INDIC_PAIRS[i * 3] == code) {
+      *second = MYTHIC_INDIC_PAIRS[i * 3 + 2];
+
+      return MYTHIC_INDIC_PAIRS[i * 3 + 1];
+    }
+  }
+
+  return 0;
+}
+
+/// whether the character sits on a consonant, as vowel signs do, and does not start a syllable
+export fn mythic_indic_is_sign(code: uint32) -> bool {
+  if (!mythic_indic_has(code)) {
+    return false;
+  }
+
+  var role: int32 = mythic_indic_part(code).role;
+
+  return role == MYTHIC_ROLE_NUKTA || role == MYTHIC_ROLE_HALANT || role == MYTHIC_ROLE_MATRA
+      || role == MYTHIC_ROLE_SIGN || role == MYTHIC_ROLE_ACCENT || role == MYTHIC_ROLE_MEDIAL
+      || role == MYTHIC_ROLE_LATE_MATRA;
+}
+
+export fn mythic_indic_is_halant_code(code: uint32) -> bool {
+  return mythic_indic_has(code) && mythic_indic_part(code).role == MYTHIC_ROLE_HALANT;
+}
+
+/// whether the character is a consonant that forms one shape with others before or behind it. those
+/// of Tamil stand by themselves
+export fn mythic_indic_joins(code: uint32) -> bool {
+  if (!mythic_indic_has(code) || mythic_indic_block(code) == TAMIL) {
+    return false;
+  }
+
+  var role: int32 = mythic_indic_part(code).role;
+
+  return role == MYTHIC_ROLE_LETTER || role == MYTHIC_ROLE_RA;
+}
+
+fn has_role(one: MythicRuleGlyph*, role: int32) -> bool {
+  return !one->past.joined && one->syllable.role == role;
+}
+
+export fn mythic_indic_is_halant(one: MythicRuleGlyph*) -> bool {
+  return has_role(one, MYTHIC_ROLE_HALANT);
+}
+
+export fn mythic_indic_is_matra(one: MythicRuleGlyph*) -> bool {
+  return has_role(one, MYTHIC_ROLE_MATRA) || has_role(one, MYTHIC_ROLE_LATE_MATRA);
+}
+
+export fn mythic_indic_is_joiner(one: MythicRuleGlyph*) -> bool {
+  return has_role(one, MYTHIC_ROLE_JOINER) || has_role(one, MYTHIC_ROLE_NO_JOINER);
+}
+
+/// also vowels and others that can carry a syllable
+export fn mythic_indic_is_consonant(one: MythicRuleGlyph*) -> bool {
+  return has_role(one, MYTHIC_ROLE_LETTER) || has_role(one, MYTHIC_ROLE_RA)
+      || has_role(one, MYTHIC_ROLE_VOWEL) || has_role(one, MYTHIC_ROLE_MEDIAL)
+      || has_role(one, MYTHIC_ROLE_STACKER) || has_role(one, MYTHIC_ROLE_PLACEHOLDER)
+      || has_role(one, MYTHIC_ROLE_CIRCLE);
+}
+
+/// puts the glyph at from where the one at to is. those between move up by one
+export fn mythic_indic_move(glyphs: MythicRuleGlyph*, from: int32, to: int32) {
+  var moved: MythicRuleGlyph = glyphs[from];
+  var step: int32 = if (to > from) 1 else -1;
+  var at: int32 = from;
+
+  while (at != to) {
+    glyphs[at] = glyphs[at + step];
+    at = at + step;
+  }
+
+  glyphs[to] = moved;
+}

@@ -33,10 +33,22 @@ fn mark_before(
   return if (same_letter(&word->glyphs.data[at], &word->glyphs.data[place])) at else -1;
 }
 
+// marks sit on the first of the glyphs that one was split into
+fn is_later_piece(word: MythicRuleWord*, at: int32) -> bool {
+  if (at == 0 || !word->glyphs.data[at].past.split) {
+    return false;
+  }
+
+  var before: MythicRuleGlyph* = &word->glyphs.data[at - 1];
+
+  return before->past.split && before->kind != MYTHIC_RULE_MARK
+      && before->past.piece + 1 == word->glyphs.data[at].past.piece;
+}
+
 fn letter_before(word: MythicRuleWord*, place: int32) -> int32 {
   var at: int32 = place - 1;
 
-  while (at >= 0 && word->glyphs.data[at].kind == MYTHIC_RULE_MARK) {
+  while (at >= 0 && (word->glyphs.data[at].kind == MYTHIC_RULE_MARK || is_later_piece(word, at))) {
     at = at - 1;
   }
 

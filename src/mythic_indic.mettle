@@ -1,0 +1,324 @@
+// shapes a word of an Indian script: loads the glyphs of each syllable, orders them, lets the font
+// join them, and gives every glyph back to the characters it shows
+import "mythic_types";
+import "mythic_base";
+import "mythic_ttf";
+import "mythic_rule_tables";
+import "mythic_rule_word";
+import "mythic_font_rules";
+import "mythic_text_steps";
+import "mythic_bidi";
+import "mythic_shape";
+import "mythic_indic_table";
+import "mythic_indic_chars";
+import "mythic_indic_scripts";
+import "mythic_indic_syllables";
+import "mythic_indic_order";
+import "mythic_indic_settle";
+
+// two characters that fonts may have as one glyph, and the whole
+const WHOLE_COUNT: int32 = 5;
+const WHOLES: uint32[15] = [
+  0x928, 0x93C, 0x929, 0x930, 0x93C, 0x931, 0x933, 0x93C, 0x934, 0x9AF, 0x9BC, 0x9DF,
+  0xB92, 0xBD7, 0xB94
+];
+
+fn add_glyph(
+  face: MythicTtf*,
+  rules: MythicFontRules*,
+  word: MythicRuleWord*,
+  code: uint32,
+  item: int32
+) {
+  var added: MythicRuleGlyph = { item: item, on: -1, syllable: mythic_indic_part(code) };
+  added.glyph = mythic_ttf_glyph_index(face, code);
+  added.syllable.joiner = added.syllable.role == MYTHIC_ROLE_JOINER;
+  added.kind = mythic_rule_kind_of(rules, added.glyph);
+
+  if (added.kind == 0 && rules->kinds == 0) {
+    var is_mark: bool = mythic_indic_is_sign(code) && mythic_bidi_is_mark(code);
+    added.kind = if (is_mark) MYTHIC_RULE_MARK else MYTHIC_RULE_LETTER;
+  }
+
+  mythic_vec_push<MythicRuleGlyph>(&word->glyphs, added);
+}
+
+// a character, or the two or three it stands for when the font has them
+fn add_char(
+  face: MythicTtf*,
+  rules: MythicFontRules*,
+  word: MythicRuleWord*,
+  code: uint32,
+  item: int32
+) {
+  var second: uint32 = 0;
+  var first: uint32 = mythic_indic_split(code, &second);
+  var has_parts: bool = first != (uint32)0 && mythic_ttf_glyph_index(face, first) != 0
+      && mythic_ttf_glyph_index(face, second) != 0;
+
+  if (!has_parts) {
+    add_glyph(face, rules, word, code, item);
+
+    return;
+  }
+
+  add_char(face, rules, word, first, item);
+  add_glyph(face, rules, word, second, item);
+}
+
+// the whole for two characters when the font has it, or 0
+fn whole_of(face: MythicTtf*, first: uint32, second: uint32) -> uint32 {
+  for i: int32 in 0..WHOLE_COUNT {
+    if (WHOLES[i * 3] == first && WHOLES[i * 3 + 1] == second
+        && mythic_ttf_glyph_index(face, WHOLES[i * 3 + 2]) != 0) {
+      return WHOLES[i * 3 + 2];
+    }
+  }
+
+  return 0;
+}
+
+fn load(
+  face: MythicTtf*,
+  rules: MythicFontRules*,
+  chars: MythicShapeChar*,
+  char_count: int32,
+  word: MythicRuleWord*
+) {
+  mythic_vec_clear<MythicRuleGlyph>(&word->glyphs);
+  word->count = char_count;
+  var i: int32 = 0;
+
+  while (i < char_count) {
+    var code: uint32 = chars[i].code;
+    word->owner[i] = i;
+
+    if (i + 1 < char_count) {
+      var whole: uint32 = whole_of(face, code, chars[i + 1].code);
+
+      if (whole != (uint32)0) {
+        add_glyph(face, rules, word, whole, i);
+        word->owner[i + 1] = i;
+        i = i + 2;
+
+        continue;
+      }
+    }
+
+    if (mythic_ttf_glyph_index(face, code) != 0
+        && (code == 0x929 || code == 0x934 || code == 0x9DF)) {
+      add_glyph(face, rules, word, code, i);
+    } else {
+      add_char(face, rules, word, code, i);
+    }
+
+    i = i + 1;
+  }
+}
+
+// each feature on what the ones before it made
+fn join_consonants(syllable: MythicSyllable*) {
+  var rules: MythicFontRules* = syllable->rules;
+  var word: MythicRuleWord* = syllable->word;
+  var tag: string = syllable->script.tag;
+  mythic_font_rules_run(rules, word, tag, "nukt", 0, false);
+  mythic_font_rules_run(rules, word, tag, "akhn", 0, false);
+  mythic_font_rules_run(rules, word, tag, "rphf", MYTHIC_USE_REPH, false);
+  mythic_font_rules_run(rules, word, tag, "rkrf", 0, false);
+  mythic_font_rules_run(rules, word, tag, "pref", MYTHIC_USE_PRE, false);
+  mythic_font_rules_run(rules, word, tag, "blwf", MYTHIC_USE_BELOW, false);
+  mythic_font_rules_run(rules, word, tag, "abvf", MYTHIC_USE_ABOVE, false);
+  mythic_font_rules_run(rules, word, tag, "half", MYTHIC_USE_HALF, false);
+  mythic_font_rules_run(rules, word, tag, "pstf", MYTHIC_USE_POST, false);
+  mythic_font_rules_run(rules, word, tag, "vatu", 0, false);
+  mythic_font_rules_run(rules, word, tag, "cjct", 0, false);
+}
+
+fn drop_joiners(word: MythicRuleWord*) {
+  var kept: int64 = 0;
+
+  for i: int64 in 0..word->glyphs.len {
+    if (!mythic_indic_is_joiner(&word->glyphs.data[i])) {
+      word->glyphs.data[kept] = word->glyphs.data[i];
+      kept = kept + 1;
+    }
+  }
+
+  word->glyphs.len = kept;
+}
+
+// the last character that a glyph shows
+fn last_shown(word: MythicRuleWord*, glyph: MythicRuleGlyph*) -> int32 {
+  var last: int32 = glyph->item;
+
+  for i: int32 in glyph->item..word->count {
+    if (word->owner[i] == glyph->item) {
+      last = i;
+    }
+  }
+
+  return last;
+}
+
+// the last character of what a reader takes for one, which holds the one at last. first starts one
+fn reader_end(codes: uint32*, code_count: int32, first: int32, last: int32) -> int32 {
+  var end: int32 = first;
+
+  while (end <= last) {
+    end = mythic_text_step_end(codes, code_count, end);
+  }
+
+  return end - 1;
+}
+
+// glyphs that stand in another order than their characters all belong to the first of these, and so
+// do those of a letter with its signs
+fn group_glyphs(word: MythicRuleWord*, codes: uint32*) {
+  var from: int64 = 0;
+  var first: int32 = 0;
+
+  while (from < word->glyphs.len) {
+    var last: int32 = reader_end(codes, word->count, first, first);
+    var end: int64 = from;
+
+    while (end < word->glyphs.len && (end == from || word->glyphs.data[end].item <= last
+        || has_earlier(word, end, last))) {
+      var shown: int32 = last_shown(word, &word->glyphs.data[end]);
+      last = mythic_maxi(last, reader_end(codes, word->count, first, shown));
+      end = end + 1;
+    }
+
+    for i: int64 in from..end {
+      word->glyphs.data[i].item = first;
+    }
+
+    for i: int32 in first..last + 1 {
+      word->owner[i] = first;
+    }
+
+    first = last + 1;
+    from = end;
+  }
+
+  for i: int32 in first..word->count {
+    word->owner[i] = if (first > 0) word->owner[first - 1] else 0;
+  }
+}
+
+// whether a glyph from place on shows a character up to last
+fn has_earlier(word: MythicRuleWord*, place: int64, last: int32) -> bool {
+  for i: int64 in place..word->glyphs.len {
+    if (word->glyphs.data[i].item <= last) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+var g_part: MythicRuleWord;
+var g_part_owners: MythicVec<int32>;
+
+// puts the glyphs of a syllable behind those of the syllables before it
+fn append_part(word: MythicRuleWord*, part: MythicRuleWord*, first: int32) {
+  for i: int64 in 0..part->glyphs.len {
+    var one: MythicRuleGlyph = part->glyphs.data[i];
+    one.item = one.item + first;
+    one.syllable.number = first;
+    mythic_vec_push<MythicRuleGlyph>(&word->glyphs, one);
+  }
+
+  for i: int32 in 0..part->count {
+    word->owner[first + i] = first + part->owner[i];
+  }
+
+  word->ligatures = part->ligatures;
+}
+
+// whether a word starts at from, also behind a digit or the end of a sentence
+fn starts_at(codes: uint32*, from: int32) -> bool {
+  if (from == 0) {
+    return true;
+  }
+
+  var in_block: uint32 = codes[from - 1] & 0x7F;
+
+  return in_block == 0x64 || in_block == 0x65 || (in_block >= 0x66 && in_block <= 0x6F);
+}
+
+fn shape_syllable(
+  face: MythicTtf*,
+  syllable: MythicSyllable*,
+  chars: MythicShapeChar*,
+  char_count: int32,
+  starts_word: bool
+) {
+  var word: MythicRuleWord* = syllable->word;
+  load(face, syllable->rules, chars, char_count, word);
+  mythic_font_rules_run(syllable->rules, word, syllable->script.tag, "loclccmp", 0, false);
+
+  if (word->glyphs.len > 0 && word->glyphs.data[0].syllable.role != MYTHIC_ROLE_SYMBOL) {
+    mythic_indic_order(syllable);
+    join_consonants(syllable);
+    mythic_indic_settle(syllable, starts_word);
+  }
+}
+
+/// the end of a word in one of the nine scripts, at most behind most characters or a little more
+export fn mythic_indic_word_end(
+  codes: uint32*,
+  code_count: int32,
+  from: int32,
+  most: int32
+) -> int32 {
+  var block: int32 = mythic_indic_block(codes[from]);
+  var end: int32 = from;
+
+  while (end < code_count && mythic_indic_has(codes[end])
+      && mythic_indic_block(codes[end]) == block && end - from < most) {
+    end = mythic_indic_syllable_end(codes, code_count, end);
+  }
+
+  return end;
+}
+
+/// fills word with the glyphs of a word in one script, in the order they are drawn. word->owner has
+/// room for char_count characters
+export fn mythic_indic_shape(
+  face: MythicTtf*,
+  rules: MythicFontRules*,
+  chars: MythicShapeChar*,
+  codes: uint32*,
+  char_count: int32,
+  word: MythicRuleWord*
+) {
+  var block: int32 = mythic_indic_block(codes[0]);
+  var syllable: MythicSyllable = { rules: rules, word: &g_part };
+  syllable.script = mythic_indic_script(rules, block);
+  syllable.halant = mythic_ttf_glyph_index(face, mythic_indic_halant(block));
+  var tag: string = syllable.script.tag;
+  var from: int32 = 0;
+  mythic_vec_reserve<int32>(&g_part_owners, (int64)char_count);
+  g_part.owner = g_part_owners.data;
+  mythic_vec_clear<MythicRuleGlyph>(&word->glyphs);
+  word->count = char_count;
+  word->ligatures = 0;
+
+  while (from < char_count) {
+    var end: int32 = mythic_indic_syllable_end(codes, char_count, from);
+    g_part.ligatures = word->ligatures;
+    shape_syllable(face, &syllable, chars + (int64)from, end - from, starts_at(codes, from));
+    append_part(word, &g_part, from);
+    from = end;
+  }
+
+  word->apart = true;
+  mythic_font_rules_run(rules, word, tag, "init", MYTHIC_USE_START, false);
+  mythic_font_rules_run(rules, word, tag, "presabvsblwspstshaln", 0, false);
+  word->apart = false;
+  mythic_font_rules_run(rules, word, tag, "rligcaltcligrclt", 0, false);
+  drop_joiners(word);
+  var placing_tag: string = mythic_indic_placing_tag(rules, block);
+  mythic_font_rules_run(rules, word, placing_tag, "abvmblwmdistmarkmkmk", 0, true);
+  group_glyphs(word, codes);
+}

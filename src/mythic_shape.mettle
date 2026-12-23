@@ -162,6 +162,11 @@ fn script_of_word(chars: MythicShapeChar*, char_count: int32) -> string {
   return script_of(chars[0].code);
 }
 
+// the rules for a form are only for the glyphs of characters in that form
+fn form_bit(form: uint8) -> uint32 {
+  return (uint32)1 << (uint32)form;
+}
+
 fn glyph_of(
   face: MythicTtf*,
   rules: MythicFontRules*,
@@ -170,7 +175,8 @@ fn glyph_of(
 ) -> MythicRuleGlyph {
   var turned: bool = (one->level & (uint8)1) != (uint8)0;
   var code: uint32 = if (turned) mythic_bidi_mirrored(one->code) else one->code;
-  var added: MythicRuleGlyph = { item: char_index, form: (int32)one->form, on: -1 };
+  var added: MythicRuleGlyph = { item: char_index, on: -1 };
+  added.uses = if (one->form == (uint8)0) 0 else form_bit(one->form);
   added.glyph = mythic_ttf_glyph_index(face, code);
   added.kind = mythic_rule_kind_of(rules, added.glyph);
 
@@ -209,10 +215,10 @@ fn load_word(
 
 // shapes and ligatures, which plain Latin text goes without
 fn shape_letters(rules: MythicFontRules*, word: MythicRuleWord*, script: string) {
-  mythic_font_rules_run(rules, word, script, "isol", (int32)ALONE, false);
-  mythic_font_rules_run(rules, word, script, "fina", (int32)LAST, false);
-  mythic_font_rules_run(rules, word, script, "medi", (int32)MIDDLE, false);
-  mythic_font_rules_run(rules, word, script, "init", (int32)FIRST, false);
+  mythic_font_rules_run(rules, word, script, "isol", form_bit(ALONE), false);
+  mythic_font_rules_run(rules, word, script, "fina", form_bit(LAST), false);
+  mythic_font_rules_run(rules, word, script, "medi", form_bit(MIDDLE), false);
+  mythic_font_rules_run(rules, word, script, "init", form_bit(FIRST), false);
   mythic_font_rules_run(rules, word, script, "rlig", 0, false);
   mythic_font_rules_run(rules, word, script, "caltrclt", 0, false);
   mythic_font_rules_run(rules, word, script, "ligaclig", 0, false);
