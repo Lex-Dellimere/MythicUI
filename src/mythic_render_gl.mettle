@@ -244,10 +244,10 @@ fn premul(paint_color: uint32) -> uint32 {
   var mask: uint32 = (uint32)0x00FF00FF;
   var rb: uint32 = (paint_color & mask) * alpha + (uint32)0x00800080;
   rb = ((rb + ((rb >> (uint32)8) & mask)) >> (uint32)8) & mask;
-  var glyph: uint32 = ((paint_color >> (uint32)8) & (uint32)255) * alpha + (uint32)128;
-  glyph = (glyph + (glyph >> (uint32)8)) >> (uint32)8;
+  var green: uint32 = ((paint_color >> (uint32)8) & (uint32)255) * alpha + (uint32)128;
+  green = (green + (green >> (uint32)8)) >> (uint32)8;
 
-  return (alpha << (uint32)24) | rb | (glyph << (uint32)8);
+  return (alpha << (uint32)24) | rb | (green << (uint32)8);
 }
 
 fn q4(value: float32) -> float32 {

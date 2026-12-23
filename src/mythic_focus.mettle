@@ -164,16 +164,16 @@ export fn mythic_focus_group_step(
 
 // the Tab stop for entry_index: groups are entered at their selected member (else the first)
 fn group_stop(list: MythicVec<MythicFocusEnt>*, entry_index: int64) -> int64 {
-  var bits: uint64 = list->data[entry_index].group;
+  var group: uint64 = list->data[entry_index].group;
 
-  if (bits == 0) {
+  if (group == 0) {
     return entry_index;
   }
 
   var first: int64 = -1;
 
   for i: int64 in 0..list->len {
-    if (list->data[i].group == bits) {
+    if (list->data[i].group == group) {
       if (first < 0) {
         first = i;
       }
@@ -229,9 +229,9 @@ fn tab_move(ui: MythicUi*, back: bool) {
       continue;
     }
 
-    var bits: uint64 = list->data[stop].group;
+    var group: uint64 = list->data[stop].group;
 
-    if (bits != 0 && bits == cg) {
+    if (group != 0 && group == cg) {
       continue;
     }
 

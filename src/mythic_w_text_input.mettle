@@ -73,14 +73,6 @@ fn has_width(options: MythicInputOpts*) -> bool {
   return options->width.mode != MYTHIC_FIT || options->width.value != 0.0;
 }
 
-fn field_sizes(theme: MythicTheme*, size: int32) -> MythicControlSize {
-  if (size == MYTHIC_CTRL_SM) {
-    return theme->ctrl.sm;
-  }
-
-  return if (size == MYTHIC_CTRL_LG) theme->ctrl.lg else theme->ctrl.md;
-}
-
 fn field_style(theme: MythicTheme*, size: int32) -> MythicTextStyle {
   var style: MythicTextStyle = theme->type.body;
 
@@ -480,7 +472,7 @@ fn field_of(
   var field: Field = { ui: ui, id: mythic_id(ui, label), buf: buf };
   field.options = options;
   field.inside = inside;
-  field.sizes = field_sizes(theme, options.size);
+  field.sizes = mythic_ctx_control_size(ui, options.size);
   field.style = field_style(theme, options.size);
   field.style.flags = field.style.flags | inside.flags;
   field.scale = if (ui->scale > 0.0) ui->scale else 1.0;

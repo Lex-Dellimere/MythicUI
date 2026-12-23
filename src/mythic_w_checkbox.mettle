@@ -1,0 +1,148 @@
+// checkbox
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_icons";
+import "mythic_toggle_row";
+
+struct CheckPaint {
+  fill: uint32;
+  border: uint32;
+  overlay: uint32;
+  on_fill: uint32;
+  mark_color: uint32;
+  ring: uint32;
+  fill_a: float32;
+  draw: float32;
+  mark_a: float32;
+  scale: float32;
+  focus: float32;
+  radius: float32;
+  mark: int32;
+}
+
+fn check_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: CheckPaint* = (CheckPaint*)data;
+  var base: MythicRect = mythic_ctx_snap_rect(painter, rect);
+  var box: MythicRect = mythic_ctx_scale_rect(base, paint->scale);
+  var rad: MythicCorners = mythic_radius(paint->radius * paint->scale);
+  mythic_paint_fill_exact(painter, box, rad, paint->fill);
+
+  if ((paint->overlay >> 24) != (uint32)0) {
+    mythic_paint_fill_exact(painter, box, rad, paint->overlay);
+  }
+
+  mythic_paint_stroke_exact(painter, box, rad, 1.0, paint->border);
+
+  if (paint->fill_a > 0.0) {
+    mythic_paint_fill_exact(painter, box, rad, mythic_ctx_fade(paint->on_fill, paint->fill_a));
+  }
+
+  if (paint->mark_a > 0.0 && paint->draw > 0.0) {
+    mythic_paint_icon(
+      painter,
+      paint->mark,
+      box,
+      mythic_ctx_fade(paint->mark_color, paint->mark_a),
+      paint->draw
+    );
+  }
+
+  mythic_paint_focus_ring(painter, base, paint->radius, paint->ring, paint->focus);
+}
+
+const MARK_CHECK: int32 = 0;
+const MARK_DASH: int32 = 1;
+
+// an unchecked box keeps the mark it had while that fades
+fn set_mark(ui: MythicUi*, paint: CheckPaint*, id: uint64, checked: bool, mixed: bool) {
+  var state: MythicWState* = mythic_state(ui, id);
+
+  if (checked || mixed) {
+    state->flags = if (mixed && !checked) MARK_DASH else MARK_CHECK;
+  }
+
+  paint->mark = if (state->flags == MARK_DASH) MYTHIC_ICON_INDETERMINATE else MYTHIC_ICON_CHECK;
+}
+
+// a check fills first and then draws its stroke, and an uncheck fades both
+fn animate_mark(ui: MythicUi*, paint: CheckPaint*, id: uint64, on: bool) {
+  var motion: MythicMotion* = &mythic_theme(ui)->motion;
+  var share: float32 = mythic_anim_timed(
+    ui,
+    id,
+    3 | MYTHIC_ANIM_COLOR,
+    if (on) 1.0 else 0.0,
+    if (on) motion->check_ms else motion->uncheck_ms,
+    MYTHIC_CURVE_LINEAR
+  );
+  paint->fill_a = share;
+  paint->mark_a = if (on) 1.0 else share;
+  paint->draw = 1.0;
+
+  if (on && share < 1.0) {
+    var gone: float32 = share * motion->check_ms;
+    var draw_ms: float32 = motion->check_ms - motion->check_draw_start_ms;
+    paint->fill_a = mythic_ease(MYTHIC_CURVE_OUT, gone / motion->check_fill_ms);
+    paint->draw =
+        mythic_ease(MYTHIC_CURVE_OUT, (gone - motion->check_draw_start_ms) / draw_ms);
+  }
+}
+
+fn color_box(ui: MythicUi*, paint: CheckPaint*, state: MythicStateAnim, error: bool) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var colors: MythicColors* = &theme->colors;
+  var border: uint32 =
+      mythic_color_lerp(colors->border_control, colors->border_control_hover, state.hover);
+  paint->radius = theme->radius.sm;
+  paint->fill = colors->bg_input;
+  paint->border = if (error) colors->danger else border;
+  paint->overlay = mythic_ctx_fade(colors->bg_pressed, state.press);
+  paint->on_fill = mythic_ctx_accent(colors, state.hover, state.press);
+  paint->mark_color = colors->text_on_accent;
+  paint->ring = colors->focus_ring;
+  paint->focus = state.focus;
+  paint->scale = 1.0;
+
+  if (!mythic_reduced_motion(ui)) {
+    paint->scale = 1.0 - (1.0 - theme->motion.press_scale) * state.press;
+  }
+}
+
+export fn mythic_checkbox_ex(
+  ui: MythicUi*,
+  label: string,
+  value: bool*,
+  options: MythicToggleOpts
+) -> bool {
+  var id: uint64 = mythic_id(ui, label);
+  var side: float32 = if (options.size == MYTHIC_CTRL_SM) 14.0 else 16.0;
+  var mark: MythicNode* = mythic_toggle_begin(ui, id, side, side);
+  var response: MythicResp =
+      mythic_interact(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_SENSE_CLICK);
+  mythic_focusable(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE);
+
+  if (response.clicked) {
+    *value = options.mixed || !*value;
+  }
+
+  var paint: CheckPaint* = (CheckPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(CheckPaint));
+  set_mark(ui, paint, id, *value, options.mixed);
+  animate_mark(ui, paint, id, *value || options.mixed);
+  color_box(ui, paint, mythic_anim_states(ui, id, response), options.error);
+  mythic_toggle_end(ui, label, mark, &check_paint, (rawptr)paint);
+
+  return response.clicked;
+}
+
+export fn mythic_checkbox(ui: MythicUi*, label: string, value: bool*) -> bool {
+  var options: MythicToggleOpts;
+
+  return mythic_checkbox_ex(ui, label, value, options);
+}

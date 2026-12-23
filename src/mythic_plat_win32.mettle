@@ -1123,160 +1123,187 @@ fn env_scale(out: float32*) -> bool {
   return true;
 }
 
-fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
-  var window: MythicW32* = (MythicW32*)self;
-  g_mythic_w32 = window;
-  window->wake_event = mythic_w32_CreateEventW((rawptr)0, 0, 0, (uint16*)0);
-  mythic_w32_QueryPerformanceFrequency(&window->qpc_freq);
-  window->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * W32_EQCAP);
-  var user32: int64 = mythic_w32_LoadLibraryA("user32.dll");
-  var p_ctx: int64 = mythic_w32_GetProcAddress(user32, "SetProcessDpiAwarenessContext");
-  var aware: bool = false;
+// asks for true pixels on each monitor, or at least on the first
+fn use_true_pixels(user32: int64) {
+  var newer: int64 = mythic_w32_GetProcAddress(user32, "SetProcessDpiAwarenessContext");
 
-  if (p_ctx != 0) {
-    var set_ctx: fn(int64) -> int32 = (fn(int64) -> int32)p_ctx;
-    aware = set_ctx(-4) != 0;     // PER_MONITOR_AWARE_V2
-  }
+  if (newer != 0) {
+    var set_context: fn(int64) -> int32 = (fn(int64) -> int32)newer;
 
-  if (!aware) {
-    var p_old: int64 = mythic_w32_GetProcAddress(user32, "SetProcessDPIAware");
-
-    if (p_old != 0) {
-      var int: fn() -> int32 = (fn() -> int32)p_old;
-      int();
+    // PER_MONITOR_AWARE_V2
+    if (set_context(-4) != 0) {
+      return;
     }
   }
 
+  var older: int64 = mythic_w32_GetProcAddress(user32, "SetProcessDPIAware");
+
+  if (older != 0) {
+    var set_aware: fn() -> int32 = (fn() -> int32)older;
+    set_aware();
+  }
+}
+
+// in the order of MYTHIC_CURSOR_*
+fn load_cursors(window: MythicW32*) {
+  var names: int64[8] = [32512, 32513, 32649, 32644, 32645, 32646, 32648, 32514];
+
+  for i: int32 in 0..8 {
+    window->cursors[i] = mythic_w32_LoadCursorW(0, names[i]);
+  }
+}
+
+fn start_state(window: MythicW32*, desc: MythicWindowDesc*) {
+  var user32: int64 = mythic_w32_LoadLibraryA("user32.dll");
+  window->wake_event = mythic_w32_CreateEventW((rawptr)0, 0, 0, (uint16*)0);
+  mythic_w32_QueryPerformanceFrequency(&window->qpc_freq);
+  window->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * W32_EQCAP);
+  use_true_pixels(user32);
   window->p_get_dpi_for_window = mythic_w32_GetProcAddress(user32, "GetDpiForWindow");
   window->instance = mythic_w32_GetModuleHandleW((uint16*)0);
-  window->cursors[0] = mythic_w32_LoadCursorW(0, 32512);   // IDC_ARROW
-  window->cursors[1] = mythic_w32_LoadCursorW(0, 32513);   // IDC_IBEAM
-  window->cursors[2] = mythic_w32_LoadCursorW(0, 32649);   // IDC_HAND
-  window->cursors[3] = mythic_w32_LoadCursorW(0, 32644);   // IDC_SIZEWE
-  window->cursors[4] = mythic_w32_LoadCursorW(0, 32645);   // IDC_SIZENS
-  window->cursors[5] = mythic_w32_LoadCursorW(0, 32646);   // IDC_SIZEALL
-  window->cursors[6] = mythic_w32_LoadCursorW(0, 32648);   // IDC_NO
-  window->cursors[7] = mythic_w32_LoadCursorW(0, 32514);   // IDC_WAIT
-
+  load_cursors(window);
   window->creating = true;
   window->dpi = system_dpi();
   window->min_lw = desc->min_width;
   window->min_lh = desc->min_height;
   env_scale(&window->env_scale);
-  w32_set_scale(self, 0.0);
+}
 
-  var cname: string = "MythicWindow";
-  var cls: uint16* = mythic_utf16_from_utf8(cname.chars, (int64)cname.length);
-  var wc: W32WndClassExW;
-  wc.cb_size = 80;
-  wc.style = 3;                  // CS_HREDRAW | CS_VREDRAW
+const CS_REDRAW: uint32 = 3;
+const CS_OWNDC: uint32 = 32;             // GL keeps one DC for the window's life
+const WS_SIZING: uint32 = 0x50000;       // THICKFRAME and MAXIMIZEBOX
+const WS_CLIP: uint32 = 0x06000000;      // CLIPCHILDREN and CLIPSIBLINGS
+const USE_DEFAULT: int32 = (int32)0x80000000;
 
-  // CS_OWNDC: GL keeps one DC for the window's life
-  if (window->gl) {
-    wc.style = wc.style | (uint32)32;
-  }
+fn register_class(window: MythicW32*, name: uint16*) -> bool {
+  var class: W32WndClassExW;
+  class.cb_size = 80;
+  class.style = if (window->gl) CS_REDRAW | CS_OWNDC else CS_REDRAW;
+  class.wnd_proc = &w32_wnd_proc;
+  class.instance = window->instance;
+  class.class_name = name;
 
-  wc.wnd_proc = &w32_wnd_proc;
-  wc.instance = window->instance;
-  wc.class_name = cls;
+  return mythic_w32_RegisterClassExW(&class) != (uint16)0;
+}
 
-  if (mythic_w32_RegisterClassExW(&wc) == (uint16)0) {
-    print_err("MythicUI: RegisterClassExW failed\n");
+// outer size for the client size the app asked for
+fn wanted_size(window: MythicW32*, desc: MythicWindowDesc*, width: int32*, height: int32*) {
+  var client_width: int32 = (int32)((float32)desc->width * window->scale + 0.5);
+  var client_height: int32 = (int32)((float32)desc->height * window->scale + 0.5);
+  outer_size(window, client_width, client_height, width, height);
+}
 
-    return 1;
-  }
-
+fn create_window(window: MythicW32*, desc: MythicWindowDesc*, class_name: uint16*) -> bool {
   window->style = (uint32)W32_STYLE;
 
-  if (!desc->resizable) {  // no THICKFRAME / MAXIMIZEBOX
-    window->style = window->style & ~(uint32)0x50000;
+  if (!desc->resizable) {
+    window->style = window->style & ~WS_SIZING;
   }
 
-  if (window->gl) {  // CLIPCHILDREN | CLIPSIBLINGS
-    window->style = window->style | (uint32)0x06000000;
+  if (window->gl) {
+    window->style = window->style | WS_CLIP;
   }
 
-  var cw: int32 = (int32)((float32)desc->width * window->scale + 0.5);
-  var ch: int32 = (int32)((float32)desc->height * window->scale + 0.5);
-  var ow: int32 = 0;
-  var oh: int32 = 0;
-  outer_size(window, cw, ch, &ow, &oh);
+  var width: int32 = 0;
+  var height: int32 = 0;
+  wanted_size(window, desc, &width, &height);
   var title: uint16* = mythic_utf16_from_utf8(desc->title, desc->title_len);
   window->opened = true;
   window->hwnd = mythic_w32_CreateWindowExW(
     0,
-    cls,
+    class_name,
     title,
     window->style,
-    (int32)0x80000000,
-    (int32)0x80000000,
-    ow,
-    oh,
+    USE_DEFAULT,
+    USE_DEFAULT,
+    width,
+    height,
     0,
     0,
     window->instance,
     0
   );
   free(title);
+  window->opened = window->hwnd != 0;
 
-  if (window->hwnd == 0) {
-    window->opened = false;
+  return window->opened;
+}
+
+// the window may have opened on a monitor with another scale
+fn fit_monitor(window: MythicW32*, desc: MythicWindowDesc*) {
+  if (window->p_get_dpi_for_window == 0) {
+    return;
+  }
+
+  var read_dpi: fn(int64) -> uint32 = (fn(int64) -> uint32)window->p_get_dpi_for_window;
+  var dpi: int32 = (int32)read_dpi(window->hwnd);
+
+  if (dpi <= 0 || dpi == window->dpi) {
+    return;
+  }
+
+  var width: int32 = 0;
+  var height: int32 = 0;
+  window->dpi = dpi;
+  w32_set_scale((rawptr)window, 0.0);
+  wanted_size(window, desc, &width, &height);
+  mythic_w32_SetWindowPos(window->hwnd, 0, 0, 0, width, height, 0x16);   // only the size
+}
+
+fn show_window(window: MythicW32*) {
+  var client: W32Rect;
+  mythic_w32_ShowWindow(window->hwnd, 5);
+  mythic_w32_UpdateWindow(window->hwnd);
+  mythic_w32_SetForegroundWindow(window->hwnd);
+  mythic_w32_SetFocus(window->hwnd);
+  mythic_w32_GetClientRect(window->hwnd, &client);
+  window->win_w = mythic_maxi(1, client.right - client.left);
+  window->win_h = mythic_maxi(1, client.bottom - client.top);
+}
+
+// the app starts with the scale, the size and the focus
+fn push_first_events(window: MythicW32*) {
+  window->creating = false;
+  window->eq_head = 0;
+  window->eq_tail = 0;
+  var scale: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: window->scale };
+  push_ev(window, scale);
+  var size: MythicEvent = {
+    kind: MYTHIC_EV_RESIZE,
+    width: window->win_w,
+    height: window->win_h
+  };
+  push_ev(window, size);
+
+  if (mythic_w32_GetFocus() == window->hwnd) {
+    push_plain(window, MYTHIC_EV_FOCUS_IN);
+  }
+}
+
+fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
+  var window: MythicW32* = (MythicW32*)self;
+  var name: string = "MythicWindow";
+  var class_name: uint16* = mythic_utf16_from_utf8(name.chars, (int64)name.length);
+  g_mythic_w32 = window;
+  start_state(window, desc);
+  w32_set_scale(self, 0.0);
+
+  if (!register_class(window, class_name)) {
+    print_err("MythicUI: RegisterClassExW failed\n");
+
+    return 1;
+  }
+
+  if (!create_window(window, desc, class_name)) {
     print_err("MythicUI: CreateWindowExW failed\n");
 
     return 1;
   }
 
   accept_files(window);
-
-  if (window->p_get_dpi_for_window != 0) {
-    var gd: fn(int64) -> uint32 = (fn(int64) -> uint32)window->p_get_dpi_for_window;
-    var wd: int32 = (int32)gd(window->hwnd);
-
-    if (wd > 0 && wd != window->dpi) {
-      window->dpi = wd;
-      w32_set_scale(self, 0.0);
-      cw = (int32)((float32)desc->width * window->scale + 0.5);
-      ch = (int32)((float32)desc->height * window->scale + 0.5);
-      outer_size(window, cw, ch, &ow, &oh);
-      mythic_w32_SetWindowPos(window->hwnd, 0, 0, 0, ow, oh, 0x16);   // NOMOVE|NOZORDER|NOACTIVATE
-    }
-  }
-
-  mythic_w32_ShowWindow(window->hwnd, 5);
-  mythic_w32_UpdateWindow(window->hwnd);
-  mythic_w32_SetForegroundWindow(window->hwnd);
-  mythic_w32_SetFocus(window->hwnd);
-  var rc: W32Rect;
-  mythic_w32_GetClientRect(window->hwnd, &rc);
-  window->win_w = rc.right - rc.left;
-  window->win_h = rc.bottom - rc.top;
-
-  if (window->win_w < 1) {
-    window->win_w = 1;
-  }
-
-  if (window->win_h < 1) {
-    window->win_h = 1;
-  }
-
-  window->creating = false;
-  window->eq_head = 0;
-  window->eq_tail = 0;
-  var se: MythicEvent;
-  se.kind = MYTHIC_EV_SCALE;
-  se.scale = window->scale;
-  push_ev(window, se);
-  var re: MythicEvent;
-  re.kind = MYTHIC_EV_RESIZE;
-  re.width = window->win_w;
-  re.height = window->win_h;
-  push_ev(window, re);
-
-  if (mythic_w32_GetFocus() == window->hwnd) {
-    var fe: MythicEvent;
-    fe.kind = MYTHIC_EV_FOCUS_IN;
-    push_ev(window, fe);
-  }
+  fit_monitor(window, desc);
+  show_window(window);
+  push_first_events(window);
 
   return 0;
 }

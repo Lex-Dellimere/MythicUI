@@ -1,0 +1,365 @@
+// slider
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_w_basic";
+import "mythic_toggle_row";
+
+const THUMB_EDGE: float32 = 7.75;   // from the thumb's middle to its edge, at the track's height
+
+// min == max means 0..1. A step of 0 is continuous, with 1% keyboard steps.
+export struct MythicSliderOpts {
+  min: float32;
+  max: float32;
+  step: float32;
+  width: MythicSize;
+  size: int32;
+}
+
+/// snaps to the step grid from min, and a step of 0 is continuous
+export fn mythic_slider_snap(value: float32, min: float32, max: float32, step: float32) -> float32 {
+  var lo: float32 = mythic_minf(min, max);
+  var hi: float32 = mythic_maxf(min, max);
+  var snapped: float32 = mythic_clampf(value, lo, hi);
+
+  if (step > 0.0) {
+    snapped = lo + mythic_roundf((snapped - lo) / step) * step;
+
+    if (snapped > hi) {
+      snapped = snapped - step;
+    }
+
+    snapped = mythic_clampf(snapped, lo, hi);
+  }
+
+  return snapped;
+}
+
+/// x0 and width in logical px
+export fn mythic_slider_value_at(
+  across: float32,
+  x0: float32,
+  width: float32,
+  min: float32,
+  max: float32,
+  step: float32
+) -> float32 {
+  var share: float32 = 0.0;
+
+  if (width > 0.0) {
+    share = mythic_clampf((across - x0) / width, 0.0, 1.0);
+  }
+
+  return mythic_slider_snap(min + (max - min) * share, min, max, step);
+}
+
+/// arrows move by step (1% when step is 0), PageUp and PageDown by 10%, Home and End
+/// to min and max. Other keys return value.
+export fn mythic_slider_key(
+  value: float32,
+  key: int32,
+  min: float32,
+  max: float32,
+  step: float32
+) -> float32 {
+  var range: float32 = max - min;
+  var st: float32 = step;
+
+  if (st <= 0.0) {
+    st = range / 100.0;
+  }
+
+  var moved: float32 = value;
+
+  if (key == MYTHIC_KEY_LEFT || key == MYTHIC_KEY_DOWN) {
+    moved = value - st;
+  } else if (key == MYTHIC_KEY_RIGHT || key == MYTHIC_KEY_UP) {
+    moved = value + st;
+  } else if (key == MYTHIC_KEY_PAGE_UP) {
+    moved = value + mythic_maxf(st, range * 0.1);
+  } else if (key == MYTHIC_KEY_PAGE_DOWN) {
+    moved = value - mythic_maxf(st, range * 0.1);
+  } else if (key == MYTHIC_KEY_HOME) {
+    moved = min;
+  } else if (key == MYTHIC_KEY_END) {
+    moved = max;
+  } else {
+    return value;
+  }
+
+  return mythic_slider_snap(moved, min, max, step);
+}
+
+struct SliderPaint {
+  pos: float32;
+  track: uint32;
+  fill: uint32;
+  thumb: uint32;
+  thumb_border: uint32;
+  halo: uint32;
+  ring: uint32;
+  focus: float32;
+  shadow: bool;
+  e2: MythicElevLevel;
+}
+
+fn slider_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: SliderPaint* = (SliderPaint*)data;
+  var track_rect: MythicRect = mythic_ctx_snap_rect(painter, rect);
+  var cy: float32 = track_rect.y + track_rect.h / 2.0;
+  var bar: MythicRect = mythic_ctx_snap_rect(
+    painter,
+    { x: track_rect.x, y: cy - 2.0, w: track_rect.w, h: 4.0 }
+  );
+  var end: float32 = track_rect.x + track_rect.w;
+  var cx: float32 = track_rect.x + 8.0 + mythic_maxf(0.0, track_rect.w - 16.0) * paint->pos;
+  // a disabled thumb is translucent, so nothing is drawn under it
+  var off: bool = !paint->shadow;
+  var from: float32 = if (off) cx + THUMB_EDGE else track_rect.x;
+  var to: float32 = if (off) cx - THUMB_EDGE else cx;
+  var left: MythicCorners = { tl: 2.0, bl: 2.0 };
+  var right: MythicCorners = { tr: 2.0, br: 2.0 };
+  var track: MythicRect = { x: from, y: bar.y, w: end - from, h: bar.h };
+  mythic_paint_fill_exact(painter, track, if (off) right else mythic_radius(2.0), paint->track);
+
+  if (paint->pos > 0.0) {
+    var fr: MythicRect = { x: track_rect.x, y: bar.y, w: to - track_rect.x, h: bar.h };
+    mythic_paint_fill_exact(painter, fr, left, paint->fill);
+  }
+
+  var ctr: MythicVec2 = { x: cx, y: cy };
+
+  if ((paint->halo >> 24) != (uint32)0) {
+    mythic_paint_circle(painter, ctr, 14.0, paint->halo);
+  }
+
+  var th: MythicRect = { x: cx - 8.0, y: cy - 8.0, w: 16.0, h: 16.0 };
+  var thr: MythicCorners = mythic_radius(8.0);
+
+  if (paint->shadow) {
+    for i: int32 in 0..paint->e2.count {
+      mythic_paint_shadow_exact(painter, th, thr, paint->e2.s[i]);
+    }
+  }
+
+  mythic_paint_circle(painter, ctr, 8.0, paint->thumb);
+  mythic_paint_stroke_exact(painter, th, thr, 1.0, paint->thumb_border);
+  mythic_paint_focus_ring(painter, th, 8.0, paint->ring, paint->focus);
+}
+
+// one slider while it is declared
+struct Slider {
+  ui: MythicUi*;
+  id: uint64;
+  value: float32*;
+  min: float32;
+  max: float32;
+  step: float32;
+  response: MythicResp;
+  dragged: bool;
+}
+
+// how far the value is from min to max, 0 to 1
+fn value_share(slider: Slider*) -> float32 {
+  if (slider->max == slider->min) {
+    return 0.0;
+  }
+
+  var share: float32 = (*slider->value - slider->min) / (slider->max - slider->min);
+
+  return mythic_clampf(share, 0.0, 1.0);
+}
+
+fn header_begin(slider: Slider*, shown: string, width: MythicSize, wide: bool) {
+  var column: MythicBox = { width: mythic_grow(), gap: 4 };
+  column.width.min = 120.0;
+
+  if (wide) {
+    column.width = width;
+  }
+
+  mythic_column_begin(slider->ui, column);
+  mythic_value_header(slider->ui, shown, mythic_fmt_pct(slider->ui, value_share(slider)));
+}
+
+fn add_track(slider: Slider*, width: MythicSize) {
+  var ui: MythicUi* = slider->ui;
+  mythic_box_begin(ui, { id: slider->id, width: width, height: mythic_fixed(24.0) });
+  slider->response = mythic_interact(
+    ui,
+    slider->id,
+    MYTHIC_FOCUS_WANTS_ARROWS | MYTHIC_SENSE_DRAG | MYTHIC_SENSE_CLICK
+  );
+  mythic_focusable(ui, slider->id, MYTHIC_FOCUS_WANTS_ARROWS);
+  mythic_end(ui);
+}
+
+// the value under the pointer while the thumb is held
+fn take_drag(slider: Slider*) {
+  var ui: MythicUi* = slider->ui;
+  var rect: MythicRect = slider->response.rect;
+  var held: bool = ui->active_id == slider->id && ui->in.mouse_down[1];
+  slider->dragged = held && ui->disabled_depth == 0 && rect.w > 16.0;
+
+  if (slider->dragged) {
+    *slider->value = mythic_slider_value_at(
+      ui->in.mouse.x,
+      rect.x + 8.0,
+      rect.w - 16.0,
+      slider->min,
+      slider->max,
+      slider->step
+    );
+  }
+}
+
+fn take_slider_keys(slider: Slider*) {
+  var ui: MythicUi* = slider->ui;
+  var keys: int32[8] = [
+    MYTHIC_KEY_LEFT, MYTHIC_KEY_RIGHT, MYTHIC_KEY_UP, MYTHIC_KEY_DOWN,
+    MYTHIC_KEY_PAGE_UP, MYTHIC_KEY_PAGE_DOWN, MYTHIC_KEY_HOME, MYTHIC_KEY_END
+  ];
+
+  if (!slider->response.focused || ui->focus_id != slider->id || slider->dragged) {
+    return;
+  }
+
+  for i: int32 in 0..8 {
+    while (mythic_key_consume(ui, keys[i], -1)) {
+      *slider->value =
+          mythic_slider_key(*slider->value, keys[i], slider->min, slider->max, slider->step);
+      ui->focus_visible = true;
+    }
+  }
+}
+
+// the thumb is under the pointer at once and slides after a key
+fn thumb_place(slider: Slider*) -> float32 {
+  var share: float32 = value_share(slider);
+  var slide_ms: float32 = mythic_theme(slider->ui)->motion.slider_key_ms;
+
+  if (slider->dragged) {
+    mythic_anim_set(slider->ui, slider->id, 4 | MYTHIC_ANIM_MOVE, share);
+
+    return share;
+  }
+
+  return mythic_anim_timed(
+    slider->ui,
+    slider->id,
+    4 | MYTHIC_ANIM_MOVE,
+    share,
+    slide_ms,
+    MYTHIC_CURVE_OUT
+  );
+}
+
+fn halo_share(slider: Slider*, anim_slot: int32, on: bool) -> float32 {
+  var tau: float32 = mythic_theme(slider->ui)->motion.slider_halo_tau;
+  var target: float32 = if (on) 1.0 else 0.0;
+
+  return mythic_anim_smooth(
+    slider->ui,
+    slider->id,
+    anim_slot | MYTHIC_ANIM_COLOR,
+    target,
+    tau,
+    tau
+  );
+}
+
+fn halo_color(slider: Slider*) -> uint32 {
+  var colors: MythicColors* = &mythic_theme(slider->ui)->colors;
+  var clear: uint32 = colors->slider_halo_hover & (uint32)0x00FFFFFF;
+  var near: float32 = halo_share(slider, 5, slider->response.hovered || slider->dragged);
+  var hovered: uint32 = mythic_color_lerp(clear, colors->slider_halo_hover, near);
+
+  return mythic_color_lerp(
+    hovered,
+    colors->slider_halo_pressed,
+    halo_share(slider, 6, slider->dragged)
+  );
+}
+
+fn new_slider_paint(slider: Slider*) -> SliderPaint* {
+  var ui: MythicUi* = slider->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var colors: MythicColors* = &theme->colors;
+  var paint: SliderPaint* = (SliderPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(SliderPaint));
+  paint->pos = thumb_place(slider);
+  paint->focus = mythic_anim_states(ui, slider->id, slider->response).focus;
+  paint->halo = halo_color(slider);
+  paint->track = colors->control_track;
+  paint->fill = colors->accent;
+  paint->thumb = colors->slider_thumb;
+  paint->thumb_border = colors->slider_thumb_border;
+  paint->ring = colors->focus_ring;
+  paint->shadow = ui->disabled_depth == 0;
+  paint->e2 = theme->elevation.e2;
+
+  return paint;
+}
+
+export fn mythic_slider_ex(
+  ui: MythicUi*,
+  label: string,
+  value: float32*,
+  options: MythicSliderOpts
+) -> bool {
+  var slider: Slider = {
+    ui: ui,
+    id: mythic_id(ui, label),
+    value: value,
+    min: options.min,
+    max: options.max,
+    step: options.step
+  };
+
+  if (slider.min == slider.max) {
+    slider.min = 0.0;
+    slider.max = 1.0;
+  }
+
+  var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  var labeled: bool = shown.length > 0;
+  var wide: bool = options.width.mode != MYTHIC_FIT || options.width.value != 0.0;
+  var width: MythicSize = mythic_grow();
+  width.min = 120.0;
+
+  if (labeled) {
+    header_begin(&slider, shown, options.width, wide);
+  } else if (wide) {
+    width = options.width;
+  }
+
+  add_track(&slider, width);
+  var before: float32 = *value;
+  take_drag(&slider);
+  take_slider_keys(&slider);
+  mythic_node_paint(ui, &slider_paint, (rawptr)new_slider_paint(&slider));
+
+  if (labeled) {
+    mythic_end(ui);
+  }
+
+  return *value != before;
+}
+
+export fn mythic_slider(
+  ui: MythicUi*,
+  label: string,
+  value: float32*,
+  min: float32,
+  max: float32
+) -> bool {
+  var options: MythicSliderOpts = { min: min, max: max };
+
+  return mythic_slider_ex(ui, label, value, options);
+}

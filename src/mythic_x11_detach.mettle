@@ -23,11 +23,11 @@ export fn mythic_x11_detach_memory_file(name: string, runs: bool) -> int64 {
   return if (fd == -22) syscall(319, name.chars, close_on_exec) else fd;
 }
 
-fn send_file(to: int64, from: int64, item_count: int64) -> bool {
+fn send_file(to: int64, from: int64, byte_count: int64) -> bool {
   var done: int64 = 0;
 
-  while (done < item_count) {
-    var sent: int64 = syscall(40, to, from, 0, item_count - done);
+  while (done < byte_count) {
+    var sent: int64 = syscall(40, to, from, 0, byte_count - done);
 
     if (sent <= 0) {
       return false;

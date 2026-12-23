@@ -674,10 +674,10 @@ fn premul(paint_color: uint32) -> uint32 {
   var mask: uint32 = (uint32)0x00FF00FF;
   var rb: uint32 = (paint_color & mask) * alpha + (uint32)0x00800080;
   rb = ((rb + ((rb >> (uint32)8) & mask)) >> (uint32)8) & mask;
-  var glyph: uint32 = ((paint_color >> (uint32)8) & (uint32)255) * alpha + (uint32)128;
-  glyph = (glyph + (glyph >> (uint32)8)) >> (uint32)8;
+  var green: uint32 = ((paint_color >> (uint32)8) & (uint32)255) * alpha + (uint32)128;
+  green = (green + (green >> (uint32)8)) >> (uint32)8;
 
-  return (alpha << (uint32)24) | rb | (glyph << (uint32)8);
+  return (alpha << (uint32)24) | rb | (green << (uint32)8);
 }
 
 // 4x4 ordered-dither thresholds in (-0.5, 0.5).
@@ -689,11 +689,11 @@ fn bayer(pixel_column: int32, pixel_row: int32) -> float32 {
 
 fn bilerp(from_pixel: uint32, to_pixel: uint32, blend_level: uint32) -> uint32 {
   var mask: uint32 = (uint32)0x00FF00FF;
-  var glyph: uint32 = (uint32)256 - blend_level;
+  var rest: uint32 = (uint32)256 - blend_level;
   var rb: uint32 =
-      (((from_pixel & mask) * glyph + (to_pixel & mask) * blend_level) >> (uint32)8) & mask;
+      (((from_pixel & mask) * rest + (to_pixel & mask) * blend_level) >> (uint32)8) & mask;
   var ag: uint32 =
-      ((((from_pixel >> (uint32)8) & mask) * glyph
+      ((((from_pixel >> (uint32)8) & mask) * rest
           + ((to_pixel >> (uint32)8) & mask) * blend_level) >> (uint32)8) & mask;
 
   return rb | (ag << (uint32)8);

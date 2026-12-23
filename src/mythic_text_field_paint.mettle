@@ -8,6 +8,7 @@ import "mythic_text";
 import "mythic_paint";
 import "mythic_icons";
 import "mythic_w_basic";
+import "mythic_toggle_row";
 
 const UNIT_GAP: float32 = 4.0;
 
@@ -33,12 +34,6 @@ export struct MythicFieldPaint {
   cursor: int64;
   sel_lo: int64;
   sel_hi: int64;
-}
-
-fn alpha_mul(paint_color: uint32, share: float32) -> uint32 {
-  var alpha: float32 = (float32)(paint_color >> 24) * mythic_clampf(share, 0.0, 1.0);
-
-  return ((uint32)mythic_iround(alpha) << 24) | (paint_color & (uint32)0x00FFFFFF);
 }
 
 // device px places of a field's text while it is painted
@@ -113,7 +108,7 @@ fn paint_line(line: Line*, spec: MythicTextSpec) {
   }
 
   if (paint->caret_a > 0.0) {
-    var color: uint32 = alpha_mul(paint->caret, paint->caret_a);
+    var color: uint32 = mythic_ctx_fade(paint->caret, paint->caret_a);
     var width: float32 = mythic_paint_line_w(line->painter, 1.0);
     paint_bar(line, mythic_roundf(caret), width, mythic_paint_color(line->painter, color));
   }

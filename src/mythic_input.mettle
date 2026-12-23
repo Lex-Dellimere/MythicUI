@@ -141,198 +141,252 @@ fn typed_anything(ui: MythicUi*) -> bool {
   return ui->in.keys.len > 0 || ui->in.text.len > 0;
 }
 
+fn move_pointer(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
+  ui->in.mouse.x = ev->x / scale;
+  ui->in.mouse.y = ev->y / scale;
+  ui->in.mouse_inside = true;
+}
+
+const DOUBLE_CLICK_US: int64 = 400000;
+
+// clicks near the last one in time and place count up
+fn count_click(ui: MythicUi*, ev: MythicEvent*) {
+  var time_us: int64 = if (ev->time_us != 0) ev->time_us else ui->time_us;
+  var dx: float32 = ui->in.mouse.x - ui->last_click_pos.x;
+  var dy: float32 = ui->in.mouse.y - ui->last_click_pos.y;
+  var follows: bool = time_us - ui->last_click_us < DOUBLE_CLICK_US && dx * dx + dy * dy <= 16.0;
+  ui->click_count = if (ui->click_count > 0 && follows) ui->click_count + 1 else 1;
+  ui->last_click_us = time_us;
+  ui->last_click_pos = ui->in.mouse;
+}
+
+fn feed_button(ui: MythicUi*, ev: MythicEvent*, scale: float32) -> bool {
+  var button: int32 = ev->button;
+  var down: bool = ev->kind == MYTHIC_EV_MOUSE_DOWN;
+
+  if (button < 1 || button > 3) {
+    return true;
+  }
+
+  var changed: bool = ui->in.mouse_pressed[button] || ui->in.mouse_released[button];
+
+  // a click may move the focus from what was typed
+  if (changed || (ui->in.moved && any_button_down(ui)) || typed_anything(ui)) {
+    return false;
+  }
+
+  move_pointer(ui, ev, scale);
+  ui->in.mods = ev->mods;
+
+  if (down) {
+    ui->alt_alone = false;
+  }
+
+  if (ui->in.mouse_down[button] == down) {
+    return true;
+  }
+
+  ui->in.mouse_down[button] = down;
+  ui->in.mouse_pressed[button] = down;
+  ui->in.mouse_released[button] = !down;
+
+  if (down && button == 1) {
+    count_click(ui, ev);
+  }
+
+  return true;
+}
+
+// Shift turns the wheel sideways
+fn feed_wheel(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
+  var turn: MythicVec2 = { x: ev->wheel_x, y: ev->wheel_y };
+
+  if ((ev->mods & MYTHIC_MOD_SHIFT) != 0 && turn.x == 0.0) {
+    turn.x = -turn.y;
+    turn.y = 0.0;
+  }
+
+  if (ev->precise) {
+    ui->in.wheel_px.x = ui->in.wheel_px.x + turn.x / scale;
+    ui->in.wheel_px.y = ui->in.wheel_px.y + turn.y / scale;
+  } else {
+    ui->in.wheel.x = ui->in.wheel.x + turn.x;
+    ui->in.wheel.y = ui->in.wheel.y + turn.y;
+  }
+}
+
+fn feed_key_down(ui: MythicUi*, ev: MythicEvent*) -> bool {
+  // Tab is handled at frame begin, so it waits behind keys and text already fed
+  var waits: bool = ev->key == MYTHIC_KEY_TAB && typed_anything(ui);
+
+  if (waits || must_follow(ui, ev->key, ev->mods)) {
+    return false;
+  }
+
+  ui->in.mods = ev->mods;
+
+  if (ev->key == MYTHIC_KEY_ALT) {
+    if (!ev->repeat) {
+      ui->alt_alone = (ev->mods & ~MYTHIC_MOD_ALT) == 0;
+    }
+
+    return true;
+  }
+
+  ui->alt_alone = false;
+  var press: MythicKeyEvent = {
+    key: ev->key,
+    mods: ev->mods,
+    repeat: ev->repeat,
+    letter: ev->codepoint,
+    pad: ev->pad
+  };
+  key_push(ui, press);
+
+  return true;
+}
+
+fn feed_key_up(ui: MythicUi*, ev: MythicEvent*) {
+  ui->in.mods = ev->mods;
+
+  if (ev->key == MYTHIC_KEY_ALT && ui->alt_alone) {
+    ui->alt_alone = false;
+    key_push(ui, { key: MYTHIC_KEY_ALT });
+  }
+}
+
+fn feed_text(ui: MythicUi*, ev: MythicEvent*) -> bool {
+  if (must_follow(ui, 0, 0)) {
+    return false;
+  }
+
+  // text is applied before keys, so text typed after an editing key waits a frame
+  for i: int64 in 0..ui->in.keys.len {
+    if (ui->in.keys.data[i].key >= 256) {
+      return false;
+    }
+  }
+
+  mythic_vec_push<uint32>(&ui->in.text, ev->codepoint);
+
+  return true;
+}
+
+fn feed_scale(ui: MythicUi*, new_scale: float32, scale: float32) {
+  if (new_scale <= 0.0) {
+    return;
+  }
+
+  var factor: float32 = scale / new_scale;
+  ui->in.mouse = scaled(ui->in.mouse, factor);
+  ui->mouse_prev = scaled(ui->mouse_prev, factor);
+  ui->last_click_pos = scaled(ui->last_click_pos, factor);
+  ui->scale = new_scale;
+  ui->size.x = (float32)ui->dev_w / new_scale;
+  ui->size.y = (float32)ui->dev_h / new_scale;
+}
+
+fn feed_focus_out(ui: MythicUi*) {
+  ui->in.mouse_inside = false;
+  ui->alt_alone = false;
+  ui->deactivated = true;
+  ui->in.mods = 0;
+
+  for i: int32 in 0..4 {
+    ui->in.mouse_down[i] = false;
+  }
+}
+
+// events that never wait
+fn feed_window(ui: MythicUi*, ev: MythicEvent*, scale: float32) {
+  switch (ev->kind) {
+    case MYTHIC_EV_RESIZE: {
+      ui->dev_w = ev->width;
+      ui->dev_h = ev->height;
+      ui->size.x = (float32)ev->width / scale;
+      ui->size.y = (float32)ev->height / scale;
+    }
+
+    case MYTHIC_EV_SCALE: {
+      feed_scale(ui, ev->scale, scale);
+    }
+
+    case MYTHIC_EV_FOCUS_IN: {
+      ui->deactivated = false;
+    }
+
+    case MYTHIC_EV_FOCUS_OUT: {
+      feed_focus_out(ui);
+    }
+
+    case MYTHIC_EV_CLOSE: {
+      ui->close_requested = true;
+      ui->close_forced = ui->close_forced || ev->repeat;
+    }
+
+    default: { }
+  }
+}
+
 /// takes one button change per frame, so a press hit-tests where it happened. It returns false
 /// when the event must wait for the next frame, and the caller keeps it.
 export fn mythic_ctx_feed(ui: MythicUi*, ev: MythicEvent*) -> bool {
   var kind: int32 = ev->kind;
-  var scale: float32 = ui->scale;
+  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  var drops: bool = kind >= MYTHIC_EV_DROP && kind <= MYTHIC_EV_DROP_LEAVE;
+  var moves: bool = kind == MYTHIC_EV_MOUSE_MOVE || kind == MYTHIC_EV_MOUSE_LEAVE;
 
-  if (scale <= 0.0) {
-    scale = 1.0;
+  // a click still lands where it was, and with the modifiers it had
+  if ((moves || drops || kind == MYTHIC_EV_MODS) && button_changed(ui)) {
+    return false;
   }
 
-  if (kind == MYTHIC_EV_MOUSE_MOVE) {
-    if (button_changed(ui)) {
-      return false;
+  if (kind == MYTHIC_EV_MODS && typed_anything(ui)) {
+    return false;
+  }
+
+  switch (kind) {
+    case MYTHIC_EV_MOUSE_MOVE: {
+      move_pointer(ui, ev, scale);
+      ui->in.moved = true;
     }
 
-    ui->in.mouse.x = ev->x / scale;
-    ui->in.mouse.y = ev->y / scale;
-    ui->in.mouse_inside = true;
-    ui->in.moved = true;
-  } else if (kind == MYTHIC_EV_MOUSE_DOWN || kind == MYTHIC_EV_MOUSE_UP) {
-    var button: int32 = ev->button;
-
-    if (button < 1 || button > 3) {
-      return true;
+    case MYTHIC_EV_MOUSE_LEAVE: {
+      ui->in.mouse_inside = false;
     }
 
-    if (ui->in.mouse_pressed[button] || ui->in.mouse_released[button]) {
-      return false;
+    case MYTHIC_EV_MOUSE_DOWN:
+    case MYTHIC_EV_MOUSE_UP: {
+      return feed_button(ui, ev, scale);
     }
 
-    if (ui->in.moved && any_button_down(ui)) {
-      return false;
+    case MYTHIC_EV_WHEEL: {
+      feed_wheel(ui, ev, scale);
     }
 
-    if (typed_anything(ui)) {  // a click may move the focus from what was typed
-      return false;
+    case MYTHIC_EV_KEY_DOWN: {
+      return feed_key_down(ui, ev);
     }
 
-    ui->in.mouse.x = ev->x / scale;
-    ui->in.mouse.y = ev->y / scale;
-    ui->in.mouse_inside = true;
-    ui->in.mods = ev->mods;
-
-    if (kind == MYTHIC_EV_MOUSE_DOWN) {
-      ui->alt_alone = false;
-
-      if (ui->in.mouse_down[button]) {
-        return true;
-      }
-
-      ui->in.mouse_down[button] = true;
-      ui->in.mouse_pressed[button] = true;
-
-      if (button == 1) {
-        var time_us: int64 = ev->time_us;
-
-        if (time_us == 0) {
-          time_us = ui->time_us;
-        }
-
-        var dx: float32 = ui->in.mouse.x - ui->last_click_pos.x;
-        var dy: float32 = ui->in.mouse.y - ui->last_click_pos.y;
-
-        if (ui->click_count > 0 && time_us - ui->last_click_us < 400000
-            && dx * dx + dy * dy <= 16.0) {
-          ui->click_count = ui->click_count + 1;
-        } else {
-          ui->click_count = 1;
-        }
-
-        ui->last_click_us = time_us;
-        ui->last_click_pos = ui->in.mouse;
-      }
-    } else {
-      if (!ui->in.mouse_down[button]) {
-        return true;
-      }
-
-      ui->in.mouse_down[button] = false;
-      ui->in.mouse_released[button] = true;
-    }
-  } else if (kind == MYTHIC_EV_WHEEL) {
-    var wx: float32 = ev->wheel_x;
-    var wy: float32 = ev->wheel_y;
-
-    if ((ev->mods & MYTHIC_MOD_SHIFT) != 0 && wx == 0.0) {
-      wx = -wy;
-      wy = 0.0;
+    case MYTHIC_EV_KEY_UP: {
+      feed_key_up(ui, ev);
     }
 
-    if (ev->precise) {
-      ui->in.wheel_px.x = ui->in.wheel_px.x + wx / scale;
-      ui->in.wheel_px.y = ui->in.wheel_px.y + wy / scale;
-    } else {
-      ui->in.wheel.x = ui->in.wheel.x + wx;
-      ui->in.wheel.y = ui->in.wheel.y + wy;
-    }
-  } else if (kind == MYTHIC_EV_KEY_DOWN) {
-    // Tab is handled at frame begin, so it waits behind keys and text already fed
-    if (ev->key == MYTHIC_KEY_TAB && typed_anything(ui)) {
-      return false;
+    case MYTHIC_EV_TEXT: {
+      return feed_text(ui, ev);
     }
 
-    if (must_follow(ui, ev->key, ev->mods)) {
-      return false;
+    case MYTHIC_EV_MODS: {
+      ui->in.mods = ev->mods;
     }
 
-    ui->in.mods = ev->mods;
-
-    if (ev->key == MYTHIC_KEY_ALT) {
-      if (!ev->repeat) {
-        ui->alt_alone = (ev->mods & ~MYTHIC_MOD_ALT) == 0;
-      }
-
-      return true;
+    default: {
+      feed_window(ui, ev, scale);
     }
+  }
 
-    ui->alt_alone = false;
-    key_push(ui, {
-      key: ev->key, mods: ev->mods, repeat: ev->repeat, letter: ev->codepoint, pad: ev->pad
-    });
-  } else if (kind == MYTHIC_EV_KEY_UP) {
-    ui->in.mods = ev->mods;
-
-    if (ev->key == MYTHIC_KEY_ALT && ui->alt_alone) {
-      ui->alt_alone = false;
-      key_push(ui, { key: MYTHIC_KEY_ALT });
-    }
-  } else if (kind == MYTHIC_EV_TEXT) {
-    if (must_follow(ui, 0, 0)) {
-      return false;
-    }
-
-    // text is applied before keys, so text typed after an editing key waits a frame
-    for i: int64 in 0..ui->in.keys.len {
-      if (ui->in.keys.data[i].key >= 256) {
-        return false;
-      }
-    }
-
-    mythic_vec_push<uint32>(&ui->in.text, ev->codepoint);
-  } else if (kind == MYTHIC_EV_RESIZE) {
-    ui->dev_w = ev->width;
-    ui->dev_h = ev->height;
-    ui->size.x = (float32)ev->width / scale;
-    ui->size.y = (float32)ev->height / scale;
-  } else if (kind == MYTHIC_EV_SCALE) {
-    if (ev->scale > 0.0) {
-      var factor: float32 = scale / ev->scale;
-      ui->in.mouse = scaled(ui->in.mouse, factor);
-      ui->mouse_prev = scaled(ui->mouse_prev, factor);
-      ui->last_click_pos = scaled(ui->last_click_pos, factor);
-      ui->scale = ev->scale;
-      ui->size.x = (float32)ui->dev_w / ev->scale;
-      ui->size.y = (float32)ui->dev_h / ev->scale;
-    }
-  } else if (kind == MYTHIC_EV_MOUSE_LEAVE) {
-    if (button_changed(ui)) {  // a click just before leaving still lands
-      return false;
-    }
-
-    ui->in.mouse_inside = false;
-  } else if (kind == MYTHIC_EV_FOCUS_OUT) {
-    ui->in.mouse_inside = false;
-    ui->alt_alone = false;
-    ui->deactivated = true;
-    ui->in.mods = 0;
-
-    for i: int32 in 0..4 {
-      ui->in.mouse_down[i] = false;
-    }
-  } else if (kind == MYTHIC_EV_MODS) {
-    // keys and clicks of this frame are still read with the modifiers they had
-    if (typed_anything(ui) || button_changed(ui)) {
-      return false;
-    }
-
-    ui->in.mods = ev->mods;
-  } else if (kind >= MYTHIC_EV_DROP && kind <= MYTHIC_EV_DROP_LEAVE) {
-    if (button_changed(ui)) {
-      return false;
-    }
-
+  if (drops) {
     drop_event(ui, ev, scale);
-  } else if (kind == MYTHIC_EV_FOCUS_IN) {
-    ui->deactivated = false;
-  } else if (kind == MYTHIC_EV_CLOSE) {
-    ui->close_requested = true;
-
-    if (ev->repeat) {
-      ui->close_forced = true;
-    }
   }
 
   return true;
@@ -453,25 +507,25 @@ export fn mythic_take_text(ui: MythicUi*) -> string {
   var written: int64 = 0;
 
   for i: int64 in 0..count {
-    var color: uint32 = ui->in.text.data[i];
+    var code: uint32 = ui->in.text.data[i];
 
-    if (color < (uint32)0x80) {
-      bytes[written] = (uint8)color;
+    if (code < (uint32)0x80) {
+      bytes[written] = (uint8)code;
       written = written + 1;
-    } else if (color < (uint32)0x800) {
-      bytes[written] = (uint8)((uint32)0xC0 | (color >> 6));
-      bytes[written + 1] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+    } else if (code < (uint32)0x800) {
+      bytes[written] = (uint8)((uint32)0xC0 | (code >> 6));
+      bytes[written + 1] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
       written = written + 2;
-    } else if (color < (uint32)0x10000) {
-      bytes[written] = (uint8)((uint32)0xE0 | (color >> 12));
-      bytes[written + 1] = (uint8)((uint32)0x80 | ((color >> 6) & (uint32)0x3F));
-      bytes[written + 2] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+    } else if (code < (uint32)0x10000) {
+      bytes[written] = (uint8)((uint32)0xE0 | (code >> 12));
+      bytes[written + 1] = (uint8)((uint32)0x80 | ((code >> 6) & (uint32)0x3F));
+      bytes[written + 2] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
       written = written + 3;
     } else {
-      bytes[written] = (uint8)((uint32)0xF0 | (color >> 18));
-      bytes[written + 1] = (uint8)((uint32)0x80 | ((color >> 12) & (uint32)0x3F));
-      bytes[written + 2] = (uint8)((uint32)0x80 | ((color >> 6) & (uint32)0x3F));
-      bytes[written + 3] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+      bytes[written] = (uint8)((uint32)0xF0 | (code >> 18));
+      bytes[written + 1] = (uint8)((uint32)0x80 | ((code >> 12) & (uint32)0x3F));
+      bytes[written + 2] = (uint8)((uint32)0x80 | ((code >> 6) & (uint32)0x3F));
+      bytes[written + 3] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
       written = written + 4;
     }
   }

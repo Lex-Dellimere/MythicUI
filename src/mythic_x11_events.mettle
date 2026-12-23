@@ -1,0 +1,380 @@
+// what the packets of the X server become for the app
+import "std/mem";
+import "mythic_types";
+import "mythic_x11_state";
+import "mythic_x11_wire";
+import "mythic_x11_keymap";
+import "mythic_x11_clipboard";
+import "mythic_x11_drop";
+import "mythic_x11_touchpad";
+import "mythic_x11_image";
+
+// event codes of the core protocol
+const KEY_PRESS: int64 = 2;
+const KEY_RELEASE: int64 = 3;
+const BUTTON_PRESS: int64 = 4;
+const BUTTON_RELEASE: int64 = 5;
+const MOTION: int64 = 6;
+const ENTER: int64 = 7;
+const LEAVE: int64 = 8;
+const FOCUS_IN: int64 = 9;
+const FOCUS_OUT: int64 = 10;
+const EXPOSE: int64 = 12;
+const VISIBILITY: int64 = 15;
+const UNMAP: int64 = 18;
+const MAP: int64 = 19;
+const CONFIGURE: int64 = 22;
+const PROPERTY: int64 = 28;
+const SELECTION_REQUEST: int64 = 30;
+const CLIENT_MESSAGE: int64 = 33;
+const MAPPING: int64 = 34;
+
+const NOTIFY_INFERIOR: int64 = 2;
+const FULLY_OBSCURED: int64 = 2;
+
+// parks the next raw packet if one is ready and returns its slot, or -1
+fn peek_next(x11: MythicX11*) -> int64 {
+  if (x11->rq_head < x11->rq_tail) {
+    return (x11->rq_head % MYTHIC_X11_RQCAP) * 32;
+  }
+
+  if (x11->rpos == x11->rlen && mythic_x11_poll_fd(x11, 0) <= 0) {
+    return -1;
+  }
+
+  var hdr: uint8[32];
+  var packet: uint8* = mythic_x11_read_packet(x11, &hdr[0]);
+
+  if (packet != 0) {
+    free(packet);
+
+    return -1;
+  }
+
+  if (x11->dead) {
+    return -1;
+  }
+
+  mythic_x11_park(x11, &hdr[0]);
+
+  if (x11->rq_head < x11->rq_tail) {
+    return (x11->rq_head % MYTHIC_X11_RQCAP) * 32;
+  }
+
+  return -1;
+}
+
+// a grab takes the keyboard for a moment, and NotifyInferior and NotifyPointer are not about us
+fn is_focus_move(event: uint8*) -> bool {
+  var detail: int64 = mythic_x11_rd8(event, 1);
+  var mode: int64 = mythic_x11_rd8(event, 8);
+
+  return detail != 2 && detail != 5 && mode != 1 && mode != 2;
+}
+
+fn push_plain(x11: MythicX11*, kind: int32) {
+  var event: MythicEvent = { kind: kind };
+  mythic_x11_push_ev(x11, event);
+}
+
+// an event with the pointer and the modifiers of its packet
+fn pointer_event(packet: uint8*, kind: int32) -> MythicEvent {
+  var event: MythicEvent = {
+    kind: kind,
+    x: (float32)mythic_x11_rds16(packet, 24),
+    y: (float32)mythic_x11_rds16(packet, 26),
+    mods: mythic_x11_keymap_mods_of(mythic_x11_rd16(packet, 28))
+  };
+
+  return event;
+}
+
+fn key_pressed(x11: MythicX11*, packet: uint8*) {
+  var repeat: bool = mythic_x11_keymap_track_key(x11, mythic_x11_rd8(packet, 1), true);
+
+  if (!repeat) {
+    mythic_x11_keymap_modifier_key(x11, packet, true);
+  }
+
+  mythic_x11_keymap_key_press(x11, packet, repeat);
+}
+
+// a held key can come as a release and at once a press with the same time. true when this is one
+fn take_repeat(x11: MythicX11*, packet: uint8*) -> bool {
+  var slot: int64 = if (x11->repeats_marked) (int64)-1 else peek_next(x11);
+
+  if (slot < 0) {
+    return false;
+  }
+
+  var next: uint8* = &x11->rq[slot];
+  var press: bool = (mythic_x11_rd8(next, 0) & 127) == KEY_PRESS;
+  var same_key: bool = mythic_x11_rd8(next, 1) == mythic_x11_rd8(packet, 1);
+
+  if (!press || !same_key || mythic_x11_rd32(next, 4) != mythic_x11_rd32(packet, 4)) {
+    return false;
+  }
+
+  var taken: uint8[32];
+  mythic_x11_rq_pop(x11, &taken[0]);
+  mythic_x11_keymap_key_press(x11, &taken[0], true);
+
+  return true;
+}
+
+fn key_released(x11: MythicX11*, packet: uint8*) {
+  if (take_repeat(x11, packet)) {
+    return;
+  }
+
+  var key_code: int64 = mythic_x11_rd8(packet, 1);
+  var state: int64 = mythic_x11_rd16(packet, 28);
+  mythic_x11_keymap_track_key(x11, key_code, false);
+  mythic_x11_keymap_modifier_key(x11, packet, false);
+  var event: MythicEvent = {
+    kind: MYTHIC_EV_KEY_UP,
+    key: mythic_x11_keymap_key_of(x11, key_code, state),
+    pad: mythic_x11_keymap_on_pad(x11, key_code),
+    mods: mythic_x11_keymap_mods_of(state)
+  };
+
+  // a window manager shortcut such as Alt+2 is not a press of Alt alone
+  if (event.key != 0 && !(event.key == MYTHIC_KEY_ALT && x11->alt_grabbed)) {
+    mythic_x11_push_ev(x11, event);
+  }
+}
+
+// buttons 4 to 7 are the wheel: up, down, left and right
+fn button_pressed(x11: MythicX11*, packet: uint8*) {
+  var button: int64 = mythic_x11_rd8(packet, 1);
+  var event: MythicEvent = pointer_event(packet, MYTHIC_EV_MOUSE_DOWN);
+
+  if (button >= 1 && button <= 3) {
+    event.button = (int32)button;
+    mythic_x11_push_ev(x11, event);
+
+    return;
+  }
+
+  if (button < 4 || button > 7 || mythic_x11_pad_repeats(x11, mythic_x11_rd32(packet, 4))) {
+    return;
+  }
+
+  event.kind = MYTHIC_EV_WHEEL;
+
+  if (button <= 5) {
+    event.wheel_y = if (button == 4) 1.0 else -1.0;
+  } else {
+    event.wheel_x = if (button == 7) 1.0 else -1.0;
+  }
+
+  mythic_x11_push_ev(x11, event);
+}
+
+fn button_released(x11: MythicX11*, packet: uint8*) {
+  var event: MythicEvent = pointer_event(packet, MYTHIC_EV_MOUSE_UP);
+  event.button = (int32)mythic_x11_rd8(packet, 1);
+
+  if (event.button >= 1 && event.button <= 3) {
+    mythic_x11_push_ev(x11, event);
+  }
+}
+
+fn pointer_crossed(x11: MythicX11*, packet: uint8*, inside: bool) {
+  mythic_x11_pad_listen(x11, inside);
+  var kind: int32 = if (inside) MYTHIC_EV_MOUSE_MOVE else MYTHIC_EV_MOUSE_LEAVE;
+  var event: MythicEvent = {
+    kind: kind,
+    x: (float32)mythic_x11_rds16(packet, 24),
+    y: (float32)mythic_x11_rds16(packet, 26)
+  };
+  mythic_x11_push_ev(x11, event);
+}
+
+fn focus_moved(x11: MythicX11*, packet: uint8*, inside: bool) {
+  // mode 1 is a grab, which a shortcut of the window manager begins with
+  if (!inside && mythic_x11_rd8(packet, 8) == 1) {
+    x11->alt_grabbed = true;
+  }
+
+  if (!is_focus_move(packet) || x11->focused == inside) {
+    return;
+  }
+
+  x11->focused = inside;
+
+  if (!inside) {
+    x11->dead_key = 0;
+  }
+
+  push_plain(x11, if (inside) MYTHIC_EV_FOCUS_IN else MYTHIC_EV_FOCUS_OUT);
+}
+
+fn exposed(x11: MythicX11*, packet: uint8*) {
+  // more of the same follow
+  if (mythic_x11_rd16(packet, 16) != 0) {
+    return;
+  }
+
+  var fits: bool = x11->fb_w == x11->win_w && x11->fb_h == x11->win_h;
+
+  if (!x11->gl_active && x11->fb_valid && fits) {
+    mythic_x11_image_present_rects(x11, (MythicRectI*)0, 0);
+  }
+
+  push_plain(x11, MYTHIC_EV_EXPOSE);
+}
+
+fn configured(x11: MythicX11*, packet: uint8*) {
+  var window: int64 = mythic_x11_rd32(packet, 4);
+  x11->sizing.moved = true;
+
+  if (window == x11->root) {
+    x11->monitors.changed = true;
+  }
+
+  var width: int32 = (int32)mythic_x11_rd16(packet, 20);
+  var height: int32 = (int32)mythic_x11_rd16(packet, 22);
+
+  if (window != x11->win || (width == x11->win_w && height == x11->win_h)) {
+    return;
+  }
+
+  x11->win_w = width;
+  x11->win_h = height;
+  x11->fb_valid = false;
+  var event: MythicEvent = { kind: MYTHIC_EV_RESIZE, width: width, height: height };
+  mythic_x11_push_ev(x11, event);
+}
+
+fn client_message(x11: MythicX11*, packet: uint8*) {
+  if (mythic_x11_drop_client_message(x11, packet)) {
+    return;
+  }
+
+  var protocol: bool = mythic_x11_rd32(packet, 8) == x11->a_protocols;
+
+  if (protocol && mythic_x11_rd32(packet, 12) == x11->a_delete) {
+    push_plain(x11, MYTHIC_EV_CLOSE);
+  }
+}
+
+// keeps what later requests need: the newest server time, the modifiers and the keyboard layout
+fn note_packet(x11: MythicX11*, packet: uint8*, code: int64) {
+  if (code >= KEY_PRESS && code <= LEAVE) {
+    x11->last_time = mythic_x11_rd32(packet, 4);
+  }
+
+  if (code == PROPERTY) {
+    x11->last_time = mythic_x11_rd32(packet, 12);
+  }
+
+  if (code >= KEY_PRESS && code <= MOTION) {
+    x11->mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(packet, 28));
+  }
+
+  if (code == FOCUS_IN || code == FOCUS_OUT) {
+    mythic_x11_keymap_forget_keys(x11);
+  }
+
+  var new_keys: bool = code == MAPPING && mythic_x11_rd8(packet, 4) <= 1;
+
+  if (new_keys || mythic_x11_keymap_is_layout_event(x11, packet)) {
+    mythic_x11_keymap_load_keymap(x11);
+  }
+}
+
+// true when the packet is about keys or the pointer
+fn take_input(x11: MythicX11*, packet: uint8*, code: int64) -> bool {
+  switch (code) {
+    case KEY_PRESS: {
+      key_pressed(x11, packet);
+    }
+
+    case KEY_RELEASE: {
+      key_released(x11, packet);
+    }
+
+    case BUTTON_PRESS: {
+      button_pressed(x11, packet);
+    }
+
+    case BUTTON_RELEASE: {
+      button_released(x11, packet);
+    }
+
+    case MOTION: {
+      mythic_x11_push_ev(x11, pointer_event(packet, MYTHIC_EV_MOUSE_MOVE));
+    }
+
+    case ENTER: {
+      pointer_crossed(x11, packet, true);
+    }
+
+    case LEAVE: {
+      if (mythic_x11_rd8(packet, 1) != NOTIFY_INFERIOR) {
+        pointer_crossed(x11, packet, false);
+      }
+    }
+
+    default: {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+fn take_window_change(x11: MythicX11*, packet: uint8*, code: int64) {
+  switch (code) {
+    case FOCUS_IN: {
+      focus_moved(x11, packet, true);
+    }
+
+    case FOCUS_OUT: {
+      focus_moved(x11, packet, false);
+    }
+
+    case EXPOSE: {
+      exposed(x11, packet);
+    }
+
+    case VISIBILITY: {
+      // a compositor keeps windows unobscured, so this only throttles where nothing shows
+      if (mythic_x11_rd32(packet, 4) == x11->win) {
+        x11->obscured = mythic_x11_rd8(packet, 8) == FULLY_OBSCURED;
+      }
+    }
+
+    case UNMAP:
+    case MAP: {
+      if (mythic_x11_rd32(packet, 8) == x11->win) {
+        x11->mapped = code == MAP;
+      }
+    }
+
+    case CONFIGURE: {
+      configured(x11, packet);
+    }
+
+    case SELECTION_REQUEST: {
+      mythic_x11_clip_answer_multiple(x11, packet);
+    }
+
+    case CLIENT_MESSAGE: {
+      client_message(x11, packet);
+    }
+
+    default: { }
+  }
+}
+
+/// queues the events a packet stands for and keeps the window state up to date
+export fn mythic_x11_translate(x11: MythicX11*, packet: uint8*) {
+  var code: int64 = mythic_x11_rd8(packet, 0) & 127;
+  note_packet(x11, packet, code);
+
+  if (!take_input(x11, packet, code)) {
+    take_window_change(x11, packet, code);
+  }
+}

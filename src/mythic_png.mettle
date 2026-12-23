@@ -12,17 +12,17 @@ fn crc_init() {
   var table: uint32* = (uint32*)mythic_malloc(256 * 4);
 
   for byte: int32 in 0..256 {
-    var color: uint32 = (uint32)byte;
+    var remainder: uint32 = (uint32)byte;
 
     for k: int32 in 0..8 {
-      if ((color & (uint32)1) != (uint32)0) {
-        color = (uint32)0xEDB88320 ^ (color >> (uint32)1);
+      if ((remainder & (uint32)1) != (uint32)0) {
+        remainder = (uint32)0xEDB88320 ^ (remainder >> (uint32)1);
       } else {
-        color = color >> (uint32)1;
+        remainder = remainder >> (uint32)1;
       }
     }
 
-    table[byte] = color;
+    table[byte] = remainder;
   }
 
   g_mythic_crc_table = table;

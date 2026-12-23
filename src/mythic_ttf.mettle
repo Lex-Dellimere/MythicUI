@@ -274,16 +274,16 @@ export fn mythic_ttf_glyph_index(face: MythicTtf*, cp: uint32) -> int32 {
 
     while (lo <= hi) {
       var mid: int64 = (lo + hi) / 2;
-      var glyph: int64 = face->cmap12 + 16 + mid * 12;
-      var sc: uint32 = rd32(face, glyph);
-      var ec: uint32 = rd32(face, glyph + 4);
+      var group: int64 = face->cmap12 + 16 + mid * 12;
+      var sc: uint32 = rd32(face, group);
+      var ec: uint32 = rd32(face, group + 4);
 
       if (cp < sc) {
         hi = mid - 1;
       } else if (cp > ec) {
         lo = mid + 1;
       } else {
-        return (int32)(rd32(face, glyph + 8) + (cp - sc));
+        return (int32)(rd32(face, group + 8) + (cp - sc));
       }
     }
 
@@ -328,13 +328,13 @@ export fn mythic_ttf_glyph_index(face: MythicTtf*, cp: uint32) -> int32 {
   }
 
   var ga: int64 = ranges + lo * 2 + (int64)ro + (int64)(cp - start) * 2;
-  var glyph: uint32 = rd16(face, ga);
+  var group: uint32 = rd16(face, ga);
 
-  if (glyph == (uint32)0) {
+  if (group == (uint32)0) {
     return 0;
   }
 
-  return (int32)((glyph + delta) & (uint32)0xFFFF);
+  return (int32)((group + delta) & (uint32)0xFFFF);
 }
 
 /// which blocks of 256 characters a font covers in part, below U+40000

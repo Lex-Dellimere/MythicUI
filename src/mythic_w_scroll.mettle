@@ -198,171 +198,226 @@ fn bar_draw(
   painter->opacity = saved;
 }
 
-fn bar_update(ui: MythicUi*, node: MythicNode*, ov: MythicNode*, ax: int32, input: bool) {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var motion: MythicMotion* = &theme->motion;
-  var st: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, node->box.id, false);
-  var mx: float64 = scroll_max(st, node, ax);
+const BAR_ZONE: float32 = 12.0;    // width of the edge that takes the pointer
 
-  if (mx <= 0.5) {
+// one scrollbar while it is updated
+struct Bar {
+  ui: MythicUi*;
+  node: MythicNode*;          // the scroll view
+  overlay: MythicNode*;       // of this bar
+  state: MythicScrollState*;
+  axis: int32;                // 0 across, 1 down
+  most: float64;              // furthest scroll position
+  both: bool;                 // the other axis scrolls too
+  place: BarGeo;
+  pointer: float32;           // along the bar
+  response: MythicResp;
+  near: bool;                 // the pointer is in the zone
+  dragged: bool;
+}
+
+fn is_inside(point: MythicVec2, rect: MythicRect) -> bool {
+  return point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.w
+      && point.y < rect.y + rect.h;
+}
+
+fn size_overlay(bar: Bar*) {
+  var box: MythicBox* = &bar->overlay->box;
+
+  if (bar->axis == 0) {
+    box->width = mythic_grow();
+    box->height = mythic_fixed(BAR_ZONE);
+    box->align_y = MYTHIC_ALIGN_END;
+  } else {
+    box->width = mythic_fixed(BAR_ZONE);
+    box->height = mythic_grow();
+    box->align_x = MYTHIC_ALIGN_END;
+  }
+}
+
+// the overlay takes the pointer only while the bar shows, so the zone is checked by hand
+fn is_near(bar: Bar*) -> bool {
+  var ui: MythicUi* = bar->ui;
+
+  if (bar->response.hovered) {
+    return true;
+  }
+
+  if (ui->scroll_hover_id != bar->node->box.id || ui->active_id != 0) {
+    return false;
+  }
+
+  var zone: MythicRect = bar->state->rect;
+
+  if (bar->axis == 0) {
+    zone.y = zone.y + zone.h - BAR_ZONE;
+    zone.h = BAR_ZONE;
+  } else {
+    zone.x = zone.x + zone.w - BAR_ZONE;
+    zone.w = BAR_ZONE;
+  }
+
+  return is_inside(ui->in.mouse, zone) && is_inside(ui->in.mouse, bar->state->vis);
+}
+
+fn is_on_thumb(bar: Bar*) -> bool {
+  return bar->pointer >= bar->place.tpos && bar->pointer < bar->place.tpos + bar->place.tlen;
+}
+
+// a press on the thumb grabs it, a press on the track pages toward the pointer
+fn press_bar(bar: Bar*) {
+  var state: MythicScrollState* = bar->state;
+  var page: float64 = (float64)vget(state->view, bar->axis);
+  state->shown_us = bar->ui->time_us;
+
+  if (is_on_thumb(bar)) {
+    state->drag = bar->axis + 1;
+    state->grab = bar->pointer - bar->place.tpos;
+
     return;
   }
 
-  var both: bool = scroll_max(st, node, 1 - ax) > 0.5;
-  var bid: uint64 = ov->box.id;
+  var step: float64 = if (bar->pointer < bar->place.tpos) -page else page;
+  pset(&state->target, bar->axis, pget(state->target, bar->axis) + step);
+}
 
-  // the hit zone is 12 wide along the edge, and the bar takes the pointer only while it shows
-  if (ax == 0) {
-    ov->box.width = mythic_grow();
-    ov->box.height = mythic_fixed(12.0);
-    ov->box.align_y = MYTHIC_ALIGN_END;
-  } else {
-    ov->box.width = mythic_fixed(12.0);
-    ov->box.height = mythic_grow();
-    ov->box.align_x = MYTHIC_ALIGN_END;
+// the thumb follows the pointer without smoothing
+fn drag_bar(bar: Bar*) {
+  var state: MythicScrollState* = bar->state;
+  var held: bool = state->drag == bar->axis + 1;
+  bar->dragged = held && bar->ui->active_id == bar->overlay->box.id && bar->ui->in.mouse_down[1];
+
+  if (!bar->dragged) {
+    state->drag = if (held) 0 else state->drag;
+
+    return;
   }
 
-  // both overlays exist before either is updated: point interact at this one
-  ui->last_node = ov;
-  var response: MythicResp = mythic_interact(ui, bid, MYTHIC_SENSE_DRAG | MYTHIC_SENSE_CLICK);
-  var mp: MythicVec2 = ui->in.mouse;
-  var zone: MythicRect = st->rect;
+  var room: float32 = bar->place.len - bar->place.tlen;
+  var share: float32 = 0.0;
 
-  if (ax == 0) {
-    zone.y = zone.y + zone.h - 12.0;
-    zone.h = 12.0;
-  } else {
-    zone.x = zone.x + zone.w - 12.0;
-    zone.w = 12.0;
+  if (room > 0.0) {
+    var thumb: float32 = bar->pointer - state->grab - bar->place.start;
+    share = mythic_clampf(thumb / room, 0.0, 1.0);
   }
 
-  var in_zone: bool = response.hovered;
+  pset(&state->target, bar->axis, share * bar->most);
+  pset(&state->base, bar->axis, share * bar->most);
+}
 
-  if (!in_zone && ui->scroll_hover_id == node->box.id && ui->active_id == 0) {
-    in_zone = mp.x >= zone.x && mp.y >= zone.y && mp.x < zone.x + zone.w && mp.y < zone.y
-        + zone.h &&
-              mp.x >= st->vis.x && mp.y >= st->vis.y && mp.x < st->vis.x + st->vis.w
-                  && mp.y < st->vis.y + st->vis.h;
-  }
+fn bar_share(bar: Bar*, anim_slot: int32, on: bool, tau_in: float32, tau_out: float32) -> float32 {
+  var target: float32 = if (on) 1.0 else 0.0;
 
-  var view: float32 = vget(st->view, ax);
-  var geo: BarGeo = bar_geo(st->rect, ax, both, view, pget(st->content, ax), pget(st->base, ax));
-  var along: float32 = vget(mp, ax);
-
-  if (input && response.hovered && ui->in.mouse_pressed[1]) {
-    // a press on the thumb grabs it, a press on the track pages toward the pointer
-    if (along < geo.tpos) {
-      pset(&st->target, ax, pget(st->target, ax) - view);
-    } else if (along >= geo.tpos + geo.tlen) {
-      pset(&st->target, ax, pget(st->target, ax) + view);
-    } else {
-      st->drag = ax + 1;
-      st->grab = along - geo.tpos;
-    }
-
-    st->shown_us = ui->time_us;
-  }
-
-  var dragging: bool = st->drag == ax + 1 && ui->active_id == bid && ui->in.mouse_down[1];
-
-  if (st->drag == ax + 1 && !dragging) {
-    st->drag = 0;
-  }
-
-  if (dragging) {
-    // the thumb follows the pointer without smoothing
-    var place: float32 = 0.0;
-
-    if (geo.len > geo.tlen) {
-      place = mythic_clampf((along - st->grab - geo.start) / (geo.len - geo.tlen), 0.0, 1.0);
-    }
-
-    pset(&st->target, ax, place * mx);
-    pset(&st->base, ax, place * mx);
-  }
-
-  if (in_zone || dragging) {
-    st->shown_us = ui->time_us;
-  }
-
-  var on_thumb: bool = response.hovered && along >= geo.tpos && along < geo.tpos + geo.tlen;
-  // shown on scroll, hover and drag, hidden 800 ms after the last of these
-  var hide_us: int64 = (int64)(motion->scrollbar_hide_delay_ms * 1000.0);
-  var idle: int64 = ui->time_us - st->shown_us;
-  var shown: bool = st->shown_us != 0 && idle < hide_us;
-  var vis: float32 = 0.0;
-  var dur: float32 = motion->scrollbar_fade_ms;
-
-  if (shown) {
-    vis = 1.0;
-    dur = motion->scrollbar_show_ms;
-  }
-
-  var paint: BarPaint* = (BarPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BarPaint));
-  paint->ax = ax;
-  paint->both = both;
-  paint->scroll_id = node->box.id;
-  paint->alpha = mythic_anim_timed(ui, bid, 0 | MYTHIC_ANIM_COLOR, vis, dur, MYTHIC_CURVE_LINEAR);
-  var wt: float32 = 0.0;
-
-  if (in_zone || dragging) {
-    wt = 1.0;
-  }
-
-  paint->wide = mythic_anim_smooth(
-    ui,
-    bid,
-    1 | MYTHIC_ANIM_MOVE,
-    wt,
-    motion->scrollbar_width_tau,
-    motion->scrollbar_width_tau
+  return mythic_anim_smooth(
+    bar->ui,
+    bar->overlay->box.id,
+    anim_slot,
+    target,
+    tau_in,
+    tau_out
   );
-  var ht: float32 = 0.0;
+}
 
-  if (on_thumb || dragging) {
-    ht = 1.0;
-  }
-
-  paint->hover =
-      mythic_anim_smooth(
-        ui,
-        bid,
-        2 | MYTHIC_ANIM_COLOR,
-        ht,
-        motion->hover_in_tau,
-        motion->hover_out_tau
-      );
-  var pt: float32 = 0.0;
-
-  if (dragging) {
-    pt = 1.0;
-  }
-
-  paint->press =
-      mythic_anim_smooth(
-        ui,
-        bid,
-        3 | MYTHIC_ANIM_COLOR,
-        pt,
-        motion->press_in_tau,
-        motion->press_out_tau
-      );
-  var colors: MythicColors* = &theme->colors;
+fn new_bar_paint(bar: Bar*, shown: bool) -> BarPaint* {
+  var ui: MythicUi* = bar->ui;
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var motion: MythicMotion* = &mythic_theme(ui)->motion;
+  var on_thumb: bool = bar->response.hovered && is_on_thumb(bar);
+  var width_tau: float32 = motion->scrollbar_width_tau;
+  var paint: BarPaint* = (BarPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BarPaint));
+  paint->ax = bar->axis;
+  paint->both = bar->both;
+  paint->scroll_id = bar->node->box.id;
+  paint->alpha = mythic_anim_timed(
+    ui,
+    bar->overlay->box.id,
+    0 | MYTHIC_ANIM_COLOR,
+    if (shown) 1.0 else 0.0,
+    if (shown) motion->scrollbar_show_ms else motion->scrollbar_fade_ms,
+    MYTHIC_CURVE_LINEAR
+  );
+  paint->wide =
+      bar_share(bar, 1 | MYTHIC_ANIM_MOVE, bar->near || bar->dragged, width_tau, width_tau);
+  paint->hover = bar_share(
+    bar,
+    2 | MYTHIC_ANIM_COLOR,
+    on_thumb || bar->dragged,
+    motion->hover_in_tau,
+    motion->hover_out_tau
+  );
+  paint->press = bar_share(
+    bar,
+    3 | MYTHIC_ANIM_COLOR,
+    bar->dragged,
+    motion->press_in_tau,
+    motion->press_out_tau
+  );
   paint->thumb = colors->scrollbar_thumb;
   paint->thumb_hover = colors->scrollbar_thumb_hover;
   paint->thumb_active = colors->scrollbar_thumb_active;
   paint->track = colors->scrollbar_track;
 
-  if (shown && !in_zone && !dragging) {
+  return paint;
+}
+
+// a bar shows on scroll, hover and drag, and hides some time after the last of these
+fn show_bar(bar: Bar*) {
+  var ui: MythicUi* = bar->ui;
+  var delay_ms: float32 = mythic_theme(ui)->motion.scrollbar_hide_delay_ms;
+  var hide_us: int64 = (int64)(delay_ms * 1000.0);
+  var idle: int64 = ui->time_us - bar->state->shown_us;
+  var shown: bool = bar->state->shown_us != 0 && idle < hide_us;
+  var paint: BarPaint* = new_bar_paint(bar, shown);
+
+  if (shown && !bar->near && !bar->dragged) {
     mythic_request_frame_in(ui, (int32)((hide_us - idle + 999) / 1000));
   }
 
   if (paint->alpha <= 0.0 && !shown) {
-    ov->hit_id = 0;
+    bar->overlay->hit_id = 0;
   }
 
-  ov->paint = &bar_paint;
-  ov->paint_data = (rawptr)paint;
+  bar->overlay->paint = &bar_paint;
+  bar->overlay->paint_data = (rawptr)paint;
+}
+
+fn bar_update(ui: MythicUi*, node: MythicNode*, ov: MythicNode*, ax: int32, input: bool) {
+  var bar: Bar = { ui: ui, node: node, overlay: ov, axis: ax };
+  bar.state = mythic_map_get<MythicScrollState>(&ui->scrolls, node->box.id, false);
+  bar.most = scroll_max(bar.state, node, ax);
+  bar.both = scroll_max(bar.state, node, 1 - ax) > 0.5;
+
+  if (bar.most <= 0.5) {
+    return;
+  }
+
+  size_overlay(&bar);
+
+  // both overlays exist before either is updated, and mythic_interact asks for the last node
+  ui->last_node = ov;
+  bar.response = mythic_interact(ui, ov->box.id, MYTHIC_SENSE_DRAG | MYTHIC_SENSE_CLICK);
+  bar.near = is_near(&bar);
+  bar.pointer = vget(ui->in.mouse, ax);
+  bar.place = bar_geo(
+    bar.state->rect,
+    ax,
+    bar.both,
+    vget(bar.state->view, ax),
+    pget(bar.state->content, ax),
+    pget(bar.state->base, ax)
+  );
+
+  if (input && bar.response.hovered && ui->in.mouse_pressed[1]) {
+    press_bar(&bar);
+  }
+
+  drag_bar(&bar);
+
+  if (bar.near || bar.dragged) {
+    bar.state->shown_us = ui->time_us;
+  }
+
+  show_bar(&bar);
 }
 
 // clamps the offset to the content and takes one smoothing step from the frame's start value

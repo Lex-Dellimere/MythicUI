@@ -21,20 +21,20 @@ export fn mythic_utf8_decode(bytes: uint8*, len: int64, byte_index: int64, cp: u
   }
 
   var need: int64 = 0;
-  var color: uint32 = 0;
+  var lead: uint32 = 0;
   var min: uint32 = 0;
 
   if (b0 >= (uint32)0xC2 && b0 <= (uint32)0xDF) {
     need = 1;
-    color = b0 & (uint32)0x1F;
+    lead = b0 & (uint32)0x1F;
     min = 0x80;
   } else if (b0 >= (uint32)0xE0 && b0 <= (uint32)0xEF) {
     need = 2;
-    color = b0 & (uint32)0x0F;
+    lead = b0 & (uint32)0x0F;
     min = 0x800;
   } else if (b0 >= (uint32)0xF0 && b0 <= (uint32)0xF4) {
     need = 3;
-    color = b0 & (uint32)0x07;
+    lead = b0 & (uint32)0x07;
     min = 0x10000;
   } else {
     *cp = MYTHIC_UTF8_REPLACEMENT;
@@ -59,55 +59,55 @@ export fn mythic_utf8_decode(bytes: uint8*, len: int64, byte_index: int64, cp: u
       return byte_index + 1;
     }
 
-    color = (color << (uint32)6) | (follower & (uint32)0x3F);
+    lead = (lead << (uint32)6) | (follower & (uint32)0x3F);
     k = k + 1;
   }
 
-  if (color < min || color > (uint32)0x10FFFF
-      || (color >= (uint32)0xD800 && color <= (uint32)0xDFFF)) {
+  if (lead < min || lead > (uint32)0x10FFFF
+      || (lead >= (uint32)0xD800 && lead <= (uint32)0xDFFF)) {
     *cp = MYTHIC_UTF8_REPLACEMENT;
 
     return byte_index + 1;
   }
 
-  *cp = color;
+  *cp = lead;
 
   return byte_index + 1 + need;
 }
 
 /// out needs 4 bytes. Returns the byte count, and an invalid cp encodes U+FFFD.
 export fn mythic_utf8_encode(cp: uint32, out: uint8*) -> int32 {
-  var color: uint32 = cp;
+  var code: uint32 = cp;
 
-  if (color > (uint32)0x10FFFF || (color >= (uint32)0xD800 && color <= (uint32)0xDFFF)) {
-    color = MYTHIC_UTF8_REPLACEMENT;
+  if (code > (uint32)0x10FFFF || (code >= (uint32)0xD800 && code <= (uint32)0xDFFF)) {
+    code = MYTHIC_UTF8_REPLACEMENT;
   }
 
-  if (color < (uint32)0x80) {
-    out[0] = (uint8)color;
+  if (code < (uint32)0x80) {
+    out[0] = (uint8)code;
 
     return 1;
   }
 
-  if (color < (uint32)0x800) {
-    out[0] = (uint8)((uint32)0xC0 | (color >> (uint32)6));
-    out[1] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+  if (code < (uint32)0x800) {
+    out[0] = (uint8)((uint32)0xC0 | (code >> (uint32)6));
+    out[1] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
 
     return 2;
   }
 
-  if (color < (uint32)0x10000) {
-    out[0] = (uint8)((uint32)0xE0 | (color >> (uint32)12));
-    out[1] = (uint8)((uint32)0x80 | ((color >> (uint32)6) & (uint32)0x3F));
-    out[2] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+  if (code < (uint32)0x10000) {
+    out[0] = (uint8)((uint32)0xE0 | (code >> (uint32)12));
+    out[1] = (uint8)((uint32)0x80 | ((code >> (uint32)6) & (uint32)0x3F));
+    out[2] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
 
     return 3;
   }
 
-  out[0] = (uint8)((uint32)0xF0 | (color >> (uint32)18));
-  out[1] = (uint8)((uint32)0x80 | ((color >> (uint32)12) & (uint32)0x3F));
-  out[2] = (uint8)((uint32)0x80 | ((color >> (uint32)6) & (uint32)0x3F));
-  out[3] = (uint8)((uint32)0x80 | (color & (uint32)0x3F));
+  out[0] = (uint8)((uint32)0xF0 | (code >> (uint32)18));
+  out[1] = (uint8)((uint32)0x80 | ((code >> (uint32)12) & (uint32)0x3F));
+  out[2] = (uint8)((uint32)0x80 | ((code >> (uint32)6) & (uint32)0x3F));
+  out[3] = (uint8)((uint32)0x80 | (code & (uint32)0x3F));
 
   return 4;
 }

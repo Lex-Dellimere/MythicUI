@@ -359,132 +359,138 @@ fn btn_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: raw
   painter->opacity = saved;
 }
 
-/// returns true when clicked. Text after "##" is part of the ID but not shown.
-export fn mythic_button_ex(ui: MythicUi*, label: string, options: MythicButtonOpts) -> bool {
+/// sizes of a control for MYTHIC_CTRL_*
+export fn mythic_ctx_control_size(ui: MythicUi*, control_size: int32) -> MythicControlSize {
   var theme: MythicTheme* = mythic_theme(ui);
-  var cs: MythicControlSize = theme->ctrl.md;
 
-  if (options.size == MYTHIC_CTRL_SM) {
-    cs = theme->ctrl.sm;
-  } else if (options.size == MYTHIC_CTRL_LG) {
-    cs = theme->ctrl.lg;
+  if (control_size == MYTHIC_CTRL_SM) {
+    return theme->ctrl.sm;
   }
 
-  var id: uint64 = mythic_id(ui, label);
-  var paint: BtnPaint* = (BtnPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BtnPaint));
-  paint->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  paint->style = cs.text;
-  var sc: float32 = ui->scale;
+  return if (control_size == MYTHIC_CTRL_LG) theme->ctrl.lg else theme->ctrl.md;
+}
 
-  if (sc <= 0.0) {
-    sc = 1.0;
-  }
-
-  if (options.icon_only) {
-    paint->text = mythic_arena_str(ui->arena, "");
-  }
+// icon and words of a button, and the width of both
+fn set_content(
+  ui: MythicUi*,
+  paint: BtnPaint*,
+  label: string,
+  options: MythicButtonOpts*
+) -> float32 {
+  var sizes: MythicControlSize = mythic_ctx_control_size(ui, options->size);
+  var length: int64 = if (options->icon_only) (int64)0 else mythic_label_len(label);
+  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+  paint->text = mythic_arena_strn(ui->arena, label, length);
+  paint->style = sizes.text;
 
   if (ui->fonts != 0 && paint->text.length > 0) {
-    paint->text_w = mythic_text_width(
-      ui->fonts,
-      mythic_paint_text_spec(sc, cs.text),
-      paint->text
-    ) / sc;
+    var spec: MythicTextSpec = mythic_paint_text_spec(scale, sizes.text);
+    paint->text_w = mythic_text_width(ui->fonts, spec, paint->text) / scale;
   }
 
-  var cw: float32 = paint->text_w;
+  if (options->icon == 0) {
+    return paint->text_w;
+  }
 
-  if (options.icon != 0) {
-    paint->icon = options.icon;
-    paint->icon_size = cs.icon;
+  paint->icon = options->icon;
+  paint->icon_size = sizes.icon;
 
-    if (paint->text.length > 0) {
-      paint->icon_gap = 6.0;
+  if (paint->text.length > 0) {
+    paint->icon_gap = if (options->size == MYTHIC_CTRL_SM) 4.0 else 6.0;
+  }
 
-      if (options.size == MYTHIC_CTRL_SM) {
-        paint->icon_gap = 4.0;
-      }
+  return paint->text_w + paint->icon_size + paint->icon_gap;
+}
+
+fn blend_states(
+  state: MythicStateAnim,
+  rest: uint32,
+  hovered: uint32,
+  pressed: uint32
+) -> uint32 {
+  return mythic_color_lerp(mythic_color_lerp(rest, hovered, state.hover), pressed, state.press);
+}
+
+fn color_button(ui: MythicUi*, paint: BtnPaint*, variant: int32, state: MythicStateAnim) {
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+
+  switch (variant) {
+    case MYTHIC_BTN_PRIMARY: {
+      paint->face.bg =
+          blend_states(state, colors->accent, colors->accent_hover, colors->accent_pressed);
+      paint->face.highlight = colors->highlight_accent;
+      paint->fg = colors->text_on_accent;
     }
 
-    cw = cw + paint->icon_size + paint->icon_gap;
+    case MYTHIC_BTN_DANGER: {
+      paint->face.bg =
+          blend_states(state, colors->danger, colors->danger_hover, colors->danger_pressed);
+      paint->face.highlight = colors->highlight_accent;
+      paint->fg = colors->text_on_accent;
+    }
+
+    case MYTHIC_BTN_GHOST: {
+      var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
+      var lit: float32 = mythic_maxf(state.hover, state.press);
+      paint->face.bg = blend_states(state, clear, colors->bg_hover, colors->bg_pressed);
+      paint->fg = mythic_color_lerp(colors->text_secondary, colors->text_primary, lit);
+    }
+
+    default: {
+      paint->face = mythic_ctx_secondary_face(ui, state.hover, state.press);
+      paint->fg = colors->text_primary;
+    }
+  }
+}
+
+fn color_disabled(ui: MythicUi*, paint: BtnPaint*, variant: int32) {
+  if (variant != MYTHIC_BTN_GHOST) {
+    paint->face = mythic_ctx_field_face(ui, 0.0, 0.0);
   }
 
-  var box: MythicBox;
-  box.id = id;
-  box.dir = MYTHIC_DIR_ROW;
-  box.width = options.width;
-  box.width.min = mythic_maxf(options.width.min, cs.height);
-  box.height = mythic_fixed(cs.height);
-  box.pad = mythic_pad_xy(cs.pad_x_button, 0.0);
+  paint->fg = mythic_theme(ui)->colors.text_disabled;
+}
 
-  if (options.icon_only) {
-    box.width = mythic_fixed(cs.height);
+fn button_box(id: uint64, sizes: MythicControlSize*, options: MythicButtonOpts*) -> MythicBox {
+  var box: MythicBox = {
+    id: id,
+    dir: MYTHIC_DIR_ROW,
+    width: options->width,
+    height: mythic_fixed(sizes->height),
+    pad: mythic_pad_xy(sizes->pad_x_button, 0.0)
+  };
+  box.width.min = mythic_maxf(options->width.min, sizes->height);
+
+  if (options->icon_only) {
+    box.width = mythic_fixed(sizes->height);
     box.pad = mythic_pad(0.0);
   }
 
-  mythic_box_begin(ui, box);
-  var response: MythicResp = mythic_interact(
-    ui,
-    id,
-    MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_SENSE_CLICK
-  );
-  mythic_focusable(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER);
-  var content: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
-  content->box.width = mythic_fixed(cw);
-  var sa: MythicStateAnim = mythic_anim_states(ui, id, response);
-  var height: float32 = sa.hover;
-  var pr: float32 = sa.press;
-  paint->focus = sa.focus;
-  paint->focus_color = theme->colors.focus_ring;
-  var colors: MythicColors* = &theme->colors;
+  return box;
+}
+
+export fn mythic_button_ex(ui: MythicUi*, label: string, options: MythicButtonOpts) -> bool {
+  var sizes: MythicControlSize = mythic_ctx_control_size(ui, options.size);
+  var id: uint64 = mythic_id(ui, label);
+  var keys: int32 = MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER;
+  var off: bool = ui->disabled_depth > 0;
+  var paint: BtnPaint* = (BtnPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BtnPaint));
+  var content_width: float32 = set_content(ui, paint, label, &options);
+  mythic_box_begin(ui, button_box(id, &sizes, &options));
+  var response: MythicResp = mythic_interact(ui, id, keys | MYTHIC_SENSE_CLICK);
+  mythic_focusable(ui, id, keys);
+  mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER)->box.width = mythic_fixed(content_width);
+  var state: MythicStateAnim = mythic_anim_states(ui, id, response);
+  color_button(ui, paint, options.variant, state);
+  paint->focus = state.focus;
+  paint->focus_color = mythic_theme(ui)->colors.focus_ring;
   paint->alpha = 1.0;
 
-  if (options.variant == MYTHIC_BTN_PRIMARY) {
-    paint->face.bg =
-        mythic_color_lerp(
-          mythic_color_lerp(colors->accent, colors->accent_hover, height),
-          colors->accent_pressed,
-          pr
-        );
-    paint->fg = colors->text_on_accent;
-    paint->face.highlight = colors->highlight_accent;
-  } else if (options.variant == MYTHIC_BTN_DANGER) {
-    paint->face.bg =
-        mythic_color_lerp(
-          mythic_color_lerp(colors->danger, colors->danger_hover, height),
-          colors->danger_pressed,
-          pr
-        );
-    paint->fg = colors->text_on_accent;
-    paint->face.highlight = colors->highlight_accent;
-  } else if (options.variant == MYTHIC_BTN_GHOST) {
-    var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
-    paint->face.bg = mythic_color_lerp(
-      mythic_color_lerp(clear, colors->bg_hover, height),
-      colors->bg_pressed,
-      pr
-    );
-    paint->fg = mythic_color_lerp(
-      colors->text_secondary,
-      colors->text_primary,
-      mythic_maxf(height, pr)
-    );
-  } else {
-    paint->face = mythic_ctx_secondary_face(ui, height, pr);
-    paint->fg = colors->text_primary;
-  }
-
-  var off: bool = ui->disabled_depth > 0;
-
   if (off) {
-    if (options.variant != MYTHIC_BTN_GHOST) {
-      paint->face = mythic_ctx_field_face(ui, 0.0, 0.0);
-    }
-
-    paint->fg = colors->text_disabled;
+    color_disabled(ui, paint, options.variant);
   }
 
-  paint->face.radius = cs.radius;
+  paint->face.radius = sizes.radius;
   mythic_end(ui);
 
   if (off) {

@@ -1,0 +1,109 @@
+// switch
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_toggle_row";
+
+struct SwitchPaint {
+  track: uint32;
+  knob: uint32;
+  ring: uint32;
+  pos: float32;
+  stretch: float32;
+  focus: float32;
+  knob_d: float32;
+  inset: float32;
+  shadow: bool;
+  e2: MythicElevLevel;
+}
+
+fn switch_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: SwitchPaint* = (SwitchPaint*)data;
+  var track: MythicRect = mythic_ctx_snap_rect(painter, rect);
+  var tr: float32 = track.h / 2.0;
+  mythic_paint_fill_exact(painter, track, mythic_radius(tr), paint->track);
+  var kw: float32 = paint->knob_d + paint->stretch;
+  var kx: float32 = track.x + paint->inset + (track.w - 2.0 * paint->inset - kw) * paint->pos;
+  var kr: MythicRect = { x: kx, y: track.y + paint->inset, w: kw, h: paint->knob_d };
+  var krad: MythicCorners = mythic_radius(paint->knob_d / 2.0);
+
+  if (paint->shadow) {
+    for i: int32 in 0..paint->e2.count {
+      mythic_paint_shadow_exact(painter, kr, krad, paint->e2.s[i]);
+    }
+  }
+
+  mythic_paint_fill_exact(painter, kr, krad, paint->knob);
+  mythic_paint_focus_ring(painter, track, tr, paint->ring, paint->focus);
+}
+
+fn slide_share(ui: MythicUi*, id: uint64, anim_slot: int32, on: bool) -> float32 {
+  var duration: float32 = mythic_theme(ui)->motion.switch_ms;
+  var target: float32 = if (on) 1.0 else 0.0;
+
+  return mythic_anim_timed(ui, id, anim_slot, target, duration, MYTHIC_CURVE_OUT_STRONG);
+}
+
+fn color_switch(ui: MythicUi*, paint: SwitchPaint*, state: MythicStateAnim, share: float32) {
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var off: uint32 =
+      mythic_color_lerp(colors->control_track, colors->switch_track_off_hover, state.hover);
+  var on: uint32 = mythic_color_lerp(colors->accent, colors->accent_hover, state.hover);
+  paint->track = mythic_color_lerp(off, on, share);
+  paint->knob = mythic_color_lerp(colors->switch_knob_off, colors->switch_knob_on, share);
+  paint->ring = colors->focus_ring;
+  paint->focus = state.focus;
+}
+
+/// Space or a click anywhere on the row toggles it.
+export fn mythic_switch_ex(
+  ui: MythicUi*,
+  label: string,
+  value: bool*,
+  options: MythicToggleOpts
+) -> bool {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var id: uint64 = mythic_id(ui, label);
+  var small: bool = options.size == MYTHIC_CTRL_SM;
+  var track: MythicNode* =
+      mythic_toggle_begin(ui, id, if (small) 28.0 else 36.0, if (small) 16.0 else 20.0);
+  var response: MythicResp =
+      mythic_interact(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_SENSE_CLICK);
+  mythic_focusable(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE);
+
+  if (response.clicked) {
+    *value = !*value;
+  }
+
+  var press_tau: float32 = theme->motion.switch_press_tau;
+  var held: float32 = if (response.pressed && response.hovered) 1.0 else 0.0;
+  var paint: SwitchPaint* = (SwitchPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(SwitchPaint));
+  paint->pos = slide_share(ui, id, 3 | MYTHIC_ANIM_MOVE, *value);
+  paint->stretch =
+      mythic_anim_smooth(ui, id, 5 | MYTHIC_ANIM_MOVE, held, press_tau, press_tau) * 3.0;
+  paint->knob_d = if (small) 12.0 else 16.0;
+  paint->inset = 2.0;
+  paint->shadow = ui->disabled_depth == 0;
+  paint->e2 = theme->elevation.e2;
+  color_switch(
+    ui,
+    paint,
+    mythic_anim_states(ui, id, response),
+    slide_share(ui, id, 4 | MYTHIC_ANIM_COLOR, *value)
+  );
+  mythic_toggle_end(ui, label, track, &switch_paint, (rawptr)paint);
+
+  return response.clicked;
+}
+
+export fn mythic_switch(ui: MythicUi*, label: string, value: bool*) -> bool {
+  var options: MythicToggleOpts;
+
+  return mythic_switch_ex(ui, label, value, options);
+}

@@ -115,8 +115,238 @@ fn tab_step(options: MythicTabsOpts, tab_count: int32, from: int32, dir: int32) 
   return -1;
 }
 
-/// text after "##" is not shown. Fills the parent's width and clips tabs that do not fit. It is
-/// one Tab stop: Left and Right wrap, Home and End select. True when the selection changed.
+// one tab list while it is declared
+struct Tabs {
+  ui: MythicUi*;
+  id: uint64;
+  options: MythicTabsOpts;
+  count: int32;
+  selected: int32*;
+  style: MythicTextStyle;
+  gap: float32;
+  paint: TabsPaint*;
+  places: float32*;        // left edge and width of each tab
+  response: MythicResp;    // of the whole list, for a tooltip after it
+}
+
+fn tab_key(tabs: Tabs*, tab_index: int32) -> uint64 {
+  return mythic_hash_u64(tabs->id, (uint64)tab_index);
+}
+
+fn select_tab(tabs: Tabs*, tab_index: int32) {
+  if (tab_index >= 0 && tab_index != *tabs->selected) {
+    *tabs->selected = tab_index;
+    tabs->response.changed = true;
+  }
+}
+
+// arrows, Home and End on the focused tab. before the tabs are declared, so this pass shows it
+fn take_tab_keys(tabs: Tabs*) {
+  var ui: MythicUi* = tabs->ui;
+  var focused: int32 = -1;
+  var landed: int32 = -1;
+
+  for i: int32 in 0..tabs->count {
+    if (ui->focus_id == tab_key(tabs, i)) {
+      focused = i;
+    }
+  }
+
+  if (ui->pass != 0 || ui->disabled_depth != 0 || focused < 0) {
+    return;
+  }
+
+  if (mythic_key_consume(ui, MYTHIC_KEY_LEFT, 0)) {
+    landed = tab_step(tabs->options, tabs->count, focused, -1);
+  } else if (mythic_key_consume(ui, MYTHIC_KEY_RIGHT, 0)) {
+    landed = tab_step(tabs->options, tabs->count, focused, 1);
+  } else if (mythic_key_consume(ui, MYTHIC_KEY_HOME, 0)) {
+    landed = tab_step(tabs->options, tabs->count, -1, 1);
+  } else if (mythic_key_consume(ui, MYTHIC_KEY_END, 0)) {
+    landed = tab_step(tabs->options, tabs->count, 0, -1);
+  }
+
+  if (landed >= 0) {
+    select_tab(tabs, landed);
+    mythic_focus_set(ui, tab_key(tabs, landed));
+  }
+}
+
+fn tab_width(ui: MythicUi*, text: string, style: MythicTextStyle) -> float32 {
+  var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
+
+  if (ui->fonts == 0 || text.length == 0) {
+    return 0.0;
+  }
+
+  return mythic_text_width(ui->fonts, mythic_paint_text_spec(scale, style), text) / scale;
+}
+
+fn sense_tab(tabs: Tabs*, tab_index: int32) -> MythicResp {
+  var keys: int32 = MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER;
+  var id: uint64 = tab_key(tabs, tab_index);
+  var response: MythicResp = mythic_interact(tabs->ui, id, keys | MYTHIC_SENSE_CLICK);
+  mythic_focusable_group(
+    tabs->ui,
+    id,
+    keys | MYTHIC_FOCUS_WANTS_ARROWS,
+    tabs->id,
+    (int64)tab_index,
+    tab_index == *tabs->selected
+  );
+
+  return response;
+}
+
+fn tab_color(colors: MythicColors*, off: bool, selected: bool, lit: float32) -> uint32 {
+  if (off) {
+    return colors->text_disabled;
+  }
+
+  if (selected) {
+    return colors->text_primary;
+  }
+
+  return mythic_color_lerp(colors->text_secondary, colors->text_primary, lit);
+}
+
+// declares a tab at left and returns its width
+fn add_tab(tabs: Tabs*, tab_index: int32, label: string, left: float32) -> float32 {
+  var ui: MythicUi* = tabs->ui;
+  var off: bool = tab_off(tabs->options, tab_index);
+  var paint: TabPaint* = (TabPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(TabPaint));
+  paint->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  paint->style = tabs->style;
+  var width: float32 = tab_width(ui, paint->text, tabs->style);
+  mythic_box_begin(
+    ui,
+    { id: tab_key(tabs, tab_index), width: mythic_fixed(width), height: mythic_grow() }
+  );
+  var response: MythicResp;
+
+  if (!off) {
+    response = sense_tab(tabs, tab_index);
+  }
+
+  var state: MythicStateAnim = mythic_anim_states(ui, tab_key(tabs, tab_index), response);
+  paint->color = tab_color(
+    &mythic_theme(ui)->colors,
+    off,
+    tab_index == *tabs->selected,
+    mythic_maxf(state.hover, state.press)
+  );
+  tabs->places[tab_index * 2] = left;
+  tabs->places[tab_index * 2 + 1] = width;
+  tabs->paint->focus[tab_index] = state.focus;
+  tabs->paint->items[tab_index] = ui->cur;
+  tabs->response.hovered = tabs->response.hovered || response.hovered;
+  tabs->response.focused = tabs->response.focused || response.focused;
+  tabs->response.clicked = response.clicked;
+  mythic_end(ui);
+  mythic_node_paint(ui, &tab_paint, (rawptr)paint);
+
+  return width;
+}
+
+fn add_tabs(tabs: Tabs*, labels: string[]) {
+  var left: float32 = 0.0;
+  var clicked: int32 = -1;
+  mythic_box_begin(
+    tabs->ui,
+    {
+      dir: MYTHIC_DIR_ROW,
+      gap: tabs->gap,
+      clip: true,
+      width: mythic_grow(),
+      height: mythic_grow()
+    }
+  );
+
+  for i: int32 in 0..tabs->count {
+    // tabs have fixed widths in a row, so their places are known here
+    left = left + add_tab(tabs, i, labels[i], left) + tabs->gap;
+
+    if (tabs->response.clicked) {
+      clicked = i;
+    }
+  }
+
+  mythic_end(tabs->ui);
+  tabs->response.clicked = false;
+  select_tab(tabs, clicked);
+}
+
+// how far the indicator is on its way to the selected tab
+fn slide_share(ui: MythicUi*, since_us: int64, duration_us: int64) -> float32 {
+  var gone: int64 = ui->time_us - since_us;
+
+  if (since_us == 0 || duration_us <= 0 || gone >= duration_us) {
+    return 1.0;
+  }
+
+  return mythic_ease(MYTHIC_CURVE_OUT_STRONG, (float32)gone / (float32)duration_us);
+}
+
+// moves the indicator from the place it had at the last change to the selected tab. in the state,
+// f[0..1] is where it started (left, width), f[2..3] the target, i[0] the tab + 1 and i[1] the time
+fn slide_indicator(tabs: Tabs*) {
+  var ui: MythicUi* = tabs->ui;
+  var state: MythicWState* = mythic_state(ui, tabs->id);
+  var tab: int32 = *tabs->selected;
+  tabs->paint->sel = tab;
+  tabs->paint->k = 1.0;
+
+  if (tab < 0 || tab >= tabs->count) {
+    return;
+  }
+
+  var left: float32 = tabs->places[tab * 2];
+  var width: float32 = tabs->places[tab * 2 + 1];
+  var still: bool = mythic_reduced_motion(ui);
+  var duration_us: int64 =
+      if (still) (int64)0 else (int64)(mythic_theme(ui)->motion.tab_ms * 1000.0);
+  var share: float32 = slide_share(ui, state->i[1], duration_us);
+
+  if (state->i[0] != 0 && state->i[0] != (int64)tab + 1) {
+    // it may still be on its way
+    state->f[0] = state->f[0] + (state->f[2] - state->f[0]) * share;
+    state->f[1] = state->f[1] + (state->f[3] - state->f[1]) * share;
+    state->i[1] = ui->time_us;
+    share = if (duration_us == 0) 1.0 else 0.0;
+  }
+
+  state->i[0] = (int64)tab + 1;
+  state->f[2] = left;
+  state->f[3] = width;
+
+  if (share < 1.0) {
+    ui->anim_active = true;
+    mythic_request_frame_in(ui, 16);
+  } else {
+    state->f[0] = left;
+    state->f[1] = width;
+    state->i[1] = 0;
+  }
+
+  tabs->paint->from_x = state->f[0];
+  tabs->paint->from_w = state->f[1];
+  tabs->paint->k = share;
+}
+
+fn new_tabs_paint(ui: MythicUi*, tab_count: int32) -> TabsPaint* {
+  var room: int64 = (int64)mythic_maxi(tab_count, 1);
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var paint: TabsPaint* = (TabsPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(TabsPaint));
+  paint->n = tab_count;
+  paint->items = (MythicNode**)mythic_arena_alloc_zero(ui->arena, room * 8);
+  paint->focus = (float32*)mythic_arena_alloc_zero(ui->arena, room * 4);
+  paint->line = colors->border_subtle;
+  paint->ind = colors->text_primary;
+  paint->ring = colors->focus_ring;
+
+  return paint;
+}
+
 export fn mythic_tabs_ex(
   ui: MythicUi*,
   id_label: string,
@@ -125,245 +355,41 @@ export fn mythic_tabs_ex(
   options: MythicTabsOpts
 ) -> bool {
   var theme: MythicTheme* = mythic_theme(ui);
-  var colors: MythicColors* = &theme->colors;
-  var id: uint64 = mythic_id(ui, id_label);
+  var small: bool = options.size == MYTHIC_CTRL_SM;
   var count: int32 = (int32)labels.length;
-  var height: float32 = 36.0;
-  var gap: float32 = 24.0;
-  var style: MythicTextStyle = theme->type.label;
-
-  if (options.size == MYTHIC_CTRL_SM) {
-    height = 32.0;
-    gap = 20.0;
-    style = theme->type.label_sm;
-  }
-
-  var sc: float32 = ui->scale;
-
-  if (sc <= 0.0) {
-    sc = 1.0;
-  }
-
-  var input: bool = ui->pass == 0 && ui->disabled_depth == 0;
-  var changed: bool = false;
-  // keyboard on the focused tab, before anything is declared so this pass shows the result
-  var fi: int32 = -1;
-
-  for i: int32 in 0..count {
-    if (ui->focus_id == mythic_hash_u64(id, (uint64)i)) {
-      fi = i;
-    }
-  }
-
-  if (input && fi >= 0) {
-    var landed: int32 = -1;
-
-    if (mythic_key_consume(ui, MYTHIC_KEY_LEFT, 0)) {
-      landed = tab_step(options, count, fi, -1);
-    } else if (mythic_key_consume(ui, MYTHIC_KEY_RIGHT, 0)) {
-      landed = tab_step(options, count, fi, 1);
-    } else if (mythic_key_consume(ui, MYTHIC_KEY_HOME, 0)) {
-      landed = tab_step(options, count, -1, 1);
-    } else if (mythic_key_consume(ui, MYTHIC_KEY_END, 0)) {
-      landed = tab_step(options, count, 0, -1);
-    }
-
-    if (landed >= 0) {
-      if (landed != *selected) {
-        *selected = landed;
-        changed = true;
-      }
-
-      mythic_focus_set(ui, mythic_hash_u64(id, (uint64)landed));
-    }
-  }
-
-  var paint: TabsPaint* = (TabsPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(TabsPaint));
-  paint->n = count;
-  paint->items = (MythicNode**)mythic_arena_alloc_zero(ui->arena, (int64)mythic_maxi(count, 1) * 8);
-  paint->focus = (float32*)mythic_arena_alloc_zero(ui->arena, (int64)mythic_maxi(count, 1) * 4);
-  var rel: float32* = (float32*)mythic_arena_alloc_zero(
-    ui->arena,
-    (int64)mythic_maxi(count, 1) * 8
+  var tabs: Tabs = {
+    ui: ui,
+    id: mythic_id(ui, id_label),
+    options: options,
+    count: count,
+    selected: selected,
+    style: if (small) theme->type.label_sm else theme->type.label,
+    gap: if (small) 20.0 else 24.0,
+    paint: new_tabs_paint(ui, count)
+  };
+  tabs.places =
+      (float32*)mythic_arena_alloc_zero(ui->arena, (int64)mythic_maxi(count, 1) * 8);
+  take_tab_keys(&tabs);
+  mythic_box_begin(
+    ui,
+    { id: tabs.id, width: mythic_grow(), height: mythic_fixed(if (small) 32.0 else 36.0) }
   );
-  var box: MythicBox;
-  box.id = id;
-  box.width = mythic_grow();
-  box.height = mythic_fixed(height);
-  mythic_box_begin(ui, box);
   var outer: MythicNode* = ui->cur;
-  var row: MythicBox;
-  row.dir = MYTHIC_DIR_ROW;
-  row.gap = gap;
-  row.clip = true;
-  row.width = mythic_grow();
-  row.height = mythic_grow();
-  mythic_box_begin(ui, row);
-  var any_hover: bool = false;
-  var any_focus: bool = false;
-  var at: float32 = 0.0;
-  var clicked: int32 = -1;
-
-  for i: int32 in 0..count {
-    var tid: uint64 = mythic_hash_u64(id, (uint64)i);
-    var off: bool = tab_off(options, i);
-    var tp: TabPaint* = (TabPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(TabPaint));
-    tp->text = mythic_arena_strn(ui->arena, labels[i], mythic_label_len(labels[i]));
-    tp->style = style;
-    var tw: float32 = 0.0;
-
-    if (ui->fonts != 0 && tp->text.length > 0) {
-      tw = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, style), tp->text) / sc;
-    }
-
-    // tabs have fixed widths in a start-aligned row, so their offsets are known here
-    rel[i * 2] = at;
-    rel[i * 2 + 1] = tw;
-    at = at + tw + gap;
-    var tb: MythicBox;
-    tb.id = tid;
-    tb.width = mythic_fixed(tw);
-    tb.height = mythic_grow();
-    mythic_box_begin(ui, tb);
-    var response: MythicResp;
-
-    if (!off) {
-      response = mythic_interact(
-        ui,
-        tid,
-        MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_SENSE_CLICK
-      );
-      mythic_focusable_group(
-        ui,
-        tid,
-        MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_WANTS_ARROWS,
-        id,
-        (int64)i,
-        i == *selected
-      );
-    }
-
-    if (response.clicked) {
-      clicked = i;
-    }
-
-    if (response.hovered) {
-      any_hover = true;
-    }
-
-    if (response.focused) {
-      any_focus = true;
-    }
-
-    var sa: MythicStateAnim = mythic_anim_states(ui, tid, response);
-    paint->focus[i] = sa.focus;
-
-    if (off) {
-      tp->color = colors->text_disabled;
-    } else if (i == *selected) {
-      tp->color = colors->text_primary;
-    } else {
-      tp->color =
-          mythic_color_lerp(
-            colors->text_secondary,
-            colors->text_primary,
-            mythic_maxf(sa.hover, sa.press)
-          );
-    }
-
-    paint->items[i] = ui->cur;
-    mythic_end(ui);
-    mythic_node_paint(ui, &tab_paint, (rawptr)tp);
-  }
-
-  mythic_end(ui);
-
-  if (clicked >= 0 && clicked != *selected) {
-    *selected = clicked;
-    changed = true;
-  }
+  add_tabs(&tabs, labels);
 
   // labels declared before a click drew the old selection
-  if (changed) {
+  if (tabs.response.changed) {
     mythic_request_repass(ui);
   }
 
-  // the indicator moves from the rect shown at the last change toward the selected tab,
-  // timed out-strong. f[0..1] is the start (x, w) and f[2..3] the target.
-  var sel: int32 = *selected;
-  paint->sel = sel;
-  paint->k = 1.0;
-  var st: MythicWState* = mythic_state(ui, id);
-
-  if (sel >= 0 && sel < count) {
-    var tx: float32 = rel[sel * 2];
-    var twd: float32 = rel[sel * 2 + 1];
-    var factor: float32 = 1.0;
-    var dur_us: int64 = (int64)(theme->motion.tab_ms * 1000.0);
-
-    if (mythic_reduced_motion(ui)) {
-      dur_us = 0;
-    }
-
-    if (st->i[1] != 0 && dur_us > 0 && ui->time_us - st->i[1] < dur_us) {
-      factor = mythic_ease(
-        MYTHIC_CURVE_OUT_STRONG,
-        (float32)(ui->time_us - st->i[1]) / (float32)dur_us
-      );
-    }
-
-    if (st->i[0] != (int64)sel + 1) {
-      if (st->i[0] == 0) {
-        st->f[0] = tx;
-        st->f[1] = twd;
-        st->i[1] = 0;
-      } else {
-        // retarget mid-flight from where the indicator is now
-        st->f[0] = st->f[0] + (st->f[2] - st->f[0]) * factor;
-        st->f[1] = st->f[1] + (st->f[3] - st->f[1]) * factor;
-        st->i[1] = ui->time_us;
-        factor = 0.0;
-
-        if (dur_us == 0) {
-          factor = 1.0;
-        }
-      }
-
-      st->i[0] = (int64)sel + 1;
-    }
-
-    st->f[2] = tx;
-    st->f[3] = twd;
-
-    if (factor < 1.0) {
-      ui->anim_active = true;
-      mythic_request_frame_in(ui, 16);
-    } else {
-      st->f[0] = tx;
-      st->f[1] = twd;
-      st->i[1] = 0;
-    }
-
-    paint->from_x = st->f[0];
-    paint->from_w = st->f[1];
-    paint->k = factor;
-  }
-
-  paint->line = colors->border_subtle;
-  paint->ind = colors->text_primary;
-  paint->ring = colors->focus_ring;
+  slide_indicator(&tabs);
   mythic_end(ui);
   outer->paint = &tabs_paint;
-  outer->paint_data = (rawptr)paint;
-  // a tooltip after the tabs attaches to the whole list
-  var lr: MythicResp;
-  lr.id = id;
-  lr.hovered = any_hover;
-  lr.focused = any_focus;
-  lr.changed = changed;
-  ui->last = lr;
+  outer->paint_data = (rawptr)tabs.paint;
+  tabs.response.id = tabs.id;
+  ui->last = tabs.response;
 
-  return changed;
+  return tabs.response.changed;
 }
 
 export fn mythic_tabs(ui: MythicUi*, id_label: string, labels: string[], selected: int32*) -> bool {

@@ -1,0 +1,187 @@
+// makes the window: atoms, attributes, properties
+import "std/mem";
+import "mythic_types";
+import "mythic_utf8";
+import "mythic_x11_state";
+import "mythic_x11_wire";
+import "mythic_x11_drop";
+import "mythic_x11_scale";
+
+const INPUT_OUTPUT_WORDS: int64 = 8;     // of a CreateWindow request without attributes
+
+// attributes of CreateWindow, in the order their values follow
+const BACK_PIXMAP: int64 = 1;
+const BORDER_PIXEL: int64 = 8;
+const BIT_GRAVITY: int64 = 16;
+const EVENT_MASK: int64 = 2048;
+const COLORMAP: int64 = 8192;
+const NORTH_WEST: int64 = 1;
+
+// keys, buttons, crossing, motion, expose, visibility, structure, focus, property
+const X_EVENT_MASK = 6520959;
+
+export fn mythic_x11_intern_atoms(x11: MythicX11*) {
+  x11->a_protocols = mythic_x11_intern_atom(x11, "WM_PROTOCOLS", false);
+  x11->a_delete = mythic_x11_intern_atom(x11, "WM_DELETE_WINDOW", false);
+  x11->a_net_wm_name = mythic_x11_intern_atom(x11, "_NET_WM_NAME", false);
+  x11->a_net_wm_state = mythic_x11_intern_atom(x11, "_NET_WM_STATE", false);
+  x11->a_attention = mythic_x11_intern_atom(x11, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
+  x11->a_utf8 = mythic_x11_intern_atom(x11, "UTF8_STRING", false);
+  x11->a_clipboard = mythic_x11_intern_atom(x11, "CLIPBOARD", false);
+  x11->a_targets = mythic_x11_intern_atom(x11, "TARGETS", false);
+  x11->a_timestamp = mythic_x11_intern_atom(x11, "TIMESTAMP", false);
+  x11->a_text = mythic_x11_intern_atom(x11, "TEXT", false);
+  x11->a_incr = mythic_x11_intern_atom(x11, "INCR", false);
+  x11->a_multiple = mythic_x11_intern_atom(x11, "MULTIPLE", false);
+  x11->a_save_targets = mythic_x11_intern_atom(x11, "SAVE_TARGETS", false);
+  x11->a_sel = mythic_x11_intern_atom(x11, "MYTHIC_SEL", false);
+}
+
+fn create_colormap(x11: MythicX11*, visual: int64) -> int64 {
+  var colormap: int64 = mythic_x11_new_id(x11);
+  var request: uint8[16];
+  mythic_x11_wr8(&request[0], 0, 78);
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 4);
+  mythic_x11_wr32(&request[0], 4, colormap);
+  mythic_x11_wr32(&request[0], 8, x11->root);
+  mythic_x11_wr32(&request[0], 12, visual);
+  mythic_x11_send_req(x11, &request[0], 16);
+
+  return colormap;
+}
+
+// writes the attributes and returns the length of the request in words. a visual that is not the
+// root's needs a colormap and a border pixel of its own
+fn put_attributes(x11: MythicX11*, request: uint8*) -> int64 {
+  var own_visual: bool = x11->gl_visual != 0 && x11->gl_visual != x11->visual;
+
+  if (!own_visual) {
+    mythic_x11_wr32(request, 28, BACK_PIXMAP | BIT_GRAVITY | EVENT_MASK);
+    mythic_x11_wr32(request, 32, 0);
+    mythic_x11_wr32(request, 36, NORTH_WEST);
+    mythic_x11_wr32(request, 40, X_EVENT_MASK);
+
+    return INPUT_OUTPUT_WORDS + 3;
+  }
+
+  var colormap: int64 = create_colormap(x11, x11->gl_visual);
+  x11->visual = x11->gl_visual;
+  x11->depth = x11->gl_depth;
+  mythic_x11_wr32(
+    request,
+    28,
+    BACK_PIXMAP | BORDER_PIXEL | BIT_GRAVITY | EVENT_MASK | COLORMAP
+  );
+  mythic_x11_wr32(request, 32, 0);
+  mythic_x11_wr32(request, 36, 0);
+  mythic_x11_wr32(request, 40, NORTH_WEST);
+  mythic_x11_wr32(request, 44, X_EVENT_MASK);
+  mythic_x11_wr32(request, 48, colormap);
+
+  return INPUT_OUTPUT_WORDS + 5;
+}
+
+/// win_w by win_h px, not mapped yet
+export fn mythic_x11_create_window(x11: MythicX11*) {
+  x11->win = mythic_x11_new_id(x11);
+  var request: uint8[52];
+  mythic_x11_zero(&request[0], 52);
+  var words: int64 = put_attributes(x11, &request[0]);
+  mythic_x11_wr8(&request[0], 0, 1);
+  mythic_x11_wr8(&request[0], 1, x11->depth);
+  mythic_x11_wr16(&request[0], 2, words);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, x11->root);
+  mythic_x11_wr16(&request[0], 12, 100);
+  mythic_x11_wr16(&request[0], 14, 100);
+  mythic_x11_wr16(&request[0], 16, (int64)x11->win_w);
+  mythic_x11_wr16(&request[0], 18, (int64)x11->win_h);
+  mythic_x11_wr16(&request[0], 20, 0);
+  mythic_x11_wr16(&request[0], 22, 1);
+  mythic_x11_wr32(&request[0], 24, x11->visual);
+  mythic_x11_send_req(x11, &request[0], words * 4);
+}
+
+export fn mythic_x11_set_title(x11: MythicX11*, bytes: uint8*, byte_count: int64) {
+  mythic_x11_change_property(x11, x11->a_net_wm_name, x11->a_utf8, 8, bytes, byte_count);
+  // WM_NAME as Latin-1 (non-Latin-1 code points become '?')
+  var l1: uint8* = (uint8*)mythic_malloc(byte_count + 1);
+  var written: int64 = 0;
+  var i: int64 = 0;
+
+  while (i < byte_count) {
+    var letter: int64 = (int64)bytes[i];
+    var cp: int64 = letter;
+    var len: int64 = 1;
+
+    if (letter >= 0xF0) {
+      len = 4;
+      cp = 63;
+    } else if (letter >= 0xE0) {
+      len = 3;
+      cp = 63;
+    } else if (letter >= 0xC0 && i + 1 < byte_count) {
+      len = 2;
+      cp = ((letter & 31) << 6) | ((int64)bytes[i + 1] & 63);
+    } else if (letter >= 0x80) {
+      cp = 63;
+    }
+
+    l1[written] = (uint8)cp;
+    written = written + 1;
+    i = i + len;
+  }
+
+  mythic_x11_change_property(x11, 39, 31, 8, l1, written);   // WM_NAME, STRING
+  free(l1);
+}
+
+// WM_CLASS holds the name twice, each with a zero byte
+fn set_class(x11: MythicX11*) {
+  var name: string = "mythic";
+  var both: uint8[14];
+
+  for i: int64 in 0..6 {
+    both[i] = name.chars[i];
+    both[7 + i] = name.chars[i];
+  }
+
+  mythic_x11_change_property(x11, 67, 31, 8, &both[0], 14);
+}
+
+/// tells the window manager the title, the class, the size limits and that we take drops
+export fn mythic_x11_set_properties(x11: MythicX11*, desc: MythicWindowDesc*) {
+  mythic_x11_set_title(x11, desc->title, desc->title_len);
+  set_class(x11);
+  var protocol: uint8[4];
+  mythic_x11_wr32(&protocol[0], 0, x11->a_delete);
+  mythic_x11_change_property(x11, x11->a_protocols, 4, 32, &protocol[0], 4);
+  mythic_x11_drop_announce(x11);
+  mythic_x11_scale_set_size_hints(x11);
+}
+
+/// a graphics context without exposures
+export fn mythic_x11_create_context(x11: MythicX11*) {
+  x11->gc = mythic_x11_new_id(x11);
+  var request: uint8[20];
+  mythic_x11_wr8(&request[0], 0, 55);
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 5);
+  mythic_x11_wr32(&request[0], 4, x11->gc);
+  mythic_x11_wr32(&request[0], 8, x11->win);
+  mythic_x11_wr32(&request[0], 12, 65536);
+  mythic_x11_wr32(&request[0], 16, 0);
+  mythic_x11_send_req(x11, &request[0], 20);
+}
+
+export fn mythic_x11_map_window(x11: MythicX11*) {
+  var request: uint8[8];
+  mythic_x11_wr8(&request[0], 0, 8);
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 2);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_send_req(x11, &request[0], 8);
+  x11->mapped = true;                          // until an UnmapNotify says otherwise
+  x11->obscured = false;
+}

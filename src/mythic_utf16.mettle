@@ -10,21 +10,21 @@ export fn mythic_utf16_from_utf8(bytes: uint8*, byte_count: int64) -> uint16* {
   var written: int64 = 0;
 
   while (i < byte_count) {
-    var color: uint32 = (uint32)bytes[i];
+    var lead: uint32 = (uint32)bytes[i];
     var cp: uint32 = 0xFFFD;
     var len: int64 = 1;
 
-    if (color < 0x80) {
-      cp = color;
-    } else if (color >= 0xC0 && color < 0xE0 && i + 1 < byte_count) {
-      cp = ((color & 0x1F) << 6) | ((uint32)bytes[i + 1] & 0x3F);
+    if (lead < 0x80) {
+      cp = lead;
+    } else if (lead >= 0xC0 && lead < 0xE0 && i + 1 < byte_count) {
+      cp = ((lead & 0x1F) << 6) | ((uint32)bytes[i + 1] & 0x3F);
       len = 2;
-    } else if (color >= 0xE0 && color < 0xF0 && i + 2 < byte_count) {
-      cp = ((color & 0x0F) << 12) | (((uint32)bytes[i + 1] & 0x3F) << 6)
+    } else if (lead >= 0xE0 && lead < 0xF0 && i + 2 < byte_count) {
+      cp = ((lead & 0x0F) << 12) | (((uint32)bytes[i + 1] & 0x3F) << 6)
           | ((uint32)bytes[i + 2] & 0x3F);
       len = 3;
-    } else if (color >= 0xF0 && i + 3 < byte_count) {
-      cp = ((color & 0x07) << 18) | (((uint32)bytes[i + 1] & 0x3F) << 12) |
+    } else if (lead >= 0xF0 && i + 3 < byte_count) {
+      cp = ((lead & 0x07) << 18) | (((uint32)bytes[i + 1] & 0x3F) << 12) |
           (((uint32)bytes[i + 2] & 0x3F) << 6) | ((uint32)bytes[i + 3] & 0x3F);
       len = 4;
     }

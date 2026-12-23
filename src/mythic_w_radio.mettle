@@ -1,0 +1,153 @@
+// radio button
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_anim";
+import "mythic_paint";
+import "mythic_toggle_row";
+
+struct RadioPaint {
+  fill: uint32;
+  overlay: uint32;
+  border: uint32;
+  on_fill: uint32;
+  dot: uint32;
+  ring: uint32;
+  sel: float32;
+  dot_scale: float32;
+  focus: float32;
+}
+
+fn radio_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: RadioPaint* = (RadioPaint*)data;
+  var dot: MythicRect = mythic_ctx_snap_rect(painter, rect);
+  var rr: float32 = dot.w / 2.0;
+  var ctr: MythicVec2 = { x: dot.x + rr, y: dot.y + rr };
+  var rad: MythicCorners = mythic_radius(rr);
+  mythic_paint_circle(painter, ctr, rr, paint->fill);
+
+  if ((paint->overlay >> 24) != (uint32)0) {
+    mythic_paint_circle(painter, ctr, rr, paint->overlay);
+  }
+
+  mythic_paint_stroke_exact(painter, dot, rad, 1.0, paint->border);
+
+  if (paint->sel > 0.0) {
+    mythic_paint_circle(painter, ctr, rr, mythic_ctx_fade(paint->on_fill, paint->sel));
+    mythic_paint_circle(
+      painter,
+      ctr,
+      3.0 * rr / 8.0 * paint->dot_scale,
+      mythic_ctx_fade(paint->dot, paint->sel)
+    );
+  }
+
+  mythic_paint_focus_ring(painter, dot, rr, paint->ring, paint->focus);
+}
+
+// 1 or -1 for an arrow, 0 without one
+fn arrow_step(ui: MythicUi*) -> int32 {
+  if (mythic_key_consume(ui, MYTHIC_KEY_DOWN, -1)
+      || mythic_key_consume(ui, MYTHIC_KEY_RIGHT, -1)) {
+    return 1;
+  }
+
+  if (mythic_key_consume(ui, MYTHIC_KEY_UP, -1) || mythic_key_consume(ui, MYTHIC_KEY_LEFT, -1)) {
+    return -1;
+  }
+
+  return 0;
+}
+
+// an arrow selects and focuses the next button of the group. false without one
+fn take_arrows(ui: MythicUi*, group: uint64, id: uint64, current: int32*) -> bool {
+  var step: int32 = arrow_step(ui);
+
+  if (step == 0) {
+    return false;
+  }
+
+  var entry: MythicFocusEnt* = mythic_focus_group_step(ui, group, id, step);
+
+  if (entry == 0) {
+    return false;
+  }
+
+  *current = (int32)entry->value;
+  mythic_focus_set(ui, entry->id);
+
+  return true;
+}
+
+fn new_radio_paint(
+  ui: MythicUi*,
+  id: uint64,
+  state: MythicStateAnim,
+  selected: bool
+) -> RadioPaint* {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var colors: MythicColors* = &theme->colors;
+  var paint: RadioPaint* = (RadioPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RadioPaint));
+  paint->sel = mythic_anim_timed(
+    ui,
+    id,
+    3 | MYTHIC_ANIM_COLOR,
+    if (selected) 1.0 else 0.0,
+    theme->motion.radio_ms,
+    MYTHIC_CURVE_OUT_STRONG
+  );
+  paint->dot_scale = if (mythic_reduced_motion(ui)) 1.0 else 0.4 + 0.6 * paint->sel;
+  paint->fill = colors->bg_input;
+  paint->overlay = mythic_ctx_fade(colors->bg_pressed, state.press);
+  paint->border =
+      mythic_color_lerp(colors->border_control, colors->border_control_hover, state.hover);
+  paint->on_fill = mythic_ctx_accent(colors, state.hover, state.press);
+  paint->dot = colors->radio_dot;
+  paint->ring = colors->focus_ring;
+  paint->focus = state.focus;
+
+  return paint;
+}
+
+/// selected when *current == value. Arrows move selection and focus in the group's one Tab
+/// stop. True when this call changed *current.
+export fn mythic_radio_ex(
+  ui: MythicUi*,
+  label: string,
+  current: int32*,
+  value: int32,
+  options: MythicToggleOpts
+) -> bool {
+  var id: uint64 = mythic_id(ui, label);
+  var side: float32 = if (options.size == MYTHIC_CTRL_SM) 14.0 else 16.0;
+  var mark: MythicNode* = mythic_toggle_begin(ui, id, side, side);
+  var keys: int32 = MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_WANTS_ARROWS;
+  var response: MythicResp = mythic_interact(ui, id, keys | MYTHIC_SENSE_CLICK);
+  var group: uint64 = (uint64)(rawptr)current;
+  mythic_focusable_group(ui, id, keys, group, (int64)value, *current == value);
+  var changed: bool = response.clicked && *current != value;
+
+  if (changed) {
+    *current = value;
+  }
+
+  if (response.focused && ui->focus_id == id && take_arrows(ui, group, id, current)) {
+    changed = true;
+  }
+
+  var state: MythicStateAnim = mythic_anim_states(ui, id, response);
+  var paint: RadioPaint* = new_radio_paint(ui, id, state, *current == value);
+  mythic_toggle_end(ui, label, mark, &radio_paint, (rawptr)paint);
+
+  return changed;
+}
+
+export fn mythic_radio(ui: MythicUi*, label: string, current: int32*, value: int32) -> bool {
+  var options: MythicToggleOpts;
+
+  return mythic_radio_ex(ui, label, current, value, options);
+}

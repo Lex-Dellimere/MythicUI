@@ -11,140 +11,134 @@ const TIP_Z: int32 = 1000000;
 const TIP_SHOWN: int32 = 1;
 const TIP_DISMISSED: int32 = 2;
 
-/// call right after the item every frame. Shows below it after the hover or focus delay,
-/// hides on leave, press, key, scroll, Escape or deactivation. True while shown or fading.
-export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
-  var target: MythicResp = ui->last;
-  var target_node: MythicNode* = ui->last_node;
+// one tooltip while it is declared. in the state, i[0] is when the pointer or the focus came to the
+// item, 0 for not there, and i[1] the frame of that
+struct Tip {
+  ui: MythicUi*;
+  id: uint64;
+  target: MythicResp;
+  state: MythicWState*;
+  asked: bool;          // the pointer or the keyboard is on the item
+  shown: bool;          // it was open in the last frame
+  scrolled: bool;
+}
 
-  if (target.id == 0 || text.length == 0) {
+fn wheel_turned(ui: MythicUi*) -> bool {
+  var turned: bool = ui->in.wheel.x != 0.0 || ui->in.wheel.y != 0.0 || ui->in.wheel_px.x != 0.0
+      || ui->in.wheel_px.y != 0.0;
+
+  return ui->pass == 0 && turned;
+}
+
+fn is_asked(ui: MythicUi*, target: MythicResp*) -> bool {
+  var reached: bool = target->hovered || (target->focused && ui->focus_visible);
+
+  return reached && !ui->deactivated && ui->disabled_depth == 0;
+}
+
+// a press, the wheel or a key hides the tooltip until the pointer comes back
+fn note_dismissal(tip: Tip*) {
+  var ui: MythicUi* = tip->ui;
+  var pressed: bool = ui->in.mouse_pressed[1] || ui->in.mouse_pressed[2] || ui->in.mouse_pressed[3]
+      || tip->target.pressed;
+
+  // the key that started this trigger, such as the Tab that focused the item, does not count,
+  // but one the item consumed, such as an arrow key on tabs, does
+  var typed: bool = ui->in.key_downs > 0 && tip->state->i[1] < ui->frame;
+  var escaped: bool = tip->shown && mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, -1);
+
+  if (escaped || pressed || tip->scrolled || typed) {
+    tip->state->flags = tip->state->flags | TIP_DISMISSED;
+  }
+}
+
+fn follow_target(tip: Tip*) {
+  if (!tip->asked) {
+    tip->state->i[0] = 0;
+    tip->state->flags = tip->state->flags & ~TIP_DISMISSED;
+
+    return;
+  }
+
+  if (tip->state->i[0] == 0) {
+    tip->state->i[0] = tip->ui->time_us;
+    tip->state->i[1] = tip->ui->frame;
+  }
+
+  if (tip->ui->pass == 0) {
+    note_dismissal(tip);
+  }
+}
+
+// another tooltip is open or closed a moment ago, so this one comes without the delay
+fn is_warm(ui: MythicUi*, id: uint64) -> bool {
+  var warm_us: int64 = (int64)(mythic_theme(ui)->motion.tooltip_warm_ms * 1000.0);
+  var other_open: bool =
+      ui->tip_open != 0 && ui->tip_open != id && ui->tip_open_frame >= ui->frame - 1;
+
+  return other_open || (ui->tip_closed_us != 0 && ui->time_us - ui->tip_closed_us < warm_us);
+}
+
+// whether the tooltip is due, and a frame for the time when it will be
+fn is_due(tip: Tip*) -> bool {
+  var ui: MythicUi* = tip->ui;
+  var delay_us: int64 = (int64)(mythic_theme(ui)->motion.tooltip_delay_ms * 1000.0);
+  var due_us: int64 = tip->state->i[0] + delay_us;
+
+  if (!tip->asked || (tip->state->flags & TIP_DISMISSED) != 0) {
     return false;
   }
 
-  var theme: MythicTheme* = mythic_theme(ui);
-  var motion: MythicMotion* = &theme->motion;
-  var colors: MythicColors* = &theme->colors;
-  var id: uint64 = mythic_hash_u64(target.id, (uint64)0x7469703A);
-  var st: MythicWState* = mythic_state(ui, id);
-  var now: int64 = ui->time_us;
-  var trig: bool = (target.hovered
-      || (target.focused && ui->focus_visible)) && !ui->deactivated && ui->disabled_depth == 0;
-  var shown: bool = (st->flags & TIP_SHOWN) != 0;
-  var wheel: bool = false;
-
-  if (ui->pass == 0) {
-    wheel = ui->in.wheel.x != 0.0 || ui->in.wheel.y != 0.0 || ui->in.wheel_px.x != 0.0
-        || ui->in.wheel_px.y != 0.0;
+  if (tip->shown || is_warm(ui, tip->id) || ui->time_us >= due_us) {
+    return true;
   }
 
-  // scrolling ends warm mode: items moving under a still pointer don't show theirs at once
-  if (wheel) {
-    ui->tip_closed_us = 0;
-  }
+  mythic_request_frame_in(ui, (int32)((due_us - ui->time_us + 999) / 1000));
 
-  if (trig) {
-    if (st->i[0] == 0) {
-      st->i[0] = now;
-      st->i[1] = ui->frame;
-    }
+  return false;
+}
 
-    // the key that started this trigger, such as the Tab that focused the item, does not count,
-    // but one the item consumed, such as an arrow key on tabs, does
-    if (ui->pass == 0) {
-      var press: bool = ui->in.mouse_pressed[1] || ui->in.mouse_pressed[2]
-          || ui->in.mouse_pressed[3] || target.pressed;
+fn note_open(tip: Tip*, open: bool) {
+  var ui: MythicUi* = tip->ui;
 
-      if (shown && mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, -1)) {
-        st->flags = st->flags | TIP_DISMISSED;
-      }
-
-      if (press || wheel || (ui->in.key_downs > 0 && st->i[1] < ui->frame)) {
-        st->flags = st->flags | TIP_DISMISSED;
-      }
-    }
-  } else {
-    st->i[0] = 0;
-    st->flags = st->flags & ~TIP_DISMISSED;
-  }
-
-  var want: bool = false;
-
-  if (trig && (st->flags & TIP_DISMISSED) == 0) {
-    // warm mode: another tooltip is open or closed less than tooltip_warm_ms ago
-    var warm: bool = (ui->tip_open != 0 && ui->tip_open != id
-        && ui->tip_open_frame >= ui->frame - 1) ||
-                     (ui->tip_closed_us != 0
-                         && now - ui->tip_closed_us < (int64)(motion->tooltip_warm_ms * 1000.0));
-    var due: int64 = st->i[0] + (int64)(motion->tooltip_delay_ms * 1000.0);
-
-    if (shown || warm || now >= due) {
-      want = true;
-    } else {
-      mythic_request_frame_in(ui, (int32)((due - now + 999) / 1000));
-    }
-  }
-
-  if (want) {
-    st->flags = st->flags | TIP_SHOWN;
-    ui->tip_open = id;
+  if (open) {
+    tip->state->flags = tip->state->flags | TIP_SHOWN;
+    ui->tip_open = tip->id;
     ui->tip_open_frame = ui->frame;
-  } else if (shown) {
-    st->flags = st->flags & ~TIP_SHOWN;
 
-    if (!wheel) {
-      ui->tip_closed_us = now;
-    }
-
-    if (ui->tip_open == id) {
-      ui->tip_open = 0;
-    }
+    return;
   }
 
-  // fades in over 120 ms with a 4 px move toward the item, and out over 80 ms linear
-  var shown_share: float32 = 0.0;
-  var shift: float32 = 0.0;
-
-  if (want) {
-    shown_share = mythic_anim_timed(
-      ui,
-      id,
-      0 | MYTHIC_ANIM_COLOR,
-      1.0,
-      motion->tooltip_in_ms,
-      MYTHIC_CURVE_OUT
-    );
-
-    if (!mythic_reduced_motion(ui)) {
-      shift = motion->tooltip_shift * (1.0 - shown_share);
-    }
-  } else {
-    shown_share = mythic_anim_timed(
-      ui,
-      id,
-      0 | MYTHIC_ANIM_COLOR,
-      0.0,
-      motion->tooltip_out_ms,
-      MYTHIC_CURVE_LINEAR
-    );
+  if (!tip->shown) {
+    return;
   }
 
-  if (shown_share <= 0.0) {
-    return want;
+  tip->state->flags = tip->state->flags & ~TIP_SHOWN;
+
+  if (!tip->scrolled) {
+    ui->tip_closed_us = ui->time_us;
   }
 
-  var box: MythicBox;
-  box.id = id;
-  box.width.max = 280.0;
-  box.pad = mythic_pad_xy(8.0, 4.0);
-  box.bg = colors->bg_tooltip;
-  box.radius = mythic_radius(theme->radius.md);
-
-  if ((colors->tooltip_border >> 24) != (uint32)0) {
-    box.border_width = 1.0;
-    box.border_color = colors->tooltip_border;
+  if (ui->tip_open == tip->id) {
+    ui->tip_open = 0;
   }
+}
 
+fn tip_box(ui: MythicUi*, id: uint64, target: uint64) -> MythicBox {
+  var theme: MythicTheme* = mythic_theme(ui);
   var level: MythicElevLevel = theme->elevation.e3;
+  var box: MythicBox = {
+    id: id,
+    pad: mythic_pad_xy(8.0, 4.0),
+    bg: theme->colors.bg_tooltip,
+    radius: mythic_radius(theme->radius.md)
+  };
+  box.width.max = 280.0;
+
+  if ((theme->colors.tooltip_border >> 24) != (uint32)0) {
+    box.border_width = 1.0;
+    box.border_color = theme->colors.tooltip_border;
+  }
 
   if (level.count > 0) {
     box.shadow = level.s[0];
@@ -155,7 +149,7 @@ export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
   }
 
   box.floating.attach = MYTHIC_ATTACH_ELEMENT;
-  box.floating.target = target.id;
+  box.floating.target = target;
   box.floating.self_anchor = 1;
   box.floating.target_anchor = 7;
   box.floating.dy = 6.0;
@@ -163,17 +157,70 @@ export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
   box.floating.flip_y = true;
   box.floating.passthrough = true;
   box.floating.clamp_margin = 8.0;
-  mythic_opacity_push(ui, shown_share);
-  mythic_box_begin(ui, box);
-  ui->cur->float_shift = shift;
-  var ts: MythicTextStyle = theme->type.caption_strong;
-  ts.flags = MYTHIC_TEXT_WRAP;
-  mythic_text(ui, text, ts, colors->text_tooltip);
+
+  return box;
+}
+
+// fades in with a small move toward the item and fades out in place
+fn add_tip(tip: Tip*, text: string, open: bool) -> bool {
+  var ui: MythicUi* = tip->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var share: float32 = mythic_anim_timed(
+    ui,
+    tip->id,
+    0 | MYTHIC_ANIM_COLOR,
+    if (open) 1.0 else 0.0,
+    if (open) theme->motion.tooltip_in_ms else theme->motion.tooltip_out_ms,
+    if (open) MYTHIC_CURVE_OUT else MYTHIC_CURVE_LINEAR
+  );
+
+  if (share <= 0.0) {
+    return false;
+  }
+
+  var style: MythicTextStyle = theme->type.caption_strong;
+  style.flags = MYTHIC_TEXT_WRAP;
+  mythic_opacity_push(ui, share);
+  mythic_box_begin(ui, tip_box(ui, tip->id, tip->target.id));
+
+  if (open && !mythic_reduced_motion(ui)) {
+    ui->cur->float_shift = theme->motion.tooltip_shift * (1.0 - share);
+  }
+
+  mythic_text(ui, text, style, theme->colors.text_tooltip);
   mythic_end(ui);
   mythic_opacity_pop(ui);
+
+  return true;
+}
+
+export fn mythic_tooltip(ui: MythicUi*, text: string) -> bool {
+  var target: MythicResp = ui->last;
+  var target_node: MythicNode* = ui->last_node;
+
+  if (target.id == 0 || text.length == 0) {
+    return false;
+  }
+
+  var tip: Tip = { ui: ui, id: mythic_hash_u64(target.id, (uint64)0x7469703A), target: target };
+  tip.state = mythic_state(ui, tip.id);
+  tip.asked = is_asked(ui, &target);
+  tip.shown = (tip.state->flags & TIP_SHOWN) != 0;
+  tip.scrolled = wheel_turned(ui);
+
+  // items that move under a still pointer do not show theirs at once
+  if (tip.scrolled) {
+    ui->tip_closed_us = 0;
+  }
+
+  follow_target(&tip);
+  var open: bool = is_due(&tip);
+  note_open(&tip, open);
+  var visible: bool = add_tip(&tip, text, open);
+
   // the tooltip is not an item: later calls still see the target
   ui->last = target;
   ui->last_node = target_node;
 
-  return true;
+  return visible || open;
 }

@@ -1,0 +1,102 @@
+// the row of a checkbox, switch or radio button: its mark and the words beside it
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_w_basic";
+
+const ROW_H: float32 = 24.0;
+
+export struct MythicToggleOpts {
+  size: int32;          // MYTHIC_CTRL_MD or MYTHIC_CTRL_SM
+  mixed: bool;          // checkbox shows a dash, and a click sets the value to true
+  error: bool;          // checkbox border uses danger while unchecked
+}
+
+/// opens the clickable row of a toggle and returns the leaf for its mark. declare nothing else
+/// before mythic_toggle_end
+export fn mythic_toggle_begin(
+  ui: MythicUi*,
+  id: uint64,
+  ind_w: float32,
+  ind_h: float32
+) -> MythicNode* {
+  var box: MythicBox;
+  box.id = id;
+  box.dir = MYTHIC_DIR_ROW;
+  box.gap = 8.0;
+  box.align_y = MYTHIC_ALIGN_CENTER;
+  box.height.min = ROW_H;
+  mythic_box_begin(ui, box);
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
+  node->box.width = mythic_fixed(ind_w);
+  node->box.height = mythic_fixed(ind_h);
+
+  return node;
+}
+
+export fn mythic_toggle_end(
+  ui: MythicUi*,
+  label: string,
+  ind: MythicNode*,
+  mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void,
+  data: rawptr
+) {
+  var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+
+  if (shown.length > 0) {
+    var theme: MythicTheme* = mythic_theme(ui);
+    var st: MythicTextStyle = theme->type.body;
+    st.flags = MYTHIC_TEXT_ELLIPSIS;
+    var drop: float32 = mythic_ctx_text_drop(ui, st, ROW_H);
+    mythic_column_begin(ui, { height: mythic_fixed(ROW_H), pad: { t: drop } });
+    mythic_text(ui, shown, st, theme->colors.text_primary);
+    mythic_end(ui);
+  }
+
+  ind->paint = mythic_paint_cb;
+  ind->paint_data = data;
+  mythic_end(ui);
+}
+
+export fn mythic_ctx_fade(paint_color: uint32, share: float32) -> uint32 {
+  var alpha: float32 = (float32)(paint_color >> 24) * mythic_clampf(share, 0.0, 1.0);
+
+  return ((uint32)mythic_iround(alpha) << 24) | (paint_color & (uint32)0x00FFFFFF);
+}
+
+export fn mythic_ctx_snap_rect(painter: MythicPainter*, rect: MythicRect) -> MythicRect {
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+  var snapped: MythicRect = {
+    x: area.x / painter->scale,
+    y: area.y / painter->scale,
+    w: area.w / painter->scale,
+    h: area.h / painter->scale
+  };
+
+  return snapped;
+}
+
+export fn mythic_ctx_scale_rect(rect: MythicRect, scale: float32) -> MythicRect {
+  var scaled: MythicRect = {
+    x: rect.x + rect.w * (1.0 - scale) / 2.0,
+    y: rect.y + rect.h * (1.0 - scale) / 2.0,
+    w: rect.w * scale,
+    h: rect.h * scale
+  };
+
+  return scaled;
+}
+
+/// accent for a mark that is hovered and pressed by those shares
+export fn mythic_ctx_accent(
+  colors: MythicColors*,
+  hover: float32,
+  press: float32
+) -> uint32 {
+  var lit: uint32 = mythic_color_lerp(colors->accent, colors->accent_hover, hover);
+
+  return mythic_color_lerp(lit, colors->accent_pressed, press);
+}

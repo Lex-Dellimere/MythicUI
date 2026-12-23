@@ -5,8 +5,8 @@ import "mythic_types";
 import "mythic_ui";
 import "mythic_utf8";
 
-fn buf_reserve(buf: MythicTextBuf*, item_count: int64) -> bool {
-  if (item_count + 1 <= buf->cap) {
+fn buf_reserve(buf: MythicTextBuf*, byte_count: int64) -> bool {
+  if (byte_count + 1 <= buf->cap) {
     return true;
   }
 
@@ -16,7 +16,7 @@ fn buf_reserve(buf: MythicTextBuf*, item_count: int64) -> bool {
     capacity = 32;
   }
 
-  while (capacity < item_count + 1) {
+  while (capacity < byte_count + 1) {
     capacity = capacity * 2;
   }
 
