@@ -21,19 +21,28 @@ const TWO_GREENS: uint64 = 0xFF00FF00FF00FF00;
 const TWO_LOW: uint64 = 0x000000FF000000FF;
 const TWO_ALPHAS: uint64 = 0xFF000000FF000000;
 
-fn swap_red_blue(pixel: uint32) -> uint32 {
-  var both: uint32 = pixel & RED_BLUE;
+fn swap_red_blue(straight_pixel: uint32) -> uint32 {
+  var both: uint32 = straight_pixel & RED_BLUE;
 
-  return (pixel & ~RED_BLUE) | (both >> (uint32)16) | (both << (uint32)16);
+  return (straight_pixel & ~RED_BLUE) | (both >> (uint32)16) | (both << (uint32)16);
 }
 
-fn premultiply(pixel: uint32) -> uint32 {
-  var alpha: uint32 = pixel >> (uint32)24;
-  var red: uint32 = (((pixel >> (uint32)16) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
-  var green: uint32 = (((pixel >> (uint32)8) & (uint32)255) * alpha + (uint32)127) / (uint32)255;
-  var blue: uint32 = ((pixel & (uint32)255) * alpha + (uint32)127) / (uint32)255;
+// a color of a pixel, which begins at the bit shift, times alpha
+fn scaled_part(straight_pixel: uint32, shift: uint32, alpha: uint32) -> uint32 {
+  var part: uint32 = (straight_pixel >> shift) & (uint32)255;
 
-  return (alpha << (uint32)24) | (red << (uint32)16) | (green << (uint32)8) | blue;
+  return ((part * alpha + (uint32)127) / (uint32)255) << shift;
+}
+
+fn premultiply(straight_pixel: uint32) -> uint32 {
+  var alpha: uint32 = straight_pixel >> (uint32)24;
+  var pixel: uint32 = alpha << (uint32)24;
+
+  for i: int32 in 0..3 {
+    pixel = pixel | scaled_part(straight_pixel, (uint32)(i * 8), alpha);
+  }
+
+  return pixel;
 }
 
 fn read_clear_row(out: uint32*, from: uint32*, count: int64, swaps: bool) {

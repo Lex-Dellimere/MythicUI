@@ -161,8 +161,14 @@ export fn mythic_textbuf_snap(buf: MythicTextBuf*, byte_index: int64) -> int64 {
   return byte_index;
 }
 
-// 0 space, 1 word, 2 punctuation
+const LINE_FEED: int32 = 3;
+
+// 0 space, 1 word, 2 punctuation, 3 line feed
 export fn mythic_textbuf_char_class(cp: uint32) -> int32 {
+  if (cp == (uint32)10) {
+    return LINE_FEED;
+  }
+
   if (cp == (uint32)32 || cp == (uint32)9 || cp == (uint32)0xA0 || cp == (uint32)0x3000) {
     return 0;
   }
@@ -232,39 +238,60 @@ export fn mythic_textbuf_word_right(buf: MythicTextBuf*, byte_index: int64) -> i
   return j;
 }
 
+/// behind the line feed before byte_index, or 0
+export fn mythic_textbuf_line_start(buf: MythicTextBuf*, byte_index: int64) -> int64 {
+  var at: int64 = byte_index;
+
+  while (at > 0 && buf->data[at - 1] != (uint8)10) {
+    at = at - 1;
+  }
+
+  return at;
+}
+
+/// the next line feed from byte_index on, or the end of the text
+export fn mythic_textbuf_line_end(buf: MythicTextBuf*, byte_index: int64) -> int64 {
+  var at: int64 = byte_index;
+
+  while (at < buf->len && buf->data[at] != (uint8)10) {
+    at = at + 1;
+  }
+
+  return at;
+}
+
+// at the end of a line it is the word before
+fn class_around(buf: MythicTextBuf*, byte_index: int64) -> int32 {
+  var class: int32 = if (byte_index < buf->len) class_at(buf, byte_index) else LINE_FEED;
+
+  if (class == LINE_FEED && byte_index > 0) {
+    class = mythic_textbuf_class_before(buf, byte_index);
+  }
+
+  return class;
+}
+
+/// the word, spaces or signs around byte_index, nothing in an empty line
 export fn mythic_textbuf_word_at(
   buf: MythicTextBuf*,
   byte_index: int64,
   out_first: int64*,
   out_last: int64*
 ) {
-  *out_first = byte_index;
-  *out_last = byte_index;
+  var class: int32 = class_around(buf, byte_index);
+  var first: int64 = byte_index;
+  var last: int64 = byte_index;
 
-  if (buf->len == 0) {
-    return;
+  if (class != LINE_FEED) {
+    while (first > 0 && mythic_textbuf_class_before(buf, first) == class) {
+      first = mythic_utf8_prev(buf->data, buf->len, first);
+    }
+
+    while (last < buf->len && class_at(buf, last) == class) {
+      last = mythic_utf8_next(buf->data, buf->len, last);
+    }
   }
 
-  var class: int32 = 0;
-
-  if (byte_index < buf->len) {
-    class = class_at(buf, byte_index);
-  } else {
-    class = mythic_textbuf_class_before(buf, byte_index);
-  }
-
-  var j: int64 = byte_index;
-
-  while (j > 0 && mythic_textbuf_class_before(buf, j) == class) {
-    j = mythic_utf8_prev(buf->data, buf->len, j);
-  }
-
-  var k: int64 = byte_index;
-
-  while (k < buf->len && class_at(buf, k) == class) {
-    k = mythic_utf8_next(buf->data, buf->len, k);
-  }
-
-  *out_first = j;
-  *out_last = k;
+  *out_first = first;
+  *out_last = last;
 }

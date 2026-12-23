@@ -2,6 +2,8 @@
 
 `import "mythic/mythic"` gives you everything below. Your frame function declares the UI each frame, and a widget returns true when the user changed or clicked it.
 
+Give the functions and globals of your program names of two words, such as `draw_row`. Mettle reads an integer parameter of a library with the type of a function or global in your program that has the same name ([issue 421](https://github.com/suidvandiewereld/Mettle/issues/421)), and a function named `row` or `step` can meet one here.
+
 ## App
 
 ```mettle
@@ -74,6 +76,25 @@ fn mythic_text_input_ex(
 ```
 
 `mythic_text_input` edits one line of text in a buffer your app owns, and a zeroed buffer is empty. It returns true when the user changed the text, and `mythic_last(ui).submitted` is set on Enter. `mythic_text_input_ex` takes options such as `placeholder`, `icon`, `error` and `read_only`.
+
+```mettle
+fn mythic_text_area(ui: MythicUi*, label: string, buf: MythicTextBuf*) -> bool
+fn mythic_text_area_ex(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  options: MythicAreaOpts
+) -> bool
+```
+
+`mythic_text_area` is a text input with several lines for messages and notes. It wraps words at its width and scrolls when the text does not fit. Enter starts a line, and Ctrl+Enter sets `mythic_last(ui).submitted`. `MythicAreaOpts` has these fields beside `placeholder`, `size`, `width`, `error` and `read_only`:
+
+- `rows` is the number of rows it shows, 3 unless you set it.
+- `max_rows` lets it grow with the text up to that many. With `rows` 1 it starts as high as a text input.
+- `height` replaces both, for example `mythic_grow()` for a pane of notes.
+- `enter_submits` is for a chat: Enter submits and Shift+Enter starts a line.
+
+Each change lays out the whole text again, so it suits pages of text and not files of a megabyte.
 
 ```mettle
 fn mythic_number(ui: MythicUi*, label: string, value: float32*, min: float32, max: float32) -> bool

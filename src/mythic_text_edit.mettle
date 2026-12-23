@@ -87,6 +87,7 @@ fn edit_begin(ui: MythicUi*, buf: MythicTextBuf*, kind: int32, fresh: bool) {
 
   edit->run_kind = kind;
   edit->run_us = ui->time_us;
+  edit->goal_at = -1;
 }
 
 export fn mythic_edit_touch(ui: MythicUi*) {
@@ -110,8 +111,8 @@ export fn mythic_edit_high(edit: MythicEditState*) -> int64 {
   return edit->anchor;
 }
 
-// valid UTF-8 without control characters (newlines and tabs are dropped), in the arena
-fn clean_text(ui: MythicUi*, text: string) -> string {
+// valid UTF-8 without control characters, in the arena. lines keeps line feeds and tabs
+fn clean_text(ui: MythicUi*, text: string, lines: bool) -> string {
   var count: int64 = (int64)text.length;
   var bytes: uint8* = (uint8*)mythic_arena_alloc(ui->arena, count * 3 + 1);
   var written: int64 = 0;
@@ -120,8 +121,10 @@ fn clean_text(ui: MythicUi*, text: string) -> string {
 
   while (i < count) {
     i = mythic_utf8_decode((uint8*)text.chars, count, i, &cp);
+    var layout: bool = cp == (uint32)10 || cp == (uint32)9;
+    var control: bool = cp < (uint32)32 || cp == (uint32)127;
 
-    if (cp < (uint32)32 || cp == (uint32)127) {
+    if (control && !(lines && layout)) {
       continue;
     }
 
@@ -143,7 +146,7 @@ export fn mythic_edit_insert(
   kind: int32
 ) -> bool {
   var edit: MythicEditState* = &ui->edit;
-  var clean: string = clean_text(ui, text);
+  var clean: string = clean_text(ui, text, edit->lines);
   var lo: int64 = mythic_edit_low(edit);
   var hi: int64 = mythic_edit_high(edit);
   var count: int64 = (int64)clean.length;

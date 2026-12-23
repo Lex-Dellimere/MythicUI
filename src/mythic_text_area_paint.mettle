@@ -1,0 +1,155 @@
+// draws the rows of a text area that show
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_fonts";
+import "mythic_text_types";
+import "mythic_text";
+import "mythic_text_rows";
+import "mythic_paint";
+import "mythic_text_field_look";
+
+export struct MythicAreaPaint {
+  words: MythicFieldWords;
+  pad: MythicVec2;           // from the edge of the content to the text
+  scroll_id: uint64;
+}
+
+// the rows on the screen, in device px
+struct Rows {
+  painter: MythicPainter*;
+  words: MythicFieldWords*;
+  layout: MythicTextLayout*;
+  spec: MythicTextSpec;
+  left: float32;
+  top: float32;
+  height: float32;           // of a row
+  first: int32;
+  last: int32;
+}
+
+fn row_top(rows: Rows*, row: int32) -> float32 {
+  return rows->top + mythic_roundf((float32)row * rows->height);
+}
+
+// right edge of the selection in a row it goes on behind, with a mark for the line feed
+fn open_end(rows: Rows*, row: int32) -> float32 {
+  var end: float32 = mythic_row_caret(rows->layout, mythic_row_end(rows->layout, row));
+
+  return mythic_minf(end + rows->spec.size_px * 0.4, rows->spec.max_width);
+}
+
+fn paint_selection(rows: Rows*) {
+  var low: int64 = rows->words->low;
+  var high: int64 = rows->words->high;
+
+  if (low == high) {
+    return;
+  }
+
+  var first: int32 = mythic_row_of(rows->layout, low);
+  var last: int32 = mythic_row_of(rows->layout, high);
+
+  for row: int32 in mythic_maxi(first, rows->first)..mythic_mini(last, rows->last) + 1 {
+    var from: float32 = if (row == first) mythic_row_caret(rows->layout, low) else 0.0;
+    var to: float32 =
+        if (row == last) mythic_row_caret(rows->layout, high) else open_end(rows, row);
+    var bar: MythicRect = { x: rows->left + mythic_roundf(from), y: row_top(rows, row) };
+    bar.w = rows->left + mythic_roundf(to) - bar.x;
+    bar.h = row_top(rows, row + 1) - bar.y;
+    mythic_field_paint_bar(rows->painter, bar, rows->words->selection);
+  }
+}
+
+fn paint_glyphs(rows: Rows*, color: uint32) {
+  var origin: MythicVec2 = { x: rows->left, y: rows->top };
+  mythic_text_emit_part(
+    rows->painter->dl,
+    rows->painter->fonts,
+    rows->layout,
+    rows->layout->line_first[rows->first],
+    rows->layout->line_first[rows->last + 1],
+    rows->spec,
+    origin,
+    mythic_paint_color(rows->painter, color),
+    mythic_paint_darkens(rows->words->style, color)
+  );
+}
+
+fn paint_caret(rows: Rows*) {
+  var words: MythicFieldWords* = rows->words;
+  var row: int32 = mythic_row_of(rows->layout, words->cursor);
+
+  if (words->caret_share <= 0.0 || row < rows->first || row > rows->last) {
+    return;
+  }
+
+  var metrics: MythicFontMetrics =
+      mythic_fonts_metrics(rows->painter->fonts, words->style.font, rows->spec.size_px);
+  var baseline: float32 = rows->top + rows->layout->line_baseline[row];
+  var across: float32 = mythic_row_caret(rows->layout, words->cursor);
+  var ascent: float32 = mythic_roundf(metrics.ascent);
+  var bar: MythicRect = {
+    x: rows->left + mythic_roundf(mythic_minf(across, rows->spec.max_width)),
+    y: baseline - ascent,
+    w: mythic_paint_line_w(rows->painter, 1.0),
+    h: ascent + mythic_roundf(mythic_absf(metrics.descent))
+  };
+  mythic_field_paint_bar(rows->painter, bar, mythic_ctx_fade(words->caret, words->caret_share));
+}
+
+/// paints the content of the scroll view, rect, whose text wraps at its width without the pads
+export fn mythic_area_paint(
+  ui: MythicUi*,
+  painter: MythicPainter*,
+  rect: MythicRect,
+  data: rawptr
+) {
+  var paint: MythicAreaPaint* = (MythicAreaPaint*)data;
+  var words: MythicFieldWords* = &paint->words;
+  var state: MythicScrollState* =
+      mythic_map_get<MythicScrollState>(&ui->scrolls, paint->scroll_id, false);
+  var width: float32 = rect.w - 2.0 * paint->pad.x;
+
+  if (painter->fonts == 0 || state == 0 || width <= 0.0) {
+    return;
+  }
+
+  var empty: bool = words->text.length == 0;
+  var rows: Rows = { painter: painter, words: words };
+  rows.spec = mythic_area_spec(painter->scale, words->style, width);
+  rows.layout = mythic_text_layout(
+    painter->fonts,
+    rows.spec,
+    if (empty) words->placeholder else words->text
+  );
+  rows.left = mythic_paint_snap(painter, rect.x + paint->pad.x);
+  rows.top = mythic_paint_snap(painter, rect.y + paint->pad.y);
+  rows.height = mythic_row_height(rows.layout);
+  rows.first = mythic_row_at(rows.layout, state->vis.y * painter->scale - rows.top);
+  rows.last = mythic_row_at(
+    rows.layout,
+    (state->vis.y + state->vis.h) * painter->scale - rows.top
+  );
+
+  if (!empty) {
+    paint_selection(&rows);
+  }
+
+  paint_glyphs(&rows, if (empty) words->quiet else words->color);
+  paint_caret(&rows);
+}
+
+/// how text wraps in width logical px
+export fn mythic_area_spec(
+  scale: float32,
+  style: MythicTextStyle,
+  width: float32
+) -> MythicTextSpec {
+  var spec: MythicTextSpec = mythic_paint_text_spec(scale, style);
+  spec.flags = spec.flags | MYTHIC_TEXT_WRAP;
+  spec.max_width = mythic_maxf(0.0, mythic_floorf(width * scale));
+
+  return spec;
+}

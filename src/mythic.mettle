@@ -38,6 +38,7 @@ import "mythic_w_switch";
 import "mythic_w_radio";
 import "mythic_w_slider";
 import "mythic_w_text_input";
+import "mythic_w_text_area";
 import "mythic_w_number";
 import "mythic_w_setting";
 import "mythic_w_screen";

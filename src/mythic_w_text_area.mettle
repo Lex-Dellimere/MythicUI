@@ -1,0 +1,379 @@
+// a text field with several lines, which wraps words and grows with the text
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_layout";
+import "mythic_paint";
+import "mythic_text";
+import "mythic_text_types";
+import "mythic_text_rows";
+import "mythic_text_buf";
+import "mythic_text_edit";
+import "mythic_text_field";
+import "mythic_text_field_look";
+import "mythic_text_area_paint";
+import "mythic_w_basic";
+import "mythic_w_scroll";
+
+export struct MythicAreaOpts {
+  placeholder: string;   // copied each frame, never stored
+  size: int32;           // MYTHIC_CTRL_*
+  width: MythicSize;     // grows by default
+  height: MythicSize;    // set it to leave rows and max_rows out
+  rows: int32;           // how many show at least, 3 for 0
+  max_rows: int32;       // it grows with the text up to this many
+  enter_submits: bool;   // Shift+Enter then starts a line. else Ctrl+Enter submits
+  error: bool;
+  read_only: bool;
+}
+
+struct Area {
+  field: MythicField;
+  options: MythicAreaOpts;
+  sizes: MythicControlSize;
+  scroll_id: uint64;
+  pad: MythicVec2;       // from the scroll view to the text, logical px
+  labeled: bool;
+}
+
+const ROWS: int32 = 3;
+const EDGE: float32 = 1.0;              // the border, which text does not scroll over
+const SCROLL: uint64 = 0x74657874;      // makes the scroll view's ID from the field's
+
+// null until the scroll view was laid out once
+fn scroll_state(area: Area*) -> MythicScrollState* {
+  return mythic_map_get<MythicScrollState>(&area->field.ui->scrolls, area->scroll_id, false);
+}
+
+// byte offset in the text under the pointer, or under the edge it left the box by
+fn offset_under_pointer(field: MythicField*) -> int64 {
+  var area: Area* = (Area*)field->owner;
+  var state: MythicScrollState* = scroll_state(area);
+
+  if (state == 0) {
+    return 0;
+  }
+
+  var layout: MythicTextLayout* = mythic_field_layout(field);
+  var bottom: float32 = state->rect.y + state->view.y - 1.0;
+  var pointer: MythicVec2 = field->ui->in.mouse;
+  pointer.y = mythic_clampf(pointer.y, state->rect.y, mythic_maxf(bottom, state->rect.y));
+  var left: float32 = state->rect.x + area->pad.x;
+  var top: float32 = state->rect.y + area->pad.y - (float32)state->laid.y;
+  var row: int32 = mythic_row_at(layout, (pointer.y - top) * field->scale);
+  var across: float32 = (pointer.x - left) * field->scale;
+
+  return mythic_textbuf_snap(field->buf, mythic_row_offset_at(layout, row, across));
+}
+
+// moves the caret by rows and keeps its place along them. past the first and last row it goes to
+// the start and the end of the text
+fn move_rows(area: Area*, row_count: int32, extend: bool) {
+  var field: MythicField* = &area->field;
+  var edit: MythicEditState* = &field->ui->edit;
+  var layout: MythicTextLayout* = mythic_field_layout(field);
+  var from: int64 = edit->cursor;
+
+  if (!extend) {
+    from = if (row_count < 0) mythic_edit_low(edit) else mythic_edit_high(edit);
+  }
+
+  var goal: float32 =
+      if (edit->goal_at == from) edit->goal else mythic_row_caret(layout, from);
+  var row: int32 = mythic_row_of(layout, from) + row_count;
+  var to: int64 = 0;
+
+  if (row >= layout->line_count) {
+    to = field->buf->len;
+  } else if (row >= 0) {
+    to = mythic_row_offset_at(layout, row, goal);
+  }
+
+  mythic_edit_move_to(edit, to, extend);
+  edit->goal = goal;
+  edit->goal_at = to;
+}
+
+fn rows_in_view(area: Area*) -> int32 {
+  var state: MythicScrollState* = scroll_state(area);
+  var height: float32 = mythic_row_height(mythic_field_layout(&area->field)) / area->field.scale;
+
+  if (state == 0) {
+    return 1;
+  }
+
+  return mythic_maxi(1, (int32)(state->view.y / height) - 1);
+}
+
+fn move_in_row(area: Area*, to_end: bool, extend: bool) {
+  var edit: MythicEditState* = &area->field.ui->edit;
+  var layout: MythicTextLayout* = mythic_field_layout(&area->field);
+  var row: int32 = mythic_row_of(layout, edit->cursor);
+  var to: int64 = if (to_end) mythic_row_end(layout, row) else mythic_row_start(layout, row);
+  mythic_edit_move_to(edit, to, extend);
+}
+
+fn take_enter(area: Area*, press: MythicKeyEvent) {
+  var field: MythicField* = &area->field;
+  var shifted: bool = (press.mods & MYTHIC_MOD_SHIFT) != 0;
+  var with_ctrl: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
+  var submits: bool = if (area->options.enter_submits) !shifted && !with_ctrl else with_ctrl;
+
+  if (submits) {
+    field->response.submitted = true;
+  } else if (!field->read_only) {
+    mythic_field_insert(field, "\n", MYTHIC_RUN_NONE);
+  }
+}
+
+// keys that work by rows. false for the others
+fn take_row_key(field: MythicField*, press: MythicKeyEvent) -> bool {
+  var area: Area* = (Area*)field->owner;
+  var extend: bool = (press.mods & MYTHIC_MOD_SHIFT) != 0;
+  var with_ctrl: bool = (press.mods & MYTHIC_MOD_CTRL) != 0;
+
+  if ((press.mods & (MYTHIC_MOD_ALT | MYTHIC_MOD_SUPER)) != 0) {
+    return false;
+  }
+
+  if (press.key == MYTHIC_KEY_ENTER) {
+    take_enter(area, press);
+  } else if (press.key == MYTHIC_KEY_UP) {
+    move_rows(area, -1, extend);
+  } else if (press.key == MYTHIC_KEY_DOWN) {
+    move_rows(area, 1, extend);
+  } else if (press.key == MYTHIC_KEY_PAGE_UP) {
+    move_rows(area, -rows_in_view(area), extend);
+  } else if (press.key == MYTHIC_KEY_PAGE_DOWN) {
+    move_rows(area, rows_in_view(area), extend);
+  } else if ((press.key == MYTHIC_KEY_HOME || press.key == MYTHIC_KEY_END) && !with_ctrl) {
+    move_in_row(area, press.key == MYTHIC_KEY_END, extend);
+  } else {
+    return false;
+  }
+
+  mythic_edit_touch(field->ui);
+
+  return true;
+}
+
+// logical px on whole ones of the screen, with the pads
+fn height_of_rows(area: Area*, row_count: int32) -> float32 {
+  var field: MythicField* = &area->field;
+  var row_height: float32 = mythic_row_height(mythic_field_layout(field));
+  var pads: float32 = 2.0 * area->pad.y * field->scale;
+
+  return mythic_ceilf((float32)row_count * row_height + pads) / field->scale;
+}
+
+// a selection that is dragged past an edge scrolls, faster the farther the pointer is out
+fn scroll_with_drag(area: Area*) {
+  var ui: MythicUi* = area->field.ui;
+  var state: MythicScrollState* = scroll_state(area);
+
+  if (state == 0 || ui->pass > 0 || ui->active_id != area->field.id || !ui->in.mouse_down[1]) {
+    return;
+  }
+
+  var above: float32 = mythic_minf(0.0, ui->in.mouse.y - state->rect.y);
+  var below: float32 = mythic_maxf(0.0, ui->in.mouse.y - state->rect.y - state->view.y);
+
+  if (above + below != 0.0) {
+    state->target.y = state->target.y + (above + below) * 10.0 * ui->dt;
+    mythic_request_frame_in(ui, 16);
+  }
+}
+
+// scrolls so that the row of the caret shows
+fn follow_caret(area: Area*) {
+  var field: MythicField* = &area->field;
+  var state: MythicScrollState* = scroll_state(area);
+  var layout: MythicTextLayout* = mythic_field_layout(field);
+
+  if (state == 0) {
+    return;
+  }
+
+  // the text may be higher than when it was laid out
+  state->content.y = height_of_rows(area, layout->line_count);
+  var height: float32 = mythic_row_height(layout) / field->scale;
+  var top: float32 = (float32)mythic_row_of(layout, field->ui->edit.cursor) * height;
+  mythic_ctx_scroll_to(field->ui, area->scroll_id, top, height + 2.0 * area->pad.y);
+}
+
+fn take_input(area: Area*) {
+  var field: MythicField* = &area->field;
+  var ui: MythicUi* = field->ui;
+  var was_edited: bool = mythic_field_edited(field);
+  var before: int64 = ui->edit.cursor;
+  mythic_field_take_input(field);
+
+  if (!mythic_field_focused(field) || ui->fonts == 0) {
+    return;
+  }
+
+  var moved: bool = field->response.changed || ui->edit.cursor != before;
+  var dragged: bool = ui->active_id == field->id && ui->in.mouse_down[1];
+
+  if (dragged) {
+    scroll_with_drag(area);
+  } else if (moved || (!was_edited && ui->focus_visible)) {
+    follow_caret(area);
+  }
+}
+
+fn set_height(area: Area*, node: MythicNode*) {
+  var asked: MythicSize = area->options.height;
+
+  if (asked.mode != MYTHIC_FIT || asked.value != 0.0) {
+    node->box.height = asked;
+
+    return;
+  }
+
+  var least: int32 = if (area->options.rows > 0) area->options.rows else ROWS;
+  var most: int32 = mythic_maxi(least, area->options.max_rows);
+  var row_count: int32 = least;
+
+  if (area->field.ui->fonts != 0) {
+    row_count = mythic_clampi(mythic_field_layout(&area->field)->line_count, least, most);
+  }
+
+  node->box.height = mythic_fixed(height_of_rows(area, row_count) + 2.0 * EDGE);
+}
+
+fn add_text(area: Area*) {
+  var field: MythicField* = &area->field;
+  var ui: MythicUi* = field->ui;
+  var row_count: int32 = mythic_field_layout(field)->line_count;
+  var view: MythicBox = { width: mythic_grow(), height: mythic_grow() };
+  view.radius = mythic_radius(area->sizes.radius - EDGE);
+  mythic_scroll_open(ui, area->scroll_id, view, false);
+  mythic_scroll_step(ui, ui->cur);
+  mythic_box_begin(
+    ui,
+    { width: mythic_grow(), height: mythic_fixed(height_of_rows(area, row_count)) }
+  );
+  mythic_end(ui);
+  var paint: MythicAreaPaint* =
+      (MythicAreaPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicAreaPaint));
+  paint->words = mythic_field_words(field, area->options.placeholder);
+  paint->pad = area->pad;
+  paint->scroll_id = area->scroll_id;
+  mythic_node_paint(ui, &mythic_area_paint, (rawptr)paint);
+  mythic_field_keep_opaque(field);
+  mythic_end(ui);
+}
+
+fn paint_face(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  mythic_field_paint_face(painter, rect, (MythicFieldFace*)data);
+}
+
+fn add_face(area: Area*) {
+  var ui: MythicUi* = area->field.ui;
+  var look: MythicFieldFace* =
+      (MythicFieldFace*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicFieldFace));
+  *look = mythic_field_face(&area->field, area->sizes.radius, false, area->options.error);
+  mythic_node_paint(ui, &paint_face, (rawptr)look);
+  mythic_field_keep_opaque(&area->field);
+}
+
+// the box has the ID and the face, and holds a scroll view with the text
+fn add_box(area: Area*) {
+  var field: MythicField* = &area->field;
+  var ui: MythicUi* = field->ui;
+  var width: MythicSize =
+      if (area->labeled) mythic_grow() else mythic_field_width(area->options.width);
+  mythic_box_begin(ui, { id: field->id, width: width, pad: mythic_pad(EDGE) });
+  var node: MythicNode* = ui->cur;
+  field->response = mythic_interact(ui, field->id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
+  var typed: int32 = MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS;
+  mythic_focusable(ui, field->id, typed | MYTHIC_FOCUS_WANTS_ENTER);
+  take_input(area);
+  set_height(area, node);
+
+  if (ui->fonts != 0) {
+    add_text(area);
+  }
+
+  mythic_end(ui);
+  add_face(area);
+}
+
+// text wraps at the width the scroll view had last
+fn set_wrap(area: Area*) {
+  var field: MythicField* = &area->field;
+  var state: MythicScrollState* = scroll_state(area);
+  var width: float32 = if (state != 0) state->view.x - 2.0 * area->pad.x else 0.0;
+  field->spec = mythic_area_spec(field->scale, field->style, width);
+}
+
+fn area_of(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  options: MythicAreaOpts
+) -> Area {
+  var area: Area = { options: options };
+  area.sizes = mythic_ctx_control_size(ui, options.size);
+  var field: MythicField* = &area.field;
+  field->ui = ui;
+  field->id = mythic_id(ui, label);
+  field->buf = buf;
+  field->style = mythic_field_style(mythic_theme(ui), options.size);
+  field->scale = if (ui->scale > 0.0) ui->scale else 1.0;
+  field->lines = true;
+  field->read_only = options.read_only;
+  field->disabled = ui->disabled_depth > 0;
+  field->offset_at_pointer = &offset_under_pointer;
+  field->take_key = &take_row_key;
+  area.scroll_id = mythic_hash_u64(field->id, SCROLL);
+  // one row is as high as a field of one line
+  area.pad = {
+    x: area.sizes.pad_x_input - EDGE,
+    y: mythic_maxf(4.0, (area.sizes.height - field->style.line_height) / 2.0) - EDGE
+  };
+  set_wrap(&area);
+
+  return area;
+}
+
+export fn mythic_text_area(ui: MythicUi*, label: string, buf: MythicTextBuf*) -> bool {
+  var options: MythicAreaOpts;
+
+  return mythic_text_area_ex(ui, label, buf, options);
+}
+
+/// like mythic_text_input with line feeds in the text. it wraps words, and what does not fit
+/// scrolls. the whole text is laid out again on each change, so it is not for files
+export fn mythic_text_area_ex(
+  ui: MythicUi*,
+  label: string,
+  buf: MythicTextBuf*,
+  options: MythicAreaOpts
+) -> bool {
+  var area: Area = area_of(ui, label, buf, options);
+  var field: MythicField* = &area.field;
+  field->owner = (rawptr)&area;
+  var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  area.labeled = shown.length > 0;
+
+  if (area.labeled) {
+    mythic_field_label_begin(field, shown, mythic_field_width(options.width));
+    ui->cur->box.height = options.height;
+  }
+
+  add_box(&area);
+
+  if (area.labeled) {
+    mythic_end(ui);
+  }
+
+  ui->last = field->response;
+
+  return field->response.changed;
+}

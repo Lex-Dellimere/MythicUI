@@ -68,7 +68,6 @@ export struct MythicEditState {
   id: uint64;
   cursor: int64;
   anchor: int64;
-  scroll_x: float32;
   blink_t0: int64;
   last_input_us: int64;
   undo: MythicEditSnap[32];
@@ -80,6 +79,10 @@ export struct MythicEditState {
   drag_mode: int32;
   word_a: int64;
   word_b: int64;
+  lines: bool;           // line feeds and tabs may come in
+  // where Up and Down want to go along the row, in device px, while the cursor is at goal_at
+  goal: float32;
+  goal_at: int64;
 }
 
 export struct MythicKeyEvent {

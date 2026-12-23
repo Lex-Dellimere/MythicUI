@@ -1,0 +1,89 @@
+// the rows of wrapped text: which one an offset is in, and the offsets along it
+import "mythic_base";
+import "mythic_types";
+import "mythic_text_types";
+
+// first glyph at offset or behind it. behind the last one is the end of the text
+fn glyph_at(layout: MythicTextLayout*, offset: int64) -> int32 {
+  var low: int32 = 0;
+  var high: int32 = layout->glyph_count;
+
+  while (low < high) {
+    var middle: int32 = (low + high) / 2;
+
+    if ((int64)layout->offsets[middle] < offset) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return low;
+}
+
+/// an offset where text wraps is in the lower row
+export fn mythic_row_of(layout: MythicTextLayout*, offset: int64) -> int32 {
+  var glyph: int32 = glyph_at(layout, offset);
+  var low: int32 = 0;
+  var high: int32 = layout->line_count - 1;
+
+  while (low < high) {
+    var middle: int32 = (low + high + 1) / 2;
+
+    if (layout->line_first[middle] <= glyph) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+
+  return low;
+}
+
+/// px from the left edge of the text to the caret at offset
+export fn mythic_row_caret(layout: MythicTextLayout*, offset: int64) -> float32 {
+  return layout->glyphs[glyph_at(layout, offset)].x;
+}
+
+export fn mythic_row_start(layout: MythicTextLayout*, row: int32) -> int64 {
+  return (int64)layout->offsets[layout->line_first[row]];
+}
+
+// the glyph before which the caret stands at the end of a row. where text wraps it is the last of
+// the row, as the offset behind it is in the next one
+fn end_glyph(layout: MythicTextLayout*, row: int32) -> int32 {
+  if (row + 1 == layout->line_count) {
+    return layout->glyph_count;
+  }
+
+  return layout->line_first[row + 1] - 1;
+}
+
+export fn mythic_row_end(layout: MythicTextLayout*, row: int32) -> int64 {
+  return (int64)layout->offsets[end_glyph(layout, row)];
+}
+
+/// the offset in a row nearest to across, in px from the left edge of the text
+export fn mythic_row_offset_at(layout: MythicTextLayout*, row: int32, across: float32) -> int64 {
+  var glyph: int32 = layout->line_first[row];
+  var end: int32 = end_glyph(layout, row);
+
+  while (glyph < end
+      && across >= (layout->glyphs[glyph].x + layout->glyphs[glyph + 1].x) * 0.5) {
+    glyph = glyph + 1;
+  }
+
+  return (int64)layout->offsets[glyph];
+}
+
+/// px, every row of a layout is as high as the others
+export fn mythic_row_height(layout: MythicTextLayout*) -> float32 {
+  return layout->height / (float32)layout->line_count;
+}
+
+/// the row at down px below the top of the text, the nearest one outside of it
+export fn mythic_row_at(layout: MythicTextLayout*, down: float32) -> int32 {
+  var row: int32 = (int32)mythic_floorf(down / mythic_row_height(layout));
+
+  return mythic_clampi(row, 0, layout->line_count - 1);
+}

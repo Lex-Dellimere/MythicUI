@@ -1,0 +1,166 @@
+// colors and states of a field for text, and the parts of it that all fields draw alike
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_anim";
+import "mythic_focus";
+import "mythic_paint";
+import "mythic_layout";
+import "mythic_w_basic";
+import "mythic_text_buf";
+import "mythic_text_edit";
+import "mythic_text_field";
+
+export struct MythicFieldFace {
+  face: MythicButtonFace;
+  ring: uint32;
+  ring_share: float32;       // how much of the ring shows
+}
+
+/// the words in a field with caret and selection
+export struct MythicFieldWords {
+  text: string;
+  placeholder: string;
+  style: MythicTextStyle;
+  color: uint32;
+  quiet: uint32;             // of the placeholder
+  selection: uint32;
+  caret: uint32;
+  caret_share: float32;      // how much of the caret shows, 0 for none
+  cursor: int64;
+  low: int64;                // of the selection
+  high: int64;
+}
+
+fn focus_share(field: MythicField*, anim_slot: int32, on: bool) -> float32 {
+  var tau: float32 = mythic_theme(field->ui)->motion.focus_tau;
+  var target: float32 = if (on) 1.0 else 0.0;
+  var channel: int32 = anim_slot | MYTHIC_ANIM_COLOR;
+
+  return mythic_anim_smooth(field->ui, field->id, channel, target, tau, tau);
+}
+
+/// the keyboard shows the ring every control has, and a click only colors the border
+export fn mythic_field_face(
+  field: MythicField*,
+  radius: float32,
+  lit: bool,
+  error: bool
+) -> MythicFieldFace {
+  var ui: MythicUi* = field->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var focused: bool = mythic_field_focused(field);
+  var ringed: bool = focused && mythic_focus_ring_on(ui, field->id);
+  var hover: float32 = mythic_anim_smooth(
+    ui,
+    field->id,
+    0 | MYTHIC_ANIM_COLOR,
+    if (field->response.hovered || lit) 1.0 else 0.0,
+    theme->motion.hover_in_tau,
+    theme->motion.hover_out_tau
+  );
+  var look: MythicFieldFace;
+  look.face = mythic_ctx_field_face(ui, hover, focus_share(field, 2, focused && !ringed));
+  look.face.radius = radius;
+  look.ring = theme->colors.focus_ring;
+  look.ring_share = focus_share(field, 3, ringed);
+
+  if (field->read_only) {
+    look.face.bg = theme->colors.bg_surface_sunken;
+  }
+
+  if (error && !field->disabled) {
+    look.face.border = theme->colors.danger;
+  }
+
+  return look;
+}
+
+export fn mythic_field_words(field: MythicField*, placeholder: string) -> MythicFieldWords {
+  var ui: MythicUi* = field->ui;
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var focused: bool = mythic_field_focused(field);
+  var words: MythicFieldWords;
+  words.text = mythic_arena_str(ui->arena, mythic_textbuf_str(field->buf));
+  words.placeholder = mythic_arena_str(ui->arena, placeholder);
+  words.style = field->style;
+  words.color = if (field->disabled) colors->text_disabled else colors->text_primary;
+  words.quiet = if (field->disabled) colors->text_disabled else colors->text_tertiary;
+  words.selection = if (focused) colors->selection else colors->selection_inactive;
+  words.caret = colors->caret;
+
+  if (!mythic_field_edited(field)) {
+    return words;
+  }
+
+  words.cursor = ui->edit.cursor;
+
+  if (!field->disabled) {
+    words.low = mythic_edit_low(&ui->edit);
+    words.high = mythic_edit_high(&ui->edit);
+  }
+
+  if (focused && !field->read_only) {
+    words.caret_share = mythic_edit_caret_alpha(ui);
+  }
+
+  return words;
+}
+
+export fn mythic_field_paint_face(
+  painter: MythicPainter*,
+  rect: MythicRect,
+  look: MythicFieldFace*
+) {
+  mythic_ctx_paint_face(painter, rect, look->face);
+  mythic_paint_focus_ring(painter, rect, look->face.radius, look->ring, look->ring_share);
+}
+
+/// a caret or a piece of the selection, in device px. color without the opacity of the painter
+export fn mythic_field_paint_bar(painter: MythicPainter*, bar: MythicRect, color: uint32) {
+  var shown: uint32 = mythic_paint_color(painter, color);
+  var square: MythicCorners;
+
+  if (bar.w > 0.0 && (shown >> 24) != (uint32)0) {
+    mythic_dl_fill(painter->dl, bar, square, shown);
+  }
+}
+
+/// disabled text has a color of its own, so the node declared last does not fade
+export fn mythic_field_keep_opaque(field: MythicField*) {
+  if (field->disabled) {
+    field->ui->last_node->opacity = field->ui->opacity_base;
+  }
+}
+
+/// width as asked for, or growing from 160 px on
+export fn mythic_field_width(asked: MythicSize) -> MythicSize {
+  var width: MythicSize = mythic_grow();
+  width.min = 160.0;
+
+  return if (asked.mode == MYTHIC_FIT && asked.value == 0.0) width else asked;
+}
+
+/// opens the column that holds a label and the box under it
+export fn mythic_field_label_begin(field: MythicField*, shown: string, width: MythicSize) {
+  var ui: MythicUi* = field->ui;
+  var theme: MythicTheme* = mythic_theme(ui);
+  mythic_column_begin(ui, { width: width, gap: 6 });
+  var colors: MythicColors* = &theme->colors;
+  var color: uint32 = if (field->disabled) colors->text_disabled else colors->text_primary;
+  mythic_text(ui, shown, theme->type.label_sm, color);
+  mythic_field_keep_opaque(field);
+}
+
+export fn mythic_field_style(theme: MythicTheme*, control_size: int32) -> MythicTextStyle {
+  var style: MythicTextStyle = theme->type.body;
+
+  if (control_size == MYTHIC_CTRL_SM) {
+    style = theme->type.label_sm;
+    style.font = MYTHIC_FONT_REGULAR;
+  }
+
+  return style;
+}

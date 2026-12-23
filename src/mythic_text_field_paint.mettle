@@ -1,45 +1,33 @@
-// draws a text field
+// draws a text field of one line
 import "mythic_base";
 import "mythic_types";
 import "mythic_ui";
+import "mythic_ctx";
 import "mythic_dl";
 import "mythic_fonts";
 import "mythic_text";
 import "mythic_paint";
 import "mythic_icons";
-import "mythic_w_basic";
-import "mythic_toggle_row";
+import "mythic_text_field_look";
 
 const UNIT_GAP: float32 = 4.0;
 
 export struct MythicFieldPaint {
-  text: string;
-  unit: string;
-  placeholder: string;
-  style: MythicTextStyle;
-  face: MythicButtonFace;
-  ring: uint32;
-  ring_a: float32;
-  fg: uint32;
-  ph: uint32;
-  icon_color: uint32;
-  sel: uint32;
-  caret: uint32;
-  pad_l: float32;
-  pad_r: float32;
+  look: MythicFieldFace;
+  words: MythicFieldWords;
+  unit: string;              // quiet text right behind the words
   icon: int32;
   icon_size: float32;
+  icon_color: uint32;
+  pad_l: float32;
+  pad_r: float32;
   scroll: float32;
-  caret_a: float32;
-  cursor: int64;
-  sel_lo: int64;
-  sel_hi: int64;
 }
 
 // device px places of a field's text while it is painted
 struct Line {
   painter: MythicPainter*;
-  paint: MythicFieldPaint*;
+  words: MythicFieldWords*;
   left: float32;
   top: float32;
   bottom: float32;
@@ -58,59 +46,52 @@ fn paint_icon(painter: MythicPainter*, rect: MythicRect, paint: MythicFieldPaint
   mythic_paint_icon(painter, paint->icon, box, paint->icon_color, 1.0);
 }
 
-// a bar as high as the line, in device px
+// as high as the line
 fn paint_bar(line: Line*, left: float32, width: float32, color: uint32) {
   var bar: MythicRect = { x: left, y: line->top, w: width, h: line->bottom - line->top };
-  var square: MythicCorners;
-
-  if (width > 0.0 && (color >> 24) != (uint32)0) {
-    mythic_dl_fill(line->painter->dl, bar, square, color);
-  }
+  mythic_field_paint_bar(line->painter, bar, color);
 }
 
 fn paint_selection(line: Line*, layout: MythicTextLayout*) {
-  var paint: MythicFieldPaint* = line->paint;
+  var words: MythicFieldWords* = line->words;
 
-  if (paint->sel_lo == paint->sel_hi) {
+  if (words->low == words->high) {
     return;
   }
 
-  var left: float32 =
-      mythic_roundf(line->left + mythic_text_caret_pos(layout, paint->sel_lo).x);
-  var right: float32 =
-      mythic_roundf(line->left + mythic_text_caret_pos(layout, paint->sel_hi).x);
-  paint_bar(line, left, right - left, mythic_paint_color(line->painter, paint->sel));
+  var left: float32 = mythic_roundf(line->left + mythic_text_caret_pos(layout, words->low).x);
+  var right: float32 = mythic_roundf(line->left + mythic_text_caret_pos(layout, words->high).x);
+  paint_bar(line, left, right - left, words->selection);
 }
 
-fn paint_words(line: Line*, words: string, left: float32, color: uint32) {
-  var style: MythicTextStyle = line->paint->style;
-  mythic_paint_text_baseline(line->painter, words, style, left, line->baseline, color);
+fn paint_text(line: Line*, text: string, left: float32, color: uint32) {
+  var style: MythicTextStyle = line->words->style;
+  mythic_paint_text_baseline(line->painter, text, style, left, line->baseline, color);
 }
 
-fn paint_line(line: Line*, spec: MythicTextSpec) {
-  var paint: MythicFieldPaint* = line->paint;
+fn paint_line(line: Line*, spec: MythicTextSpec, unit: string) {
+  var words: MythicFieldWords* = line->words;
   var scale: float32 = line->painter->scale;
   var caret: float32 = line->left;
   var end: float32 = line->left;
 
-  if (paint->text.length == 0) {
-    paint_words(line, paint->placeholder, line->left / scale, paint->ph);
+  if (words->text.length == 0) {
+    paint_text(line, words->placeholder, line->left / scale, words->quiet);
   } else {
-    var layout: MythicTextLayout* = mythic_text_layout(line->painter->fonts, spec, paint->text);
+    var layout: MythicTextLayout* = mythic_text_layout(line->painter->fonts, spec, words->text);
     paint_selection(line, layout);
-    paint_words(line, paint->text, line->left / scale, paint->fg);
-    caret = line->left + mythic_text_caret_pos(layout, paint->cursor).x;
+    paint_text(line, words->text, line->left / scale, words->color);
+    caret = line->left + mythic_text_caret_pos(layout, words->cursor).x;
     end = line->left + layout->width;
   }
 
-  if (paint->unit.length > 0) {
-    paint_words(line, paint->unit, end / scale + UNIT_GAP, paint->ph);
+  if (unit.length > 0) {
+    paint_text(line, unit, end / scale + UNIT_GAP, words->quiet);
   }
 
-  if (paint->caret_a > 0.0) {
-    var color: uint32 = mythic_ctx_fade(paint->caret, paint->caret_a);
-    var width: float32 = mythic_paint_line_w(line->painter, 1.0);
-    paint_bar(line, mythic_roundf(caret), width, mythic_paint_color(line->painter, color));
+  if (words->caret_share > 0.0) {
+    var color: uint32 = mythic_ctx_fade(words->caret, words->caret_share);
+    paint_bar(line, mythic_roundf(caret), mythic_paint_line_w(line->painter, 1.0), color);
   }
 }
 
@@ -121,8 +102,7 @@ export fn mythic_field_paint(
   data: rawptr
 ) {
   var paint: MythicFieldPaint* = (MythicFieldPaint*)data;
-  mythic_ctx_paint_face(painter, rect, paint->face);
-  mythic_paint_focus_ring(painter, rect, paint->face.radius, paint->ring, paint->ring_a);
+  mythic_field_paint_face(painter, rect, &paint->look);
 
   if (paint->icon != 0) {
     paint_icon(painter, rect, paint);
@@ -140,20 +120,19 @@ export fn mythic_field_paint(
     return;
   }
 
-  var spec: MythicTextSpec = mythic_paint_text_spec(painter->scale, paint->style);
-  var metrics: MythicFontMetrics =
-      mythic_fonts_metrics(painter->fonts, paint->style.font, spec.size_px);
-  var baseline: float32 =
-      mythic_paint_control_baseline(painter, paint->style, rect.y, rect.h);
+  var style: MythicTextStyle = paint->words.style;
+  var spec: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
+  var metrics: MythicFontMetrics = mythic_fonts_metrics(painter->fonts, style.font, spec.size_px);
+  var baseline: float32 = mythic_paint_control_baseline(painter, style, rect.y, rect.h);
   var line: Line = {
     painter: painter,
-    paint: paint,
+    words: &paint->words,
     left: mythic_paint_snap(painter, box.x - paint->scroll),
     top: baseline - mythic_roundf(metrics.ascent),
     bottom: baseline + mythic_roundf(mythic_absf(metrics.descent)),
     baseline: baseline
   };
   mythic_dl_push_clip(painter->dl, clip, 0.0);
-  paint_line(&line, spec);
+  paint_line(&line, spec, paint->unit);
   mythic_dl_pop_clip(painter->dl);
 }

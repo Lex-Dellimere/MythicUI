@@ -1,0 +1,247 @@
+// what fields for text have in common: focus, mouse, typing and keys
+import "mythic_base";
+import "mythic_types";
+import "mythic_ui";
+import "mythic_ctx";
+import "mythic_input";
+import "mythic_hit";
+import "mythic_focus";
+import "mythic_text_types";
+import "mythic_text";
+import "mythic_text_buf";
+import "mythic_text_edit";
+
+/// one field while it is declared
+export struct MythicField {
+  ui: MythicUi*;
+  id: uint64;
+  buf: MythicTextBuf*;
+  style: MythicTextStyle;
+  spec: MythicTextSpec;
+  scale: float32;
+  lines: bool;                 // the text may have line feeds
+  read_only: bool;
+  disabled: bool;
+  response: MythicResp;
+  owner: rawptr;               // what the two functions below belong to
+  offset_at_pointer: fn(MythicField*) -> int64;
+  take_key: fn(MythicField*, MythicKeyEvent) -> bool;    // keys of its own, before the usual ones
+}
+
+export fn mythic_field_focused(field: MythicField*) -> bool {
+  return !field->disabled && field->ui->focus_id == field->id;
+}
+
+/// true while the caret and the selection are this field's, also after the focus left
+export fn mythic_field_edited(field: MythicField*) -> bool {
+  return field->ui->edit.id == field->id;
+}
+
+export fn mythic_field_layout(field: MythicField*) -> MythicTextLayout* {
+  return mythic_text_layout(field->ui->fonts, field->spec, mythic_textbuf_str(field->buf));
+}
+
+// the text the middle button brings, "" without a press of it
+fn take_middle_press(field: MythicField*) -> string {
+  var ui: MythicUi* = field->ui;
+
+  if (!field->response.hovered || !ui->in.mouse_pressed[2]) {
+    return "";
+  }
+
+  if (field->disabled || field->read_only) {
+    return "";
+  }
+
+  var pasted: string = mythic_primary_get(ui);
+
+  if (pasted.length > 0) {
+    mythic_focus_set(ui, field->id);
+    ui->focus_visible = false;
+  }
+
+  return pasted;
+}
+
+// makes the edit state this field's when it gets the focus. the keyboard selects a single line
+fn claim_edit(field: MythicField*) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+
+  if (mythic_field_focused(field) && !mythic_field_edited(field)) {
+    mythic_edit_clear(ui);
+    edit->id = field->id;
+    edit->lines = field->lines;
+    edit->cursor = field->buf->len;
+    edit->anchor = if (ui->focus_visible && !field->lines) (int64)0 else field->buf->len;
+    mythic_edit_touch(ui);
+  }
+
+  if (mythic_field_edited(field)) {
+    // the app may have changed the buffer since the last frame
+    edit->cursor = mythic_textbuf_snap(field->buf, edit->cursor);
+    edit->anchor = mythic_textbuf_snap(field->buf, edit->anchor);
+  }
+}
+
+// a click places the caret, a second one takes the word and a third one the line
+fn press_at(field: MythicField*, offset: int64) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+  var clicks: int32 = (ui->click_count - 1) % 3 + 1;
+
+  if (clicks == 2) {
+    mythic_textbuf_word_at(field->buf, offset, &edit->word_a, &edit->word_b);
+    edit->anchor = edit->word_a;
+    edit->cursor = edit->word_b;
+  } else if (clicks == 3) {
+    edit->anchor = mythic_textbuf_line_start(field->buf, offset);
+    edit->cursor = mythic_textbuf_line_end(field->buf, offset);
+  } else {
+    edit->cursor = offset;
+
+    if ((ui->in.mods & MYTHIC_MOD_SHIFT) == 0) {
+      edit->anchor = offset;
+    }
+  }
+
+  edit->drag_mode = clicks;
+  edit->run_kind = MYTHIC_RUN_NONE;
+  mythic_edit_touch(ui);
+}
+
+// after a double click whole words are taken
+fn drag_words_to(field: MythicField*, offset: int64) {
+  var edit: MythicEditState* = &field->ui->edit;
+  var word_start: int64 = 0;
+  var word_end: int64 = 0;
+  mythic_textbuf_word_at(field->buf, offset, &word_start, &word_end);
+
+  if (word_start < edit->word_a) {
+    edit->anchor = edit->word_b;
+    edit->cursor = word_start;
+
+    return;
+  }
+
+  edit->anchor = edit->word_a;
+  edit->cursor = if (word_end > edit->word_b) word_end else edit->word_b;
+}
+
+fn drag_to(field: MythicField*, offset: int64) {
+  var edit: MythicEditState* = &field->ui->edit;
+  var before: int64 = edit->cursor;
+
+  if (edit->drag_mode == 1) {
+    edit->cursor = offset;
+  } else if (edit->drag_mode == 2) {
+    drag_words_to(field, offset);
+  }
+
+  if (edit->cursor != before) {
+    edit->run_kind = MYTHIC_RUN_NONE;
+    mythic_edit_touch(field->ui);
+  }
+}
+
+/// types text over the selection
+export fn mythic_field_insert(field: MythicField*, text: string, kind: int32) {
+  if (mythic_edit_insert(field->ui, field->buf, text, kind)) {
+    field->response.changed = true;
+  }
+
+  mythic_edit_touch(field->ui);
+}
+
+fn take_mouse(field: MythicField*, pasted: string) {
+  var ui: MythicUi* = field->ui;
+  var find_offset: fn(MythicField*) -> int64 = field->offset_at_pointer;
+
+  if (pasted.length > 0) {
+    mythic_edit_move_to(&ui->edit, find_offset(field), false);
+    mythic_field_insert(field, pasted, MYTHIC_RUN_NONE);
+  } else if (field->response.hovered && ui->in.mouse_pressed[1]) {
+    press_at(field, find_offset(field));
+  } else if (ui->active_id == field->id && ui->in.mouse_down[1]) {
+    drag_to(field, find_offset(field));
+  }
+}
+
+fn take_typing(field: MythicField*) {
+  var typed: string = mythic_take_text(field->ui);
+
+  if (typed.length > 0 && !field->read_only) {
+    mythic_field_insert(field, typed, MYTHIC_RUN_TYPE);
+  }
+}
+
+fn take_one_key(field: MythicField*, press: MythicKeyEvent) -> bool {
+  var take_own_key: fn(MythicField*, MythicKeyEvent) -> bool = field->take_key;
+
+  if (take_own_key != 0 && take_own_key(field, press)) {
+    return true;
+  }
+
+  var response: MythicResp* = &field->response;
+
+  return mythic_edit_key(
+    field->ui,
+    field->buf,
+    press,
+    field->read_only,
+    &response->changed,
+    &response->submitted
+  );
+}
+
+// keys that mean nothing here stay for the app
+fn take_keys(field: MythicField*) {
+  var keys: MythicVec<MythicKeyEvent>* = &field->ui->in.keys;
+  var kept: int64 = 0;
+
+  for i: int64 in 0..keys->len {
+    var press: MythicKeyEvent = keys->data[i];
+
+    if (!take_one_key(field, press)) {
+      keys->data[kept] = press;
+      kept = kept + 1;
+    }
+  }
+
+  keys->len = kept;
+}
+
+fn take_edits(field: MythicField*, pasted: string) {
+  var ui: MythicUi* = field->ui;
+  var edit: MythicEditState* = &ui->edit;
+  var low: int64 = mythic_edit_low(edit);
+  var high: int64 = mythic_edit_high(edit);
+  take_mouse(field, pasted);
+  take_typing(field);
+  take_keys(field);
+
+  // a drag chooses when it ends
+  var moved: bool = mythic_edit_low(edit) != low || mythic_edit_high(edit) != high;
+
+  if (field->response.released || (moved && !ui->in.mouse_down[1])) {
+    mythic_primary_set(ui, mythic_edit_chosen(field->buf, edit));
+  }
+}
+
+/// what the user does with a field, whose response is of its box
+export fn mythic_field_take_input(field: MythicField*) {
+  var ui: MythicUi* = field->ui;
+  var pasted: string = take_middle_press(field);
+  claim_edit(field);
+  var held: bool = ui->active_id == field->id && ui->in.mouse_down[1];
+
+  if (!field->disabled && (field->response.hovered || held)) {
+    mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM);
+  }
+
+  if (mythic_field_focused(field) && ui->fonts != 0) {
+    take_edits(field, pasted);
+  }
+
+  field->response.focused = mythic_field_focused(field);
+}

@@ -97,18 +97,32 @@ export fn mythic_text_emit(
   color: uint32,
   darken: bool
 ) {
-  if (layout == 0) {
-    return;
+  if (layout != 0) {
+    var count: int32 = layout->glyph_count;
+    mythic_text_emit_part(dl, fonts, layout, 0, count, spec, origin, color, darken);
   }
+}
 
-  var i: int32 = 0;
+/// glyphs [from, to) in one color, each in the font the layout found for it
+export fn mythic_text_emit_part(
+  dl: MythicDrawList*,
+  fonts: MythicFonts*,
+  layout: MythicTextLayout*,
+  from: int32,
+  to: int32,
+  spec: MythicTextSpec,
+  origin: MythicVec2,
+  color: uint32,
+  darken: bool
+) {
+  var glyph: int32 = from;
+  var part: MythicTextSpec = spec;
 
-  while (i < layout->glyph_count) {
-    var from: int32 = i;
-    var part: MythicTextSpec = spec;
-    part.font = mythic_text_glyph_font(layout, i, spec.font);
-    i = mythic_text_same_font(layout, i, layout->glyph_count);
-    mythic_text_emit_span(dl, fonts, layout, from, i, part, origin, color, darken);
+  while (glyph < to) {
+    var start: int32 = glyph;
+    part.font = mythic_text_glyph_font(layout, start, spec.font);
+    glyph = mythic_text_same_font(layout, start, to);
+    mythic_text_emit_span(dl, fonts, layout, start, glyph, part, origin, color, darken);
   }
 }
 
@@ -260,7 +274,6 @@ export fn mythic_text_offset_at(layout: MythicTextLayout*, point: MythicVec2) ->
 }
 
 /// x and baseline in layout-relative device px
-// x, baseline
 export fn mythic_text_caret_pos(layout: MythicTextLayout*, offset: int64) -> MythicVec2 {
   var point: MythicVec2;
 

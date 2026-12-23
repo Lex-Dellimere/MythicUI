@@ -20,25 +20,17 @@ fn glyph_font(text: RunText*, glyph_index: int32) -> int32 {
 }
 
 fn paint_span(painter: MythicPainter*, text: RunText*, from: int32, to: int32, color: uint32) {
-  var spec: MythicTextSpec = text->spec;
-  var i: int32 = from;
-
-  while (i < to) {
-    var start: int32 = i;
-    spec.font = glyph_font(text, start);
-    i = mythic_text_same_font(text->l, start, to);
-    mythic_text_emit_span(
-      painter->dl,
-      painter->fonts,
-      text->l,
-      start,
-      i,
-      spec,
-      text->origin,
-      mythic_paint_color(painter, color),
-      mythic_paint_darkens(text->style, color)
-    );
-  }
+  mythic_text_emit_part(
+    painter->dl,
+    painter->fonts,
+    text->l,
+    from,
+    to,
+    text->spec,
+    text->origin,
+    mythic_paint_color(painter, color),
+    mythic_paint_darkens(text->style, color)
+  );
 }
 
 // where the glyph after glyph_index starts, or where glyph_index ends when it is the last of its

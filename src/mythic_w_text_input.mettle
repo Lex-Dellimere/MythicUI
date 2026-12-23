@@ -1,16 +1,18 @@
-// single-line text input
+// a text field of one line
 import "mythic_base";
 import "mythic_types";
 import "mythic_ui";
+import "mythic_theme";
 import "mythic_ctx";
-import "mythic_input";
-import "mythic_anim";
+import "mythic_hit";
+import "mythic_focus";
 import "mythic_paint";
 import "mythic_layout";
 import "mythic_text";
 import "mythic_w_basic";
 import "mythic_text_buf";
-import "mythic_text_edit";
+import "mythic_text_field";
+import "mythic_text_field_look";
 import "mythic_text_field_paint";
 
 // zero means md, grow width, no placeholder and no icon
@@ -50,306 +52,71 @@ export fn mythic_text_input_ex(
   return mythic_ctx_text_input(ui, label, buf, options, nothing);
 }
 
-// one text field while it is declared
-struct Field {
-  ui: MythicUi*;
-  id: uint64;
-  buf: MythicTextBuf*;
+// a field with the things only one line has
+struct Input {
+  field: MythicField;
   options: MythicInputOpts;
   inside: MythicInputInside;
   sizes: MythicControlSize;
-  style: MythicTextStyle;
-  spec: MythicTextSpec;
-  scale: float32;
   pad_left: float32;
   pad_right: float32;
   labeled: bool;
-  disabled: bool;
-  state: MythicWState*;       // f[0] is how far the text is scrolled
-  response: MythicResp;
 }
 
-fn has_width(options: MythicInputOpts*) -> bool {
-  return options->width.mode != MYTHIC_FIT || options->width.value != 0.0;
+// how far the text is scrolled, logical px
+fn scroll_of(field: MythicField*) -> float32* {
+  return &mythic_state(field->ui, field->id)->f[0];
 }
 
-fn field_style(theme: MythicTheme*, size: int32) -> MythicTextStyle {
-  var style: MythicTextStyle = theme->type.body;
-
-  if (size == MYTHIC_CTRL_SM) {
-    style = theme->type.label_sm;
-    style.font = MYTHIC_FONT_REGULAR;
-  }
-
-  return style;
-}
-
-// opens the column that holds the label and the box
-fn label_begin(field: Field*, shown: string) {
-  var ui: MythicUi* = field->ui;
-  var theme: MythicTheme* = mythic_theme(ui);
-  var column: MythicBox = { width: mythic_grow(), gap: 6 };
-  column.width.min = 160.0;
-
-  if (has_width(&field->options)) {
-    column.width = field->options.width;
-  }
-
-  mythic_column_begin(ui, column);
-  var colors: MythicColors* = &theme->colors;
-  var color: uint32 = if (field->disabled) colors->text_disabled else colors->text_primary;
-  mythic_text(ui, shown, theme->type.label_sm, color);
-  keep_opaque(field);
-}
-
-// disabled text has a color of its own and does not fade
-fn keep_opaque(field: Field*) {
-  if (field->disabled) {
-    field->ui->last_node->opacity = field->ui->opacity_base;
-  }
-}
-
-fn add_box(field: Field*) {
-  var ui: MythicUi* = field->ui;
-  var wide: bool = has_width(&field->options);
+fn add_box(input: Input*) {
+  var ui: MythicUi* = input->field.ui;
+  var id: uint64 = input->field.id;
   var box: MythicBox = {
-    id: field->id,
-    width: mythic_grow(),
-    height: mythic_fixed(field->sizes.height)
+    id: id,
+    width: mythic_field_width(input->options.width),
+    height: mythic_fixed(input->sizes.height)
   };
 
-  if (!wide) {
-    box.width.min = 160.0;
-  }
-
-  if (wide && !field->labeled) {
-    box.width = field->options.width;
+  if (input->labeled) {
+    box.width = mythic_grow();
   }
 
   mythic_box_begin(ui, box);
-  field->response = mythic_interact(ui, field->id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
-  mythic_focusable(ui, field->id, MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS);
+  input->field.response = mythic_interact(ui, id, MYTHIC_SENSE_CLICK | MYTHIC_SENSE_DRAG);
+  mythic_focusable(ui, id, MYTHIC_FOCUS_WANTS_TEXT | MYTHIC_FOCUS_WANTS_ARROWS);
   mythic_end(ui);
 }
 
-fn is_focused(field: Field*) -> bool {
-  return !field->disabled && field->ui->focus_id == field->id;
-}
-
-fn is_edited(field: Field*) -> bool {
-  return field->ui->edit.id == field->id;
-}
-
-fn text_layout(field: Field*) -> MythicTextLayout* {
-  return mythic_text_layout(field->ui->fonts, field->spec, mythic_textbuf_str(field->buf));
-}
-
-// the text the middle button brings, "" without a press of it
-fn take_middle_press(field: Field*) -> string {
-  var ui: MythicUi* = field->ui;
-
-  if (!field->response.hovered || !ui->in.mouse_pressed[2]) {
-    return "";
-  }
-
-  if (field->disabled || field->options.read_only) {
-    return "";
-  }
-
-  var pasted: string = mythic_primary_get(ui);
-
-  if (pasted.length > 0) {
-    mythic_focus_set(ui, field->id);
-    ui->focus_visible = false;
-  }
-
-  return pasted;
-}
-
-// makes the edit state this field's when it gets the focus
-fn claim_edit(field: Field*) {
-  var ui: MythicUi* = field->ui;
-  var edit: MythicEditState* = &ui->edit;
-
-  if (is_focused(field) && !is_edited(field)) {
-    mythic_edit_clear(ui);
-    edit->id = field->id;
-    edit->cursor = field->buf->len;
-    edit->anchor = if (ui->focus_visible) (int64)0 else field->buf->len;
-    mythic_edit_touch(ui);
-  }
-
-  if (is_edited(field)) {
-    // the app may have changed the buffer since the last frame
-    edit->cursor = mythic_textbuf_snap(field->buf, edit->cursor);
-    edit->anchor = mythic_textbuf_snap(field->buf, edit->anchor);
-  }
-}
-
 // byte offset in the text under the pointer
-fn offset_under_pointer(field: Field*) -> int64 {
-  var left: float32 = field->response.rect.x + field->pad_left - field->state->f[0];
+fn offset_under_pointer(field: MythicField*) -> int64 {
+  var input: Input* = (Input*)field->owner;
+  var left: float32 = field->response.rect.x + input->pad_left - *scroll_of(field);
   var point: MythicVec2 = {
     x: field->ui->in.mouse.x * field->scale - mythic_roundf(left * field->scale),
     y: 0.0
   };
+  var offset: int64 = mythic_text_offset_at(mythic_field_layout(field), point);
 
-  return mythic_textbuf_snap(field->buf, mythic_text_offset_at(text_layout(field), point));
-}
-
-// a click places the caret, a second one takes the word and a third one the line
-fn press_at(field: Field*, offset: int64) {
-  var ui: MythicUi* = field->ui;
-  var edit: MythicEditState* = &ui->edit;
-  var clicks: int32 = (ui->click_count - 1) % 3 + 1;
-
-  if (clicks == 2) {
-    mythic_textbuf_word_at(field->buf, offset, &edit->word_a, &edit->word_b);
-    edit->anchor = edit->word_a;
-    edit->cursor = edit->word_b;
-  } else if (clicks == 3) {
-    edit->anchor = 0;
-    edit->cursor = field->buf->len;
-  } else {
-    edit->cursor = offset;
-
-    if ((ui->in.mods & MYTHIC_MOD_SHIFT) == 0) {
-      edit->anchor = offset;
-    }
-  }
-
-  edit->drag_mode = clicks;
-  edit->run_kind = MYTHIC_RUN_NONE;
-  mythic_edit_touch(ui);
-}
-
-// after a double click whole words are taken
-fn drag_words_to(field: Field*, offset: int64) {
-  var edit: MythicEditState* = &field->ui->edit;
-  var word_start: int64 = 0;
-  var word_end: int64 = 0;
-  mythic_textbuf_word_at(field->buf, offset, &word_start, &word_end);
-
-  if (word_start < edit->word_a) {
-    edit->anchor = edit->word_b;
-    edit->cursor = word_start;
-
-    return;
-  }
-
-  edit->anchor = edit->word_a;
-  edit->cursor = if (word_end > edit->word_b) word_end else edit->word_b;
-}
-
-fn drag_to(field: Field*, offset: int64) {
-  var edit: MythicEditState* = &field->ui->edit;
-  var before: int64 = edit->cursor;
-
-  if (edit->drag_mode == 1) {
-    edit->cursor = offset;
-  } else if (edit->drag_mode == 2) {
-    drag_words_to(field, offset);
-  }
-
-  if (edit->cursor != before) {
-    edit->run_kind = MYTHIC_RUN_NONE;
-    mythic_edit_touch(field->ui);
-  }
-}
-
-fn paste_at(field: Field*, offset: int64, pasted: string) {
-  mythic_edit_move_to(&field->ui->edit, offset, false);
-
-  if (mythic_edit_insert(field->ui, field->buf, pasted, MYTHIC_RUN_NONE)) {
-    field->response.changed = true;
-  }
-
-  mythic_edit_touch(field->ui);
-}
-
-fn take_mouse(field: Field*, pasted: string) {
-  var ui: MythicUi* = field->ui;
-
-  if (pasted.length > 0) {
-    paste_at(field, offset_under_pointer(field), pasted);
-  } else if (field->response.hovered && ui->in.mouse_pressed[1]) {
-    press_at(field, offset_under_pointer(field));
-  } else if (ui->active_id == field->id && ui->in.mouse_down[1]) {
-    drag_to(field, offset_under_pointer(field));
-  }
-}
-
-fn take_typing(field: Field*) {
-  var ui: MythicUi* = field->ui;
-  var typed: string = mythic_take_text(ui);
-
-  if (typed.length > 0 && !field->options.read_only) {
-    if (mythic_edit_insert(ui, field->buf, typed, MYTHIC_RUN_TYPE)) {
-      field->response.changed = true;
-    }
-
-    mythic_edit_touch(ui);
-  }
-}
-
-fn take_keys(field: Field*) {
-  var ui: MythicUi* = field->ui;
-  var keys: MythicVec<MythicKeyEvent>* = &ui->in.keys;
-  var response: MythicResp* = &field->response;
-  var read_only: bool = field->options.read_only;
-  var kept: int64 = 0;
-
-  for i: int64 in 0..keys->len {
-    var press: MythicKeyEvent = keys->data[i];
-
-    if (!mythic_edit_key(
-      ui,
-      field->buf,
-      press,
-      read_only,
-      &response->changed,
-      &response->submitted
-    )) {
-      keys->data[kept] = press;
-      kept = kept + 1;
-    }
-  }
-
-  keys->len = kept;
-}
-
-fn take_input(field: Field*, pasted: string) {
-  var ui: MythicUi* = field->ui;
-  var edit: MythicEditState* = &ui->edit;
-  var low: int64 = mythic_edit_low(edit);
-  var high: int64 = mythic_edit_high(edit);
-  take_mouse(field, pasted);
-  take_typing(field);
-  take_keys(field);
-
-  // a drag chooses when it ends
-  var moved: bool = mythic_edit_low(edit) != low || mythic_edit_high(edit) != high;
-
-  if (field->response.released || (moved && !ui->in.mouse_down[1])) {
-    mythic_primary_set(ui, mythic_edit_chosen(field->buf, edit));
-  }
+  return mythic_textbuf_snap(field->buf, offset);
 }
 
 // scrolls the text so that the caret shows
-fn follow_caret(field: Field*) {
-  var room: float32 = field->response.rect.w - field->pad_left - field->pad_right;
+fn follow_caret(input: Input*) {
+  var field: MythicField* = &input->field;
+  var room: float32 = field->response.rect.w - input->pad_left - input->pad_right;
+  var scroll: float32* = scroll_of(field);
 
-  if (!is_focused(field)) {
-    field->state->f[0] = 0.0;
+  if (!mythic_field_focused(field)) {
+    *scroll = 0.0;
 
     return;
   }
 
-  if (!is_edited(field) || room <= 4.0 || field->ui->fonts == 0) {
+  if (!mythic_field_edited(field) || room <= 4.0 || field->ui->fonts == 0) {
     return;
   }
 
-  var layout: MythicTextLayout* = text_layout(field);
+  var layout: MythicTextLayout* = mythic_field_layout(field);
   var caret: float32 = 0.0;
   var width: float32 = 0.0;
 
@@ -358,134 +125,63 @@ fn follow_caret(field: Field*) {
     width = layout->width / field->scale;
   }
 
-  var scroll: float32 = mythic_minf(field->state->f[0], caret - 2.0);
-  scroll = mythic_maxf(scroll, caret - room + 2.0);
-  scroll = mythic_minf(scroll, mythic_maxf(0.0, width - room + 2.0));
-  field->state->f[0] = mythic_maxf(0.0, scroll);
+  var wanted: float32 = mythic_minf(*scroll, caret - 2.0);
+  wanted = mythic_maxf(wanted, caret - room + 2.0);
+  wanted = mythic_minf(wanted, mythic_maxf(0.0, width - room + 2.0));
+  *scroll = mythic_maxf(0.0, wanted);
 }
 
-fn set_text_paint(field: Field*, paint: MythicFieldPaint*) {
+fn add_paint(input: Input*) {
+  var field: MythicField* = &input->field;
   var ui: MythicUi* = field->ui;
   var colors: MythicColors* = &mythic_theme(ui)->colors;
-  paint->text = mythic_arena_str(ui->arena, mythic_textbuf_str(field->buf));
-  paint->unit = mythic_arena_str(ui->arena, field->inside.unit);
-  paint->placeholder = mythic_arena_str(ui->arena, field->options.placeholder);
-  paint->style = field->style;
-  paint->pad_l = field->pad_left;
-  paint->pad_r = field->pad_right;
-  paint->icon = field->options.icon;
-  paint->icon_size = field->sizes.icon;
-  paint->scroll = field->state->f[0];
-  paint->fg = if (field->disabled) colors->text_disabled else colors->text_primary;
-  paint->ph = if (field->disabled) colors->text_disabled else colors->text_tertiary;
-  paint->icon_color = if (field->disabled) colors->text_disabled else colors->text_secondary;
-}
-
-fn set_face_paint(field: Field*, paint: MythicFieldPaint*) {
-  var ui: MythicUi* = field->ui;
-  var theme: MythicTheme* = mythic_theme(ui);
-  var motion: MythicMotion* = &theme->motion;
-  var focused: bool = is_focused(field);
-
-  // the keyboard shows the ring every control has, and a click only colors the border
-  var ringed: bool = focused && mythic_focus_ring_on(ui, field->id);
-  var hover: float32 = mythic_anim_smooth(
-    ui,
-    field->id,
-    0 | MYTHIC_ANIM_COLOR,
-    if (field->response.hovered || field->inside.lit) 1.0 else 0.0,
-    motion->hover_in_tau,
-    motion->hover_out_tau
-  );
-  var focus: float32 = focus_share(field, 2, focused && !ringed);
-  paint->ring = theme->colors.focus_ring;
-  paint->ring_a = focus_share(field, 3, ringed);
-  paint->face = mythic_ctx_field_face(ui, hover, focus);
-  paint->face.radius = field->sizes.radius;
-
-  if (field->options.read_only) {
-    paint->face.bg = theme->colors.bg_surface_sunken;
-  }
-
-  if (field->options.error && !field->disabled) {
-    paint->face.border = theme->colors.danger;
-  }
-}
-
-fn focus_share(field: Field*, anim_slot: int32, on: bool) -> float32 {
-  var tau: float32 = mythic_theme(field->ui)->motion.focus_tau;
-  var target: float32 = if (on) 1.0 else 0.0;
-
-  return mythic_anim_smooth(
-    field->ui,
-    field->id,
-    anim_slot | MYTHIC_ANIM_COLOR,
-    target,
-    tau,
-    tau
-  );
-}
-
-fn set_edit_paint(field: Field*, paint: MythicFieldPaint*) {
-  var ui: MythicUi* = field->ui;
-  var colors: MythicColors* = &mythic_theme(ui)->colors;
-  paint->caret = colors->caret;
-
-  if (!is_edited(field)) {
-    return;
-  }
-
-  paint->cursor = ui->edit.cursor;
-  paint->sel = if (is_focused(field)) colors->selection else colors->selection_inactive;
-
-  if (!field->disabled) {
-    paint->sel_lo = mythic_edit_low(&ui->edit);
-    paint->sel_hi = mythic_edit_high(&ui->edit);
-  }
-
-  if (is_focused(field) && !field->options.read_only) {
-    paint->caret_a = mythic_edit_caret_alpha(ui);
-  }
-}
-
-fn add_paint(field: Field*) {
-  var ui: MythicUi* = field->ui;
   var paint: MythicFieldPaint* = (MythicFieldPaint*)mythic_arena_alloc_zero(
     ui->arena,
     sizeof(MythicFieldPaint)
   );
-  set_text_paint(field, paint);
-  set_face_paint(field, paint);
-  set_edit_paint(field, paint);
+  paint->look =
+      mythic_field_face(field, input->sizes.radius, input->inside.lit, input->options.error);
+  paint->words = mythic_field_words(field, input->options.placeholder);
+  paint->unit = mythic_arena_str(ui->arena, input->inside.unit);
+  paint->icon = input->options.icon;
+  paint->icon_size = input->sizes.icon;
+  paint->icon_color = if (field->disabled) colors->text_disabled else colors->text_secondary;
+  paint->pad_l = input->pad_left;
+  paint->pad_r = input->pad_right;
+  paint->scroll = *scroll_of(field);
   mythic_node_paint(ui, &mythic_field_paint, (rawptr)paint);
-  keep_opaque(field);
+  mythic_field_keep_opaque(field);
 }
 
-fn field_of(
+fn input_of(
   ui: MythicUi*,
   label: string,
   buf: MythicTextBuf*,
   options: MythicInputOpts,
   inside: MythicInputInside
-) -> Field {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var field: Field = { ui: ui, id: mythic_id(ui, label), buf: buf };
-  field.options = options;
-  field.inside = inside;
-  field.sizes = mythic_ctx_control_size(ui, options.size);
-  field.style = field_style(theme, options.size);
-  field.style.flags = field.style.flags | inside.flags;
-  field.scale = if (ui->scale > 0.0) ui->scale else 1.0;
-  field.spec = mythic_paint_text_spec(field.scale, field.style);
-  field.pad_left = field.sizes.pad_x_input;
-  field.pad_right = mythic_maxf(field.sizes.pad_x_input, inside.room);
-  field.disabled = ui->disabled_depth > 0;
+) -> Input {
+  var input: Input = { options: options, inside: inside };
+  input.sizes = mythic_ctx_control_size(ui, options.size);
+  input.pad_left = input.sizes.pad_x_input;
+  input.pad_right = mythic_maxf(input.sizes.pad_x_input, inside.room);
 
   if (options.icon != 0) {
-    field.pad_left = field.pad_left + field.sizes.icon + 8.0;
+    input.pad_left = input.pad_left + input.sizes.icon + 8.0;
   }
 
-  return field;
+  var field: MythicField* = &input.field;
+  field->ui = ui;
+  field->id = mythic_id(ui, label);
+  field->buf = buf;
+  field->style = mythic_field_style(mythic_theme(ui), options.size);
+  field->style.flags = field->style.flags | inside.flags;
+  field->scale = if (ui->scale > 0.0) ui->scale else 1.0;
+  field->spec = mythic_paint_text_spec(field->scale, field->style);
+  field->read_only = options.read_only;
+  field->disabled = ui->disabled_depth > 0;
+  field->offset_at_pointer = &offset_under_pointer;
+
+  return input;
 }
 
 export fn mythic_ctx_text_input(
@@ -495,37 +191,26 @@ export fn mythic_ctx_text_input(
   options: MythicInputOpts,
   inside: MythicInputInside
 ) -> bool {
-  var field: Field = field_of(ui, label, buf, options, inside);
+  var input: Input = input_of(ui, label, buf, options, inside);
+  var field: MythicField* = &input.field;
+  field->owner = (rawptr)&input;
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  field.labeled = shown.length > 0;
+  input.labeled = shown.length > 0;
 
-  if (field.labeled) {
-    label_begin(&field, shown);
+  if (input.labeled) {
+    mythic_field_label_begin(field, shown, mythic_field_width(options.width));
   }
 
-  add_box(&field);
-  field.state = mythic_state(ui, field.id);
-  var pasted: string = take_middle_press(&field);
-  claim_edit(&field);
-  var held: bool = ui->active_id == field.id && ui->in.mouse_down[1];
+  add_box(&input);
+  mythic_field_take_input(field);
+  follow_caret(&input);
+  add_paint(&input);
 
-  if (!field.disabled && (field.response.hovered || held)) {
-    mythic_set_cursor(ui, MYTHIC_CURSOR_IBEAM);
-  }
-
-  if (is_focused(&field) && ui->fonts != 0) {
-    take_input(&field, pasted);
-  }
-
-  follow_caret(&field);
-  add_paint(&field);
-
-  if (field.labeled) {
+  if (input.labeled) {
     mythic_end(ui);
   }
 
-  field.response.focused = is_focused(&field);
-  ui->last = field.response;
+  ui->last = field->response;
 
-  return field.response.changed;
+  return field->response.changed;
 }
