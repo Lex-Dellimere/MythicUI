@@ -83,7 +83,8 @@ fn put_attributes(x11: MythicX11*, request: uint8*) -> int64 {
 }
 
 /// win_w by win_h px, not mapped yet
-export fn mythic_x11_create_window(x11: MythicX11*, desc: MythicWindowDesc*) {
+export fn mythic_x11_create_window(x11: MythicX11*) {
+  var place: MythicX11Place* = &x11->place;
   x11->win = mythic_x11_new_id(x11);
   var request: uint8[52];
   mythic_x11_zero(&request[0], 52);
@@ -93,8 +94,8 @@ export fn mythic_x11_create_window(x11: MythicX11*, desc: MythicWindowDesc*) {
   mythic_x11_wr16(&request[0], 2, words);
   mythic_x11_wr32(&request[0], 4, x11->win);
   mythic_x11_wr32(&request[0], 8, x11->root);
-  mythic_x11_wr16(&request[0], 12, if (desc->placed) (int64)desc->x & 0xFFFF else 100);
-  mythic_x11_wr16(&request[0], 14, if (desc->placed) (int64)desc->y & 0xFFFF else 100);
+  mythic_x11_wr16(&request[0], 12, if (place->wanted) (int64)place->across & 0xFFFF else 100);
+  mythic_x11_wr16(&request[0], 14, if (place->wanted) (int64)place->down & 0xFFFF else 100);
   mythic_x11_wr16(&request[0], 16, (int64)x11->win_w);
   mythic_x11_wr16(&request[0], 18, (int64)x11->win_h);
   mythic_x11_wr16(&request[0], 20, 0);

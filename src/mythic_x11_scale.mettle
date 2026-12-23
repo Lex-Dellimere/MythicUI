@@ -98,7 +98,8 @@ fn apply(x11: MythicX11*, scale: float32) {
 export fn mythic_x11_scale_follow(x11: MythicX11*) -> bool {
   var sizing: MythicX11Sizing* = &x11->sizing;
 
-  if (!sizing->moved || sizing->asked > 0.0 || x11->monitors.major == 0) {
+  if (!sizing->moved || sizing->asked > 0.0 || sizing->configured > 0.0
+      || x11->monitors.major == 0) {
     return false;
   }
 

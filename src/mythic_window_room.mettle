@@ -1,0 +1,14 @@
+// keeps a window that opens on its monitor
+import "mythic_base";
+import "mythic_types";
+
+/// wanted, moved and made smaller until it lies in room
+export fn mythic_window_room_fit(wanted: MythicRectI, room: MythicRectI) -> MythicRectI {
+  var fitted: MythicRectI;
+  fitted.w = mythic_mini(wanted.w, room.w);
+  fitted.h = mythic_mini(wanted.h, room.h);
+  fitted.x = mythic_clampi(wanted.x, room.x, room.x + room.w - fitted.w);
+  fitted.y = mythic_clampi(wanted.y, room.y, room.y + room.h - fitted.h);
+
+  return fitted;
+}

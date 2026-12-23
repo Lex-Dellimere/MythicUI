@@ -1,0 +1,80 @@
+// moves all the panels of a stack at once
+import "std/mem";
+import "mythic_base";
+import "mythic_types";
+import "mythic_dock_types";
+import "mythic_dock_tree";
+
+struct StackTabs {
+  keys: MythicVec<uint64>;    // of the tabs that are seen, from left to right
+  front: uint64;
+}
+
+fn list_tabs(dock: MythicDock*, pane: int32) -> StackTabs {
+  var stack: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+  var front: int32 = mythic_dock_tree_front(stack);
+  var listed: StackTabs;
+
+  for i: int64 in 0..stack->tabs.len {
+    if (mythic_dock_tree_is_shown(&stack->tabs.data[i])) {
+      mythic_vec_push<uint64>(&listed.keys, stack->tabs.data[i].key);
+    }
+  }
+
+  if (front >= 0) {
+    listed.front = stack->tabs.data[front].key;
+  }
+
+  return listed;
+}
+
+// puts the others behind the first, which has moved already, and frees the list
+fn follow_first(dock: MythicDock*, listed: StackTabs*) {
+  for i: int64 in 1..listed->keys.len {
+    var left: MythicDockPlace = mythic_dock_tree_find(dock, listed->keys.data[i - 1]);
+    mythic_dock_tree_place(
+      dock,
+      listed->keys.data[i],
+      left.pane,
+      MYTHIC_SIDE_MIDDLE,
+      left.tab + 1
+    );
+  }
+
+  mythic_dock_tree_show(dock, listed->front);
+  mythic_vec_free<uint64>(&listed->keys);
+}
+
+/// moves the tabs seen in pane as mythic_dock_tree_place moves one. closed ones stay
+export fn mythic_dock_stack_place(
+  dock: MythicDock*,
+  pane: int32,
+  target: int32,
+  side: int32,
+  at: int32
+) {
+  var listed: StackTabs = list_tabs(dock, pane);
+
+  if (listed.keys.len == 0 || target == pane) {
+    mythic_vec_free<uint64>(&listed.keys);
+
+    return;
+  }
+
+  mythic_dock_tree_place(dock, listed.keys.data[0], target, side, at);
+  follow_first(dock, &listed);
+}
+
+/// gives the tabs seen in pane a window of their own, unless the pane fills one already
+export fn mythic_dock_stack_float(dock: MythicDock*, pane: int32, window: MythicDockWindow) {
+  var listed: StackTabs = list_tabs(dock, pane);
+
+  if (listed.keys.len == 0 || mythic_dock_tree_window_at(dock, pane) >= 0) {
+    mythic_vec_free<uint64>(&listed.keys);
+
+    return;
+  }
+
+  mythic_dock_tree_float(dock, listed.keys.data[0], window);
+  follow_first(dock, &listed);
+}

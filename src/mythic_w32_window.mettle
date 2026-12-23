@@ -2,6 +2,7 @@
 import "std/mem";
 import "std/io";
 import "mythic_types";
+import "mythic_window_room";
 import "mythic_utf16";
 import "mythic_w32_api";
 import "mythic_w32_state";
@@ -147,23 +148,79 @@ export fn mythic_w32_fit_monitor(window: MythicW32*, desc: MythicWindowDesc*) {
   mythic_w32_SetWindowPos(window->hwnd, 0, 0, 0, width, height, 0x16);   // only the size
 }
 
-/// moves the window so that the corner of what it shows is at the place asked for, unless no
-/// monitor is there
-export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
-  var corner: MythicW32Point;
-  var frame: MythicW32Rect;
-  var wanted: MythicW32Rect = { left: desc->x, top: desc->y, right: desc->x + 40 };
-  wanted.bottom = desc->y + 40;
+// at one px of the screen, 0 for none
+fn monitor_at(across: int32, down: int32) -> int64 {
+  var pixel: MythicW32Rect = { left: across, top: down, right: across + 1, bottom: down + 1 };
 
-  if (!desc->placed || mythic_w32_MonitorFromRect(&wanted, 0) == 0) {
+  return mythic_w32_MonitorFromRect(&pixel, 0);
+}
+
+// all four corners are seen, and not all on the same monitor
+fn is_across_monitors(frame: MythicW32Rect*) -> bool {
+  var right: int32 = frame->right - 1;
+  var bottom: int32 = frame->bottom - 1;
+  var first: int64 = monitor_at(frame->left, frame->top);
+  var others: int64[3];
+  others[0] = monitor_at(right, frame->top);
+  others[1] = monitor_at(frame->left, bottom);
+  others[2] = monitor_at(right, bottom);
+  var differs: bool = false;
+
+  for i: int32 in 0..3 {
+    if (first == 0 || others[i] == 0) {
+      return false;
+    }
+
+    differs = differs || others[i] != first;
+  }
+
+  return differs;
+}
+
+// what the taskbar leaves free of the nearest monitor holds the frame, unless it is across two
+fn fit_frame(frame: MythicW32Rect*) -> MythicRectI {
+  var info: MythicW32MonitorInfo = { byte_count: 40 };
+  var wanted: MythicRectI = {
+    x: frame->left,
+    y: frame->top,
+    w: frame->right - frame->left,
+    h: frame->bottom - frame->top
+  };
+
+  if (is_across_monitors(frame)
+      || mythic_w32_GetMonitorInfoW(mythic_w32_MonitorFromRect(frame, 2), &info) == 0) {
+    return wanted;
+  }
+
+  var room: MythicRectI = {
+    x: info.work.left,
+    y: info.work.top,
+    w: info.work.right - info.work.left,
+    h: info.work.bottom - info.work.top
+  };
+
+  return mythic_window_room_fit(wanted, room);
+}
+
+/// moves the window so that the corner of what it shows is at the place asked for, or as near as
+/// its monitor allows
+export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
+  if (!desc->placed) {
     return;
   }
 
+  var corner: MythicW32Point;
+  var frame: MythicW32Rect;
   mythic_w32_ClientToScreen(window->hwnd, &corner);
   mythic_w32_GetWindowRect(window->hwnd, &frame);
-  var across: int32 = frame.left + desc->x - corner.x;
-  var down: int32 = frame.top + desc->y - corner.y;
-  mythic_w32_SetWindowPos(window->hwnd, 0, across, down, 0, 0, 0x15);   // only the place
+  var across: int32 = desc->x - corner.x;
+  var down: int32 = desc->y - corner.y;
+  frame.left = frame.left + across;
+  frame.right = frame.right + across;
+  frame.top = frame.top + down;
+  frame.bottom = frame.bottom + down;
+  var place: MythicRectI = fit_frame(&frame);
+  mythic_w32_SetWindowPos(window->hwnd, 0, place.x, place.y, place.w, place.h, 0x14);
 }
 
 export fn mythic_w32_show_window(window: MythicW32*) {

@@ -33,10 +33,12 @@ export struct MythicDockRun {
   at: int32;                       // next stack in it
   open: bool;                      // the box of a panel is
   held: uint64;                    // panel pulled out of its tabs in this pass
+  holds_all: bool;                 // with the others of its stack
   over: MythicDockTarget;          // among the tabs under the pointer
   target: MythicDockTarget;        // under the pointer
   move: MythicDockTarget;          // done at the end, since it can change every stack
   moved: uint64;
+  moves_all: bool;                 // the others of its stack go with it
   shut: uint64;                    // panel to close
   left: int32;                     // key of the window the user closed, 0 for none
   ev: MythicDockEvent;

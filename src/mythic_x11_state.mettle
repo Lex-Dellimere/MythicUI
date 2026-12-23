@@ -68,7 +68,7 @@ export struct MythicX11Monitor {
 }
 
 export struct MythicX11Monitors {
-  major: int64;        // RandR opcode, 0 without RandR 1.5 or with a configured scale
+  major: int64;        // RandR opcode, 0 without RandR 1.5 or when nothing needs it
   list: MythicX11Monitor[16];
   n: int32;
   changed: bool;       // the list is out of date

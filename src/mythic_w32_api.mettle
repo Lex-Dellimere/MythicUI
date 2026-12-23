@@ -14,6 +14,13 @@ export struct MythicW32Rect {
   bottom: int32;
 }
 
+export struct MythicW32MonitorInfo {
+  byte_count: uint32;    // 40, set before the call
+  whole: MythicW32Rect;
+  work: MythicW32Rect;   // without the taskbar
+  flags: uint32;
+}
+
 export struct MythicW32Msg {
   hwnd: int64;
   message: uint32;
@@ -197,6 +204,10 @@ export extern fn mythic_w32_MonitorFromRect(
   r: MythicW32Rect*,
   flags: uint32
 ) -> int64 = "MonitorFromRect";
+export extern fn mythic_w32_GetMonitorInfoW(
+  monitor: int64,
+  info: MythicW32MonitorInfo*
+) -> int32 = "GetMonitorInfoW";
 export extern fn mythic_w32_GetWindowRect(
   hwnd: int64,
   r: MythicW32Rect*

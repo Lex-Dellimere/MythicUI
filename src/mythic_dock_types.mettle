@@ -72,6 +72,7 @@ export struct MythicDock {
   changes: int64;     // counts what a saved arrangement would show
   told: int64;        // changes at the last event
   dragged: uint64;    // panel held over the dock, 0 for none
+  drags_all: bool;    // with it the others of its stack that are seen
   windows: MythicVec<MythicDockWindow>;
   made: int32;        // windows so far, for their keys
   one_window: bool;   // panels cannot be pulled out of the main window

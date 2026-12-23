@@ -108,6 +108,24 @@ fn show_target(ui: MythicUi*, run: MythicDockRun*, target: MythicDockTarget*) {
   mythic_ctx_drop_mark(ui, { x: across, y: down, w: width, h: height });
 }
 
+// how many panels go along with the dragged one
+fn count_others(dock: MythicDock*, pane: int32) -> int32 {
+  var tabs: MythicVec<MythicDockTab>* = &mythic_dock_tree_pane_at(dock, pane)->tabs;
+  var count: int32 = -1;
+
+  if (!dock->drags_all) {
+    return 0;
+  }
+
+  for i: int64 in 0..tabs->len {
+    if (mythic_dock_tree_is_shown(&tabs->data[i])) {
+      count = count + 1;
+    }
+  }
+
+  return count;
+}
+
 // the name of the dragged panel beside the pointer, inside the part
 fn show_held(ui: MythicUi*, run: MythicDockRun*, point: MythicVec2) {
   var at: MythicDockPlace = mythic_dock_tree_find(run->d, run->d->dragged);
@@ -117,8 +135,14 @@ fn show_held(ui: MythicUi*, run: MythicDockRun*, point: MythicVec2) {
   }
 
   var theme: MythicTheme* = mythic_theme(ui);
+  var others: int32 = count_others(run->d, at.pane);
   var title: string =
       mythic_dock_run_title(&run->panels[mythic_dock_tree_tab_at(run->d, at)->listed - 1]);
+
+  if (others > 0) {
+    title = "{title} +{others}";
+  }
+
   var width: float32 = mythic_ceilf(mythic_text_size(
     ui,
     title,

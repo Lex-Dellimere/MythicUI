@@ -12,6 +12,7 @@ import "mythic_w_window";
 import "mythic_dock_types";
 import "mythic_dock";
 import "mythic_dock_tree";
+import "mythic_dock_stack";
 import "mythic_dock_corners";
 import "mythic_dock_drop";
 import "mythic_dock_run";
@@ -142,13 +143,21 @@ fn guest_width(
 
   var at: MythicDockPlace = mythic_dock_tree_find(dock, dock->dragged);
 
-  if (at.pane == 0 || at.pane == pane || mythic_dock_tree_tab_at(dock, at)->listed <= 0) {
+  if (at.pane == 0 || at.pane == pane) {
     return 0.0;
   }
 
-  var panel: MythicPanel* = &run->panels[mythic_dock_tree_tab_at(dock, at)->listed - 1];
+  var tabs: MythicVec<MythicDockTab>* = &mythic_dock_tree_pane_at(dock, at.pane)->tabs;
+  var width: float32 = 0.0;
 
-  return mythic_doc_tab_width(ui, mythic_dock_run_title(panel));
+  for i: int32 in 0..(int32)tabs->len {
+    if ((i == at.tab || dock->drags_all) && mythic_dock_tree_is_shown(&tabs->data[i])) {
+      var panel: MythicPanel* = &run->panels[tabs->data[i].listed - 1];
+      width = width + mythic_doc_tab_width(ui, mythic_dock_run_title(panel));
+    }
+  }
+
+  return width;
 }
 
 fn is_active(dock: MythicDock*, pane: int32) -> bool {
@@ -188,6 +197,11 @@ fn strip(ui: MythicUi*, run: MythicDockRun*, pane: int32, shown: Shown*) {
 
   if (ev.pulled >= 0) {
     run->held = shown->tab[ev.pulled].id;
+  }
+
+  if (ev.pulled_all && shown->front >= 0) {
+    run->held = shown->tab[shown->front].id;
+    run->holds_all = true;
   }
 
   if (ev.guest_at >= 0) {
@@ -388,11 +402,35 @@ fn window_at_pointer(ui: MythicUi*, run: MythicDockRun*) -> MythicDockWindow {
   return window;
 }
 
+fn float_held(ui: MythicUi*, run: MythicDockRun*) {
+  var window: MythicDockWindow = window_at_pointer(ui, run);
+
+  if (run->holds_all) {
+    mythic_dock_stack_float(run->d, mythic_dock_tree_find(run->d, run->held).pane, window);
+  } else {
+    mythic_dock_tree_float(run->d, run->held, window);
+  }
+}
+
+// moves what was dropped or put elsewhere among its tabs
+fn move_panels(run: MythicDockRun*) {
+  var dock: MythicDock* = run->d;
+  var place: MythicDockTarget* = &run->move;
+
+  if (run->moves_all) {
+    var pane: int32 = mythic_dock_tree_find(dock, run->moved).pane;
+    mythic_dock_stack_place(dock, pane, place->pane, place->side, place->at);
+  } else {
+    mythic_dock_tree_place(dock, run->moved, place->pane, place->side, place->at);
+  }
+}
+
 fn drag(ui: MythicUi*, run: MythicDockRun*) {
   var dock: MythicDock* = run->d;
 
   if (dock->dragged != run->held) {
     dock->dragged = run->held;
+    dock->drags_all = run->holds_all;
     ui->repass = true;
   }
 
@@ -415,9 +453,10 @@ fn drag(ui: MythicUi*, run: MythicDockRun*) {
 
   if (run->target.pane != 0) {
     run->moved = run->held;
+    run->moves_all = run->holds_all;
     run->move = run->target;
   } else if (is_outside(ui) && !dock->one_window) {
-    mythic_dock_tree_float(dock, run->held, window_at_pointer(ui, run));
+    float_held(ui, run);
   }
 }
 
@@ -458,7 +497,7 @@ fn apply(ui: MythicUi*, run: MythicDockRun*) {
   }
 
   if (run->moved != 0) {
-    mythic_dock_tree_place(dock, run->moved, run->move.pane, run->move.side, run->move.at);
+    move_panels(run);
   }
 
   if (dock->changes == dock->told) {

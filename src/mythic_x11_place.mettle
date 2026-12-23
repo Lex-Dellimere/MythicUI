@@ -1,5 +1,6 @@
 // opens a window where the program wants it, also under window managers that put their frame there
 import "mythic_types";
+import "mythic_window_room";
 import "mythic_x11_state";
 import "mythic_x11_wire";
 import "mythic_x11_monitors";
@@ -11,6 +12,62 @@ export fn mythic_x11_place_start(x11: MythicX11*, desc: MythicWindowDesc*) {
   x11->place.wanted = desc->placed;
   x11->place.across = desc->x;
   x11->place.down = desc->y;
+}
+
+fn is_on_monitor(monitors: MythicX11Monitors*, across: int32, down: int32) -> bool {
+  return mythic_x11_mon_holding(monitors, (int64)across, (int64)down, 1, 1) >= 0;
+}
+
+// also true for a window across two monitors
+fn is_all_seen(monitors: MythicX11Monitors*, window: MythicRectI) -> bool {
+  var right: int32 = window.x + window.w - 1;
+  var bottom: int32 = window.y + window.h - 1;
+
+  return is_on_monitor(monitors, window.x, window.y)
+      && is_on_monitor(monitors, right, window.y)
+      && is_on_monitor(monitors, window.x, bottom)
+      && is_on_monitor(monitors, right, bottom);
+}
+
+/// moves a window that would reach past its monitor, and makes it smaller where it has to. before
+/// the window is made
+export fn mythic_x11_place_fit(x11: MythicX11*) {
+  var place: MythicX11Place* = &x11->place;
+  var monitors: MythicX11Monitors* = &x11->monitors;
+
+  if (!place->wanted) {
+    return;
+  }
+
+  if (monitors->n == 0) {
+    mythic_x11_mon_init(x11);
+  }
+
+  var window: MythicRectI = { x: place->across, y: place->down, w: x11->win_w, h: x11->win_h };
+
+  if (monitors->n == 0 || is_all_seen(monitors, window)) {
+    return;
+  }
+
+  var holding: int32 = mythic_x11_mon_holding(
+    monitors,
+    (int64)window.x,
+    (int64)window.y,
+    (int64)window.w,
+    (int64)window.h
+  );
+  var monitor: MythicX11Monitor* = &monitors->list[if (holding < 0) 0 else holding];
+  var room: MythicRectI = {
+    x: (int32)monitor->x,
+    y: (int32)monitor->y,
+    w: (int32)monitor->w,
+    h: (int32)monitor->h
+  };
+  window = mythic_window_room_fit(window, room);
+  place->across = window.x;
+  place->down = window.y;
+  x11->win_w = window.w;
+  x11->win_h = window.h;
 }
 
 fn move_window(x11: MythicX11*, across: int32, down: int32) {

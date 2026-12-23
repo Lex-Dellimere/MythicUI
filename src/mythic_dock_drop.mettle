@@ -120,7 +120,9 @@ export fn mythic_dock_target(
 
     target.side = side_at(pane->rect, point, band(pane->rect.w), band(pane->rect.h));
 
-    if (stack[i] == from && (target.side == MYTHIC_SIDE_MIDDLE || seen(pane) < 2)) {
+    var splits: bool = target.side != MYTHIC_SIDE_MIDDLE && seen(pane) > 1 && !dock->drags_all;
+
+    if (stack[i] == from && !splits) {
       return target;
     }
 

@@ -92,11 +92,12 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   mythic_x11_place_start(x11, desc);
   x11->win_w = mythic_x11_scale_device_px(x11, desc->width);
   x11->win_h = mythic_x11_scale_device_px(x11, desc->height);
+  mythic_x11_place_fit(x11);
   mythic_x11_intern_atoms(x11);
   mythic_x11_drop_init(x11);
   mythic_x11_pad_init(x11);
   mythic_x11_keymap_use_xkb(x11);
-  mythic_x11_create_window(x11, desc);
+  mythic_x11_create_window(x11);
   mythic_x11_set_properties(x11, desc);
   mythic_x11_create_context(x11);
   mythic_x11_map_window(x11);

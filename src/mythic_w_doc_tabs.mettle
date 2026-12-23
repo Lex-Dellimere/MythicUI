@@ -39,6 +39,7 @@ export struct MythicDocTabsEvent {
   twice: int32;    // tab that was double clicked, else -1
   pulled: int32;   // tab that is held outside the strip, else -1
   guest_at: int32; // place the guest would take, else -1
+  pulled_all: bool; // the strip is held outside of itself by its empty part
 }
 
 export struct MythicDocTabsOpts {
@@ -756,7 +757,9 @@ export fn mythic_doc_tabs_ex(
     bg: mythic_theme(ui)->colors.bg_window
   };
   mythic_box_begin(ui, box);
-  var bar: MythicRect = mythic_interact(ui, id, 0).rect;
+  var hit: MythicResp = mythic_interact(ui, id, if (options.pull) MYTHIC_SENSE_DRAG else 0);
+  var bar: MythicRect = hit.rect;
+  ev.pulled_all = hit.dragging && is_pulled(ui, bar);
   measure(ui, &strip);
   strip.more = bar.w > 0.0 && strip.all > bar.w;
   strip.view = if (strip.more) bar.w - MORE else bar.w;
