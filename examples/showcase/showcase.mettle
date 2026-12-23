@@ -209,7 +209,7 @@ fn settings_card(ui: MythicUi*, app: App*) {
     } else {
       mythic_label_ex(
         ui,
-        "Everything here is drawn by MythicUI itself on the CPU: rounded corners, soft shadows, icons and Geist Serif text, with no toolkit underneath.",
+        "MythicUI draws everything here itself: corners, shadows, icons and text.",
         { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY, wrap: true, width: mythic_grow() }
       );
       mythic_row_begin(ui, { gap: 10, align_y: MYTHIC_ALIGN_CENTER });

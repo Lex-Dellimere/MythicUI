@@ -54,6 +54,102 @@ fn chunk(fp: cstring, buf: uint8*, len: int64) -> bool {
   return fwrite((cstring)buf, 1, len + 12, fp) == len + 12;
 }
 
+const STORED_MOST: int64 = 65535;    // bytes in one stored block of deflate
+
+// writes the zlib stream of the picture, which is stored and not packed
+struct Packer {
+  out: uint8*;
+  at: int64;
+  sum: uint32;        // the two halves of Adler-32
+  sum_of_sums: uint32;
+  block_left: int64;
+  raw_left: int64;    // bytes of the picture not in a block yet
+}
+
+fn begin_block(packer: Packer*) {
+  var size: int64 = if (packer->raw_left > STORED_MOST) STORED_MOST else packer->raw_left;
+  var head: uint8* = packer->out + packer->at;
+  packer->raw_left = packer->raw_left - size;
+  packer->block_left = size;
+  head[0] = (uint8)(packer->raw_left == 0);
+  head[1] = (uint8)(size & 255);
+  head[2] = (uint8)(size >> 8);
+  head[3] = (uint8)(~size & 255);
+  head[4] = (uint8)((~size >> 8) & 255);
+  packer->at = packer->at + 5;
+}
+
+fn put_byte(packer: Packer*, byte: uint8) {
+  if (packer->block_left == 0) {
+    begin_block(packer);
+  }
+
+  packer->out[packer->at] = byte;
+  packer->at = packer->at + 1;
+  packer->block_left = packer->block_left - 1;
+  packer->sum = (packer->sum + (uint32)byte) % (uint32)65521;
+  packer->sum_of_sums = (packer->sum_of_sums + packer->sum) % (uint32)65521;
+}
+
+// returns the length of the stream. each row starts with a filter byte, 0 for none
+fn pack_pixels(
+  out: uint8*,
+  px: uint32*,
+  pixel_width: int32,
+  pixel_height: int32,
+  stride: int32
+) -> int64 {
+  var packer: Packer = { out: out, at: 2, sum: 1 };
+  packer.raw_left = (1 + (int64)pixel_width * 4) * (int64)pixel_height;
+  out[0] = (uint8)0x78;
+  out[1] = (uint8)0x01;
+
+  for row: int32 in 0..pixel_height {
+    var pixels: uint32* = px + (int64)row * (int64)stride;
+    put_byte(&packer, 0);
+
+    for column: int32 in 0..pixel_width {
+      put_byte(&packer, (uint8)(pixels[column] >> (uint32)16));
+      put_byte(&packer, (uint8)(pixels[column] >> (uint32)8));
+      put_byte(&packer, (uint8)pixels[column]);
+      put_byte(&packer, (uint8)(pixels[column] >> (uint32)24));
+    }
+  }
+
+  put32(out + packer.at, (packer.sum_of_sums << (uint32)16) | packer.sum);
+
+  return packer.at + 4;
+}
+
+// the string is a copy that ends in a zero byte, since the caller's is not kept
+fn open_write(path: string) -> cstring {
+  var length: int64 = (int64)path.length;
+  var ended: uint8* = (uint8*)mythic_malloc(length + 1);
+  memcpy((rawptr)ended, (rawptr)path.chars, length);
+  ended[length] = (uint8)0;
+  var file: cstring = fopen((cstring)ended, "wb");
+  free((rawptr)ended);
+
+  return file;
+}
+
+// a chunk has room for its length and name in front of the data
+fn named_chunk(file: cstring, room: uint8*, name: string, byte_count: int64) -> bool {
+  memcpy((rawptr)(room + 4), (rawptr)name.chars, 4);
+
+  return chunk(file, room, byte_count);
+}
+
+fn write_head(file: cstring, room: uint8*, pixel_width: int32, pixel_height: int32) -> bool {
+  var signature: uint8[8] = [137, 80, 78, 71, 13, 10, 26, 10];
+  var eight_bits_rgba: uint8[5] = [8, 6, 0, 0, 0];
+  put32(room + 8, (uint32)pixel_width);
+  put32(room + 12, (uint32)pixel_height);
+  memcpy((rawptr)(room + 16), (rawptr)&eight_bits_rgba[0], 5);
+
+  return fwrite((cstring)&signature[0], 1, 8, file) == 8 && named_chunk(file, room, "IHDR", 13);
+}
+
 export fn mythic_png_write(
   path: string,
   px: uint32*,
@@ -65,123 +161,20 @@ export fn mythic_png_write(
     return false;
   }
 
-  // nul-terminated copy, since the caller's string is not kept
-  var pl: int64 = (int64)path.length;
-  var cpath: uint8* = (uint8*)mythic_malloc(pl + 1);
-  memcpy((rawptr)cpath, (rawptr)path.chars, pl);
-  cpath[pl] = (uint8)0;
-  var fp: cstring = fopen((cstring)cpath, "wb");
-  free((rawptr)cpath);
+  var file: cstring = open_write(path);
 
-  if (fp == 0) {
+  if (file == 0) {
     return false;
   }
 
-  var rowlen: int64 = 1 + (int64)pixel_width * 4;
-  var raw: int64 = rowlen * (int64)pixel_height;
-  var nblocks: int64 = (raw + 65534) / 65535;
-  var zlen: int64 = 2 + nblocks * 5 + raw + 4;
-  var buf: uint8* = (uint8*)mythic_malloc(zlen + 64);
-  var ok: bool = true;
-  var sig: uint8[8] = [137, 80, 78, 71, 13, 10, 26, 10];
-  ok = ok && fwrite((cstring)&sig[0], 1, 8, fp) == 8;
-  var hd: uint8* = buf;
-  // IHDR
-  hd[4] = (uint8)73;
-  hd[5] = (uint8)72;
-  hd[6] = (uint8)68;
-  hd[7] = (uint8)82;
-  put32(hd + 8, (uint32)pixel_width);
-  put32(hd + 12, (uint32)pixel_height);
-  hd[16] = (uint8)8;
-  hd[17] = (uint8)6;
-  hd[18] = (uint8)0;
-  hd[19] = (uint8)0;
-  hd[20] = (uint8)0;
-  ok = ok && chunk(fp, hd, 13);
-  var stream: uint8* = buf + 8;
-  stream[0] = (uint8)0x78;
-  stream[1] = (uint8)0x01;
-  var written: int64 = 2;
-  var a1: uint32 = 1;
-  var a2: uint32 = 0;
-  var remaining: int64 = raw;
-  // position in the filtered stream
-  var row: int32 = 0;
-  var col: int64 = 0;
-
-  while (remaining > 0) {
-    var block: int64 = remaining;
-
-    if (block > 65535) {
-      block = 65535;
-    }
-
-    remaining = remaining - block;
-    var last: uint8 = 0;
-
-    if (remaining == 0) {
-      last = 1;
-    }
-
-    stream[written] = last;
-    stream[written + 1] = (uint8)(block & 255);
-    stream[written + 2] = (uint8)(block >> 8);
-    stream[written + 3] = (uint8)(~block & 255);
-    stream[written + 4] = (uint8)((~block >> 8) & 255);
-    written = written + 5;
-    var k: int64 = 0;
-
-    while (k < block) {
-      var ends_stream: uint8 = 0;
-
-      if (col != 0) {
-        var pi: int64 = (col - 1) / 4;
-        var ch: int64 = (col - 1) % 4;
-        var pixel: uint32 = px[(int64)row * (int64)stride + pi];
-
-        if (ch == 0) {
-          ends_stream = (uint8)(pixel >> (uint32)16);
-        } else if (ch == 1) {
-          ends_stream = (uint8)(pixel >> (uint32)8);
-        } else if (ch == 2) {
-          ends_stream = (uint8)pixel;
-        } else {
-          ends_stream = (uint8)(pixel >> (uint32)24);
-        }
-      }
-
-      stream[written] = ends_stream;
-      a1 = (a1 + (uint32)ends_stream) % (uint32)65521;
-      a2 = (a2 + a1) % (uint32)65521;
-      written = written + 1;
-      col = col + 1;
-
-      if (col == rowlen) {
-        col = 0;
-        row = row + 1;
-      }
-
-      k = k + 1;
-    }
-  }
-
-  put32(stream + written, (a2 << (uint32)16) | a1);
-  written = written + 4;
-  // IDAT
-  buf[4] = (uint8)73;
-  buf[5] = (uint8)68;
-  buf[6] = (uint8)65;
-  buf[7] = (uint8)84;
-  ok = ok && chunk(fp, buf, written);
-  // IEND
-  buf[4] = (uint8)73;
-  buf[5] = (uint8)69;
-  buf[6] = (uint8)78;
-  buf[7] = (uint8)68;
-  ok = ok && chunk(fp, buf, 0);
-  free((rawptr)buf);
-  fclose(fp);
+  var raw: int64 = (1 + (int64)pixel_width * 4) * (int64)pixel_height;
+  var blocks: int64 = (raw + STORED_MOST - 1) / STORED_MOST;
+  var room: uint8* = (uint8*)mythic_malloc(raw + blocks * 5 + 70);
+  var ok: bool = write_head(file, room, pixel_width, pixel_height);
+  var length: int64 = pack_pixels(room + 8, px, pixel_width, pixel_height, stride);
+  ok = ok && named_chunk(file, room, "IDAT", length) && named_chunk(file, room, "IEND", 0);
+  free((rawptr)room);
+  fclose(file);
 
   return ok;
 }

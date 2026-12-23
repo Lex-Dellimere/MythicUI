@@ -348,43 +348,8 @@ fn wheel_steps(ui: MythicUi*, number: Number*) -> int32 {
   return (int32)whole;
 }
 
-fn number(ui: MythicUi*, label: string, value: float64*, options: MythicNumberOpts) -> bool {
-  var number: Number = { id: mythic_id(ui, label), v: value };
-  set_up(ui, &number, options);
-  number.st = mythic_map_get<MythicNumberState>(&ui->numbers, number.id, true);
-  var st: MythicNumberState* = number.st;
-  st->last_frame = ui->frame;
-  var off: bool = ui->disabled_depth > 0;
-
-  if (off) {
-    st->edited = false;
-  }
-
-  var before: bool = !off && ui->focus_id == number.id;
-  var changed: bool = false;
-
-  if (st->edited && (!before || ui->close_requested)) {
-    changed = commit(ui, &number);
-  }
-
-  if (!st->edited) {
-    write_text(&number, *value);
-  }
-
-  if (before && !st->focused) {
-    select_all(ui, &number);
-  }
-
-  var up: uint64 = mythic_hash_u64(number.id, 1);
-  var down: uint64 = mythic_hash_u64(number.id, 2);
-  var room: float32 = 2.0 * number.size.pad_x_input + 16.0;   // centered as the chevron of a select
-  var inside: MythicInputInside = {
-    unit: options.unit,
-    room: room,
-    lit: ui->hovered_id == up || ui->hovered_id == down,
-    flags: MYTHIC_TEXT_TABULAR
-  };
-  var width: MythicSize = options.width;
+fn field_width(options: MythicNumberOpts*) -> MythicSize {
+  var width: MythicSize = options->width;
 
   if (width.mode == MYTHIC_FIT && width.value == 0.0) {
     width = mythic_grow();
@@ -394,72 +359,142 @@ fn number(ui: MythicUi*, label: string, value: float64*, options: MythicNumberOp
     width.min = mythic_maxf(width.min, MIN_W);
   }
 
-  mythic_box_begin(ui, { width: width });
+  return width;
+}
+
+// the width both buttons take at the right, centered as the chevron of a select
+fn buttons_width(number: Number*) -> float32 {
+  return 2.0 * number->size.pad_x_input + 16.0;
+}
+
+fn button_id(number: Number*, up: bool) -> uint64 {
+  return mythic_hash_u64(number->id, if (up) (uint64)1 else (uint64)2);
+}
+
+// the text field over the draft of the number
+fn add_field(ui: MythicUi*, number: Number*, label: string, options: MythicNumberOpts*) {
+  var state: MythicNumberState* = number->st;
+  var hovered: uint64 = ui->hovered_id;
+  var inside: MythicInputInside = {
+    unit: options->unit,
+    room: buttons_width(number),
+    lit: hovered == button_id(number, true) || hovered == button_id(number, false),
+    flags: MYTHIC_TEXT_TABULAR
+  };
   var buf: MythicTextBuf = {
-    data: &st->text[0],
-    len: st->len,
+    data: &state->text[0],
+    len: state->len,
     cap: TEXT_CAP,
     max_len: TEXT_CAP - 1
   };
-  var typed: MythicInputOpts = { size: options.size, width: mythic_grow() };
+  var typed: MythicInputOpts = { size: options->size, width: mythic_grow() };
 
   if (mythic_ctx_text_input(ui, label, &buf, typed, inside)) {
-    st->edited = true;
+    state->edited = true;
   }
 
-  st->len = buf.len;
-  var response: MythicResp = ui->last;
+  state->len = buf.len;
+}
 
-  var now: bool = !off && ui->focus_id == number.id;
-
-  if (before && !now) {
-    st->edited = false;
-    ui->repass = true;
-  }
-
-  if (now && !st->focused && !st->edited) {
-    select_all(ui, &number);
-  }
-
-  st->focused = now;
-
-  // Enter in a dialog goes to its default button, which then finds the value committed
-  if (now && (response.submitted || (st->edited && ui->activate_id != 0))) {
-    if (st->edited) {
-      changed = commit(ui, &number) || changed;
-    }
-
-    select_all(ui, &number);
-  }
-
-  var steps: int32 = 0;
-
-  if (now) {
-    steps = key_steps(ui) + wheel_steps(ui, &number);
-  } else {
-    st->wheel = 0.0;
-  }
-
+// 1 or -1 while a button steps, ten times that with Shift
+fn add_buttons(ui: MythicUi*, number: Number*) -> int32 {
   var none: MythicVec2;
   mythic_overlay_begin(
     ui,
     {
-      width: mythic_fixed(room),
-      height: mythic_fixed(number.size.height),
+      width: mythic_fixed(buttons_width(number)),
+      height: mythic_fixed(number->size.height),
       align_x: MYTHIC_ALIGN_END,
       align_y: MYTHIC_ALIGN_END
     },
     none
   );
-  var pressed: int32 = step_button(ui, &number, up, true) + step_button(ui, &number, down, false);
-  mythic_end(ui);
+  var steps: int32 = step_button(ui, number, button_id(number, true), true)
+      + step_button(ui, number, button_id(number, false), false);
   mythic_end(ui);
 
-  if ((ui->in.mods & MYTHIC_MOD_SHIFT) != 0) {
-    pressed = pressed * FAST;
+  return if ((ui->in.mods & MYTHIC_MOD_SHIFT) != 0) steps * FAST else steps;
+}
+
+// takes a draft over when the focus left or the window closes, and shows the value without one
+fn settle_draft(ui: MythicUi*, number: Number*, focused: bool) -> bool {
+  var changed: bool = false;
+
+  if (number->st->edited && (!focused || ui->close_requested)) {
+    changed = commit(ui, number);
   }
 
-  steps = steps + pressed;
+  if (!number->st->edited) {
+    write_text(number, *number->v);
+  }
+
+  if (focused && !number->st->focused) {
+    select_all(ui, number);
+  }
+
+  return changed;
+}
+
+// the focus may have come or gone while the text field was declared
+fn follow_focus(ui: MythicUi*, number: Number*, before: bool, now: bool) {
+  var state: MythicNumberState* = number->st;
+
+  if (before && !now) {
+    state->edited = false;
+    ui->repass = true;
+  }
+
+  if (now && !state->focused && !state->edited) {
+    select_all(ui, number);
+  }
+
+  if (!now) {
+    state->wheel = 0.0;
+  }
+
+  state->focused = now;
+}
+
+// Enter in a dialog goes to its default button, which then finds the value committed
+fn take_enter(ui: MythicUi*, number: Number*, submitted: bool) -> bool {
+  var changed: bool = false;
+
+  if (!submitted && !(number->st->edited && ui->activate_id != 0)) {
+    return false;
+  }
+
+  if (number->st->edited) {
+    changed = commit(ui, number);
+  }
+
+  select_all(ui, number);
+
+  return changed;
+}
+
+fn number(ui: MythicUi*, label: string, value: float64*, options: MythicNumberOpts) -> bool {
+  var number: Number = { id: mythic_id(ui, label), v: value };
+  set_up(ui, &number, options);
+  number.st = mythic_map_get<MythicNumberState>(&ui->numbers, number.id, true);
+  number.st->last_frame = ui->frame;
+  var off: bool = ui->disabled_depth > 0;
+  number.st->edited = number.st->edited && !off;
+  var before: bool = !off && ui->focus_id == number.id;
+  var changed: bool = settle_draft(ui, &number, before);
+  mythic_box_begin(ui, { width: field_width(&options) });
+  add_field(ui, &number, label, &options);
+  var response: MythicResp = ui->last;
+  var now: bool = !off && ui->focus_id == number.id;
+  var steps: int32 = 0;
+  follow_focus(ui, &number, before, now);
+
+  if (now) {
+    changed = take_enter(ui, &number, response.submitted) || changed;
+    steps = key_steps(ui) + wheel_steps(ui, &number);
+  }
+
+  steps = steps + add_buttons(ui, &number);
+  mythic_end(ui);
 
   if (steps != 0) {
     changed = put(ui, &number, current(&number) + (float64)steps * number.step) || changed;

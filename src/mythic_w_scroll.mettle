@@ -988,101 +988,96 @@ fn row_content(ui: MythicUi*, label: string, options: MythicListItemOpts) {
   }
 }
 
+// focuses the list on a press, and makes the pressed row the active one
+fn press_row(ui: MythicUi*, run: ScrollRun*, state: MythicScrollState*, row_index: int64) {
+  if (ui->in.mouse_pressed[1] && ui->pass == 0) {
+    ui->focus_id = run->id;
+    ui->focus_visible = false;
+    ui->focus_claimed = true;
+    state->active = row_index;
+  }
+}
+
+fn row_ground(colors: MythicColors*, selected: bool, state: MythicStateAnim) -> uint32 {
+  if (selected) {
+    var lit: float32 = mythic_maxf(state.hover, state.press);
+
+    return mythic_color_lerp(colors->accent_subtle, colors->accent_subtle_hover, lit);
+  }
+
+  var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
+  var hovered: uint32 = mythic_color_lerp(clear, colors->bg_hover, state.hover);
+
+  return mythic_color_lerp(hovered, colors->bg_pressed, state.press);
+}
+
+fn add_row_paint(ui: MythicUi*, response: MythicResp, selected: bool, ringed: bool) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var tau: float32 = theme->motion.focus_tau;
+  var target: float32 = if (ringed) 1.0 else 0.0;
+  var state: MythicStateAnim = mythic_anim_states(ui, response.id, response);
+  var paint: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
+  paint->radius = theme->radius.md;
+  paint->ring = theme->colors.focus_ring;
+  paint->focus =
+      mythic_anim_smooth(ui, response.id, 3 | MYTHIC_ANIM_COLOR, target, tau, tau);
+  paint->bg = row_ground(&theme->colors, selected, state);
+  mythic_node_paint(ui, &row_paint, (rawptr)paint);
+}
+
+fn row_box(id: uint64, height: float32) -> MythicBox {
+  var box: MythicBox = {
+    id: id,
+    dir: MYTHIC_DIR_ROW,
+    width: mythic_grow(),
+    height: mythic_fixed(if (height > 0.0) height else 32.0),
+    pad: mythic_pad_xy(8.0, 0.0),
+    align_y: MYTHIC_ALIGN_CENTER,
+    gap: 8.0
+  };
+
+  return box;
+}
+
 export fn mythic_list_item_ex(
   ui: MythicUi*,
   label: string,
   selected: bool,
   options: MythicListItemOpts
 ) -> bool {
-  var theme: MythicTheme* = mythic_theme(ui);
-  var colors: MythicColors* = &theme->colors;
   var id: uint64 = mythic_id(ui, label);
-  var ln: MythicNode* = list_run(ui);
-  var run: ScrollRun* = (ScrollRun*)0;
-  var idx: int64 = -1;
-  var rh: float32 = 32.0;
-
-  if (ln != 0) {
-    run = (ScrollRun*)ln->ext;
-    idx = run->next;
-    run->next = run->next + 1;
-
-    if (run->row_h > 0.0) {
-      rh = run->row_h;
-    }
-  }
-
-  var box: MythicBox;
-  box.id = id;
-  box.dir = MYTHIC_DIR_ROW;
-  box.width = mythic_grow();
-  box.height = mythic_fixed(rh);
-  box.pad = mythic_pad_xy(8.0, 0.0);
-  box.align_y = MYTHIC_ALIGN_CENTER;
-  box.gap = 8.0;
-  mythic_box_begin(ui, box);
+  var list: MythicNode* = list_run(ui);
+  var run: ScrollRun* = if (list != 0) (ScrollRun*)list->ext else (ScrollRun*)0;
+  mythic_box_begin(ui, row_box(id, if (run != 0) run->row_h else 0.0));
   var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
-  var dis: bool = ui->disabled_depth > 0;
+  response.id = id;
   row_content(ui, label, options);
   mythic_end(ui);
   var clicked: bool = response.clicked;
-  var ring: float32 = 0.0;
+  var ringed: bool = false;
 
   if (run != 0) {
-    var ls: MythicScrollState* = mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
+    var state: MythicScrollState* =
+        mythic_map_get<MythicScrollState>(&ui->scrolls, run->id, false);
+    var row_index: int64 = run->next;
+    run->next = run->next + 1;
 
     if (selected) {
-      ls->sel_next = idx;
+      state->sel_next = row_index;
     }
 
-    if (!dis && response.hovered && ui->in.mouse_pressed[1] && ui->pass == 0) {
-      ui->focus_id = run->id;
-      ui->focus_visible = false;
-      ui->focus_claimed = true;
-      ls->active = idx;
-    }
-
-    if (!dis && ls->active == idx) {
-      if (ui->activate_id == run->id) {
-        clicked = true;
+    if (ui->disabled_depth == 0) {
+      if (response.hovered) {
+        press_row(ui, run, state, row_index);
       }
 
-      if (mythic_focus_ring_on(ui, run->id)) {
-        ring = 1.0;
-      }
+      var active: bool = state->active == row_index;
+      clicked = clicked || (active && ui->activate_id == run->id);
+      ringed = active && mythic_focus_ring_on(ui, run->id);
     }
   }
 
-  var sa: MythicStateAnim = mythic_anim_states(ui, id, response);
-  var paint: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
-  paint->radius = theme->radius.md;
-  paint->ring = colors->focus_ring;
-  paint->focus = mythic_anim_smooth(
-    ui,
-    id,
-    3 | MYTHIC_ANIM_COLOR,
-    ring,
-    theme->motion.focus_tau,
-    theme->motion.focus_tau
-  );
-
-  if (selected) {
-    paint->bg = mythic_color_lerp(
-      colors->accent_subtle,
-      colors->accent_subtle_hover,
-      mythic_maxf(sa.hover, sa.press)
-    );
-  } else {
-    var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
-    paint->bg =
-        mythic_color_lerp(
-          mythic_color_lerp(clear, colors->bg_hover, sa.hover),
-          colors->bg_pressed,
-          sa.press
-        );
-  }
-
-  mythic_node_paint(ui, &row_paint, (rawptr)paint);
+  add_row_paint(ui, response, selected, ringed);
 
   // the caller changes its selection after this returns, so run the pass again
   if (clicked) {

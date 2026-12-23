@@ -140,7 +140,111 @@ export fn mythic_ttf_init(face: MythicTtf*, data: uint8*, len: int64) -> bool {
   return mythic_ttf_init_at(face, data, len, 0);
 }
 
-/// the font at index of a collection. a file with one font has index 0
+fn is_font_kind(version: uint32) -> bool {
+  return version == (uint32)0x00010000 || version == tag4(116, 114, 117, 101)     // true
+      || version == tag4(79, 84, 84, 79);                                         // OTTO
+}
+
+// sizes and counts from head, hhea and maxp
+fn read_metrics(face: MythicTtf*) -> bool {
+  var ln: int64 = 0;
+  var head: int64 = find_table(face, tag4(104, 101, 97, 100), &ln);
+  var hhea: int64 = find_table(face, tag4(104, 104, 101, 97), &ln);
+  var maxp: int64 = find_table(face, tag4(109, 97, 120, 112), &ln);
+  face->hmtx = find_table(face, tag4(104, 109, 116, 120), &ln);
+
+  if (head == 0 || hhea == 0 || maxp == 0 || face->hmtx == 0) {
+    return false;
+  }
+
+  face->upem = (int32)rd16(face, head + 18);
+  face->x_min = rds16(face, head + 36);
+  face->y_min = rds16(face, head + 38);
+  face->x_max = rds16(face, head + 40);
+  face->y_max = rds16(face, head + 42);
+  face->loc_format = rds16(face, head + 50);
+  face->num_glyphs = (int32)rd16(face, maxp + 4);
+  face->ascent = rds16(face, hhea + 4);
+  face->descent = rds16(face, hhea + 6);
+  face->line_gap = rds16(face, hhea + 8);
+  face->num_hmetrics = (int32)rd16(face, hhea + 34);
+
+  return face->upem > 0 && face->num_hmetrics > 0;
+}
+
+// capHeight and xHeight of OS/2 from version 2 on, else fractions of the em
+fn read_letter_heights(face: MythicTtf*) {
+  var ln: int64 = 0;
+  var os2: int64 = find_table(face, tag4(79, 83, 47, 50), &ln);
+  face->cap_height = (face->upem * 7) / 10;
+  face->x_height = face->upem / 2;
+
+  if (os2 != 0 && rd16(face, os2) >= (uint32)2 && ln >= 90) {
+    face->x_height = rds16(face, os2 + 86);
+    face->cap_height = rds16(face, os2 + 88);
+  }
+}
+
+// finds the character maps we read: format 12 for all of Unicode and format 4 for its first plane
+fn find_maps(face: MythicTtf*) -> bool {
+  var ln: int64 = 0;
+  var cmap: int64 = find_table(face, tag4(99, 109, 97, 112), &ln);
+  face->cmap4 = 0;
+  face->cmap12 = 0;
+
+  if (cmap == 0) {
+    return false;
+  }
+
+  for i: int64 in 0..(int64)rd16(face, cmap + 2) {
+    var record: int64 = cmap + 4 + i * 8;
+    var platform: uint32 = rd16(face, record);
+    var encoding: uint32 = rd16(face, record + 2);
+    var map: int64 = cmap + (int64)rd32(face, record + 4);
+    var format: uint32 = rd16(face, map);
+    var unicode: bool = platform == (uint32)0;
+    var windows: bool = platform == (uint32)3;
+
+    if (format == (uint32)12 && (unicode || (windows && encoding == (uint32)10))) {
+      face->cmap12 = map;
+    }
+
+    if (format == (uint32)4 && face->cmap4 == 0
+        && (unicode || (windows && encoding == (uint32)1))) {
+      face->cmap4 = map;
+    }
+  }
+
+  return face->cmap4 != 0 || face->cmap12 != 0;
+}
+
+// the first horizontal subtable of format 0 in a kern table of version 0
+fn find_kerning(face: MythicTtf*) {
+  var ln: int64 = 0;
+  var kern: int64 = find_table(face, tag4(107, 101, 114, 110), &ln);
+  face->kern_pairs = 0;
+  face->kern_count = 0;
+
+  if (kern == 0 || rd16(face, kern) != (uint32)0) {
+    return;
+  }
+
+  var table: int64 = kern + 4;
+
+  for i: int64 in 0..(int64)rd16(face, kern + 2) {
+    var coverage: uint32 = rd16(face, table + 4);
+    var plain: bool = (coverage >> (uint32)8) == (uint32)0 && (coverage & (uint32)1) == (uint32)1;
+    var count: int32 = (int32)rd16(face, table + 6);
+
+    if (plain && face->kern_pairs == 0 && table + 14 + (int64)count * 6 <= face->len) {
+      face->kern_pairs = table + 14;
+      face->kern_count = count;
+    }
+
+    table = table + (int64)rd16(face, table + 2);
+  }
+}
+
 export fn mythic_ttf_init_at(face: MythicTtf*, data: uint8*, len: int64, index: int32) -> bool {
   face->data = data;
   face->len = len;
@@ -154,113 +258,13 @@ export fn mythic_ttf_init_at(face: MythicTtf*, data: uint8*, len: int64, index: 
     face->dir = (int64)rd32(face, 12 + (int64)index * 4);
   }
 
-  var ver: uint32 = rd32(face, face->dir);
-  var known: bool = ver == (uint32)0x00010000 || ver == tag4(116, 114, 117, 101);   // true
-
-  if (!known && ver != tag4(79, 84, 84, 79)) {  // OTTO
+  if (!is_font_kind(rd32(face, face->dir)) || !find_outlines(face) || !read_metrics(face)
+      || !find_maps(face)) {
     return false;
   }
 
-  var ln: int64 = 0;
-  var head: int64 = find_table(face, tag4(104, 101, 97, 100), &ln);   // head
-  var hhea: int64 = find_table(face, tag4(104, 104, 101, 97), &ln);   // hhea
-  var maxp: int64 = find_table(face, tag4(109, 97, 120, 112), &ln);   // maxp
-  face->hmtx = find_table(face, tag4(104, 109, 116, 120), &ln);          // hmtx
-  var cmap: int64 = find_table(face, tag4(99, 109, 97, 112), &ln);    // cmap
-
-  if (head == 0 || hhea == 0 || maxp == 0 || face->hmtx == 0 || cmap == 0) {
-    return false;
-  }
-
-  if (!find_outlines(face)) {
-    return false;
-  }
-
-  face->upem = (int32)rd16(face, head + 18);
-
-  if (face->upem <= 0) {
-    return false;
-  }
-
-  face->x_min = rds16(face, head + 36);
-  face->y_min = rds16(face, head + 38);
-  face->x_max = rds16(face, head + 40);
-  face->y_max = rds16(face, head + 42);
-  face->loc_format = rds16(face, head + 50);
-  face->num_glyphs = (int32)rd16(face, maxp + 4);
-  face->ascent = rds16(face, hhea + 4);
-  face->descent = rds16(face, hhea + 6);
-  face->line_gap = rds16(face, hhea + 8);
-  face->num_hmetrics = (int32)rd16(face, hhea + 34);
-
-  if (face->num_hmetrics <= 0) {
-    return false;
-  }
-
-  // OS/2 capHeight and xHeight (version 2 and up), else fractions of the em
-  face->cap_height = (face->upem * 7) / 10;
-  face->x_height = face->upem / 2;
-  var os2: int64 = find_table(face, tag4(79, 83, 47, 50), &ln);        // OS/2
-
-  if (os2 != 0 && rd16(face, os2) >= (uint32)2 && ln >= 90) {
-    face->x_height = rds16(face, os2 + 86);
-    face->cap_height = rds16(face, os2 + 88);
-  }
-
-  // cmap: prefer (3,10) format 12, else (3,1) / (0,*) format 4
-  face->cmap4 = 0;
-  face->cmap12 = 0;
-  var nsub: int64 = (int64)rd16(face, cmap + 2);
-
-  for i: int64 in 0..nsub {
-    var rec: int64 = cmap + 4 + i * 8;
-    var pid: uint32 = rd16(face, rec);
-    var eid: uint32 = rd16(face, rec + 2);
-    var sub: int64 = cmap + (int64)rd32(face, rec + 4);
-    var fmt: uint32 = rd16(face, sub);
-
-    if (fmt == (uint32)12 && (pid == (uint32)0 || (pid == (uint32)3 && eid == (uint32)10))) {
-      face->cmap12 = sub;
-    }
-
-    if (fmt == (uint32)4 && (pid == (uint32)0 || (pid == (uint32)3 && eid == (uint32)1))) {
-      if (face->cmap4 == 0) {
-        face->cmap4 = sub;
-      }
-    }
-  }
-
-  if (face->cmap4 == 0 && face->cmap12 == 0) {
-    return false;
-  }
-
-  // kern: version 0, first horizontal format-0 subtable
-  face->kern_pairs = 0;
-  face->kern_count = 0;
-  var kern: int64 = find_table(face, tag4(107, 101, 114, 110), &ln);   // kern
-
-  if (kern != 0 && rd16(face, kern) == (uint32)0) {
-    var nt: int64 = (int64)rd16(face, kern + 2);
-    var st: int64 = kern + 4;
-
-    for i: int64 in 0..nt {
-      var slen: int64 = (int64)rd16(face, st + 2);
-      var cov: uint32 = rd16(face, st + 4);
-
-      if ((cov >> (uint32)8) == (uint32)0 && (cov & (uint32)1) == (uint32)1
-          && face->kern_pairs == 0) {
-        face->kern_count = (int32)rd16(face, st + 6);
-        face->kern_pairs = st + 14;
-
-        if (face->kern_pairs + (int64)face->kern_count * 6 > face->len) {
-          face->kern_pairs = 0;
-          face->kern_count = 0;
-        }
-      }
-
-      st = st + slen;
-    }
-  }
+  read_letter_heights(face);
+  find_kerning(face);
 
   return true;
 }
@@ -507,108 +511,121 @@ export fn mythic_ttf_is_composite(face: MythicTtf*, glyph_index: int32) -> bool 
   return rds16(face, offset) < 0;
 }
 
-fn simple_glyph(face: MythicTtf*, byte_offset: int64, ln: int64, out: MythicOutline*) -> bool {
-  var nc: int64 = (int64)rds16(face, byte_offset);
-  var endp: int64 = byte_offset + 10;
-  var npts: int64 = (int64)rd16(face, endp + (nc - 1) * 2) + 1;
-  var ilen: int64 = (int64)rd16(face, endp + nc * 2);
-  var fp: int64 = endp + nc * 2 + 2 + ilen;
-  var lim: int64 = byte_offset + ln;
-  var base: int64 = out->pts.len;
-  var fl: uint8* = new uint8[npts].data;
+const ON_CURVE: uint8 = 1;
+const SHORT_X: uint8 = 2;
+const SHORT_Y: uint8 = 4;
+const REPEATS: uint8 = 8;
+const SAME_X: uint8 = 16;      // or a positive step when it is short
+const SAME_Y: uint8 = 32;
+
+// one flag per point, from *at on. false when the glyph ends before
+fn read_flags(
+  face: MythicTtf*,
+  at: int64*,
+  limit: int64,
+  flags: uint8*,
+  point_count: int64
+) -> bool {
   var i: int64 = 0;
 
-  while (i < npts) {
-    if (fp >= lim) {
-      free((rawptr)fl);
-
+  while (i < point_count) {
+    if (*at >= limit) {
       return false;
     }
 
-    var flags: uint8 = face->data[fp];
-    fp = fp + 1;
-    fl[i] = flags;
-    i = i + 1;
+    var flag: uint8 = face->data[*at];
+    var times: int64 = 1;
+    *at = *at + 1;
 
-    if ((flags & (uint8)8) != (uint8)0) {
-      if (fp >= lim) {
-        free((rawptr)fl);
-
+    if ((flag & REPEATS) != (uint8)0) {
+      if (*at >= limit) {
         return false;
       }
 
-      var rep: int64 = (int64)face->data[fp];
-      fp = fp + 1;
+      times = 1 + (int64)face->data[*at];
+      *at = *at + 1;
+    }
 
-      while (rep > 0 && i < npts) {
-        fl[i] = flags;
+    for k: int64 in 0..times {
+      if (i < point_count) {
+        flags[i] = flag;
         i = i + 1;
-        rep = rep - 1;
       }
     }
   }
 
-  var zero: MythicOutlinePt;
+  return true;
+}
 
-  for k: int64 in 0..npts {
-    var point: MythicOutlinePt* = mythic_vec_push<MythicOutlinePt>(&out->pts, zero);
-    point->on = (int32)(fl[k] & (uint8)1);
+// the next step of a coordinate, which is short, long or none
+fn read_step(face: MythicTtf*, at: int64*, short: bool, same: bool) -> int32 {
+  if (short) {
+    var step: int32 = (int32)face->data[*at];
+    *at = *at + 1;
+
+    return if (same) step else -step;
   }
 
-  var value: int32 = 0;
-
-  for k: int64 in 0..npts {
-    var flags: uint8 = fl[k];
-
-    if ((flags & (uint8)2) != (uint8)0) {
-      var dx: int32 = (int32)face->data[fp];
-      fp = fp + 1;
-
-      if ((flags & (uint8)16) != (uint8)0) {
-        value = value + dx;
-      } else {
-        value = value - dx;
-      }
-    } else if ((flags & (uint8)16) == (uint8)0) {
-      value = value + rds16(face, fp);
-      fp = fp + 2;
-    }
-
-    out->pts.data[base + k].x = (float32)value;
+  if (same) {
+    return 0;
   }
 
-  value = 0;
+  *at = *at + 2;
 
-  for k: int64 in 0..npts {
-    var flags: uint8 = fl[k];
+  return rds16(face, *at - 2);
+}
 
-    if ((flags & (uint8)4) != (uint8)0) {
-      var dy: int32 = (int32)face->data[fp];
-      fp = fp + 1;
+fn read_points(
+  face: MythicTtf*,
+  at: int64*,
+  flags: uint8*,
+  points: MythicOutlinePt*,
+  point_count: int64
+) {
+  var across: int32 = 0;
+  var up: int32 = 0;
 
-      if ((flags & (uint8)32) != (uint8)0) {
-        value = value + dy;
-      } else {
-        value = value - dy;
-      }
-    } else if ((flags & (uint8)32) == (uint8)0) {
-      value = value + rds16(face, fp);
-      fp = fp + 2;
-    }
-
-    out->pts.data[base + k].y = (float32)value;
+  for i: int64 in 0..point_count {
+    var short: bool = (flags[i] & SHORT_X) != (uint8)0;
+    across = across + read_step(face, at, short, (flags[i] & SAME_X) != (uint8)0);
+    points[i].x = (float32)across;
+    points[i].on = (int32)(flags[i] & ON_CURVE);
   }
 
-  free((rawptr)fl);
+  for i: int64 in 0..point_count {
+    var short: bool = (flags[i] & SHORT_Y) != (uint8)0;
+    up = up + read_step(face, at, short, (flags[i] & SAME_Y) != (uint8)0);
+    points[i].y = (float32)up;
+  }
+}
 
-  if (fp > lim) {
+fn simple_glyph(face: MythicTtf*, byte_offset: int64, ln: int64, out: MythicOutline*) -> bool {
+  var contours: int64 = (int64)rds16(face, byte_offset);
+  var ends: int64 = byte_offset + 10;
+  var point_count: int64 = (int64)rd16(face, ends + (contours - 1) * 2) + 1;
+  var hint_bytes: int64 = (int64)rd16(face, ends + contours * 2);
+  var at: int64 = ends + contours * 2 + 2 + hint_bytes;
+  var limit: int64 = byte_offset + ln;
+  var base: int64 = out->pts.len;
+  var flags: uint8* = new uint8[point_count].data;
+  var ok: bool = read_flags(face, &at, limit, flags, point_count);
+
+  if (ok) {
+    mythic_vec_reserve<MythicOutlinePt>(&out->pts, base + point_count);
+    out->pts.len = base + point_count;
+    read_points(face, &at, flags, &out->pts.data[base], point_count);
+  }
+
+  free((rawptr)flags);
+
+  if (!ok || at > limit) {
     out->pts.len = base;
 
     return false;
   }
 
-  for contour: int64 in 0..nc {
-    mythic_vec_push<int32>(&out->ends, (int32)(base + (int64)rd16(face, endp + contour * 2)));
+  for i: int64 in 0..contours {
+    mythic_vec_push<int32>(&out->ends, (int32)(base + (int64)rd16(face, ends + i * 2)));
   }
 
   return true;
@@ -616,6 +633,78 @@ fn simple_glyph(face: MythicTtf*, byte_offset: int64, ln: int64, out: MythicOutl
 
 fn f2dot14(face: MythicTtf*, byte_offset: int64) -> float32 {
   return (float32)rds16(face, byte_offset) / 16384.0;
+}
+
+const WORD_OFFSETS: uint32 = 1;
+const OFFSETS_ARE_XY: uint32 = 2;
+const ONE_SCALE: uint32 = 8;
+const MORE_PARTS: uint32 = 0x20;
+const TWO_SCALES: uint32 = 0x40;
+const FULL_MATRIX: uint32 = 0x80;
+
+// one part of a glyph that is put together from others
+struct GlyphPart {
+  flags: uint32;
+  glyph: int32;
+  xx: float32;
+  xy: float32;
+  yx: float32;
+  yy: float32;
+  dx: float32;
+  dy: float32;
+}
+
+fn signed_byte(byte: uint8) -> float32 {
+  return if (byte >= (uint8)128) (float32)((int32)byte - 256) else (float32)byte;
+}
+
+// reads the part at *at and moves *at behind it
+fn read_part(face: MythicTtf*, at: int64*) -> GlyphPart {
+  var part: GlyphPart = { flags: rd16(face, *at), xx: 1.0, yy: 1.0 };
+  part.glyph = (int32)rd16(face, *at + 2);
+  *at = *at + 4;
+
+  if ((part.flags & WORD_OFFSETS) != (uint32)0) {
+    part.dx = (float32)rds16(face, *at);
+    part.dy = (float32)rds16(face, *at + 2);
+    *at = *at + 4;
+  } else {
+    part.dx = signed_byte(face->data[*at]);
+    part.dy = signed_byte(face->data[*at + 1]);
+    *at = *at + 2;
+  }
+
+  // the other kind matches points, which we do not
+  if ((part.flags & OFFSETS_ARE_XY) == (uint32)0) {
+    part.dx = 0.0;
+    part.dy = 0.0;
+  }
+
+  if ((part.flags & ONE_SCALE) != (uint32)0) {
+    part.xx = f2dot14(face, *at);
+    part.yy = part.xx;
+    *at = *at + 2;
+  } else if ((part.flags & TWO_SCALES) != (uint32)0) {
+    part.xx = f2dot14(face, *at);
+    part.yy = f2dot14(face, *at + 2);
+    *at = *at + 4;
+  } else if ((part.flags & FULL_MATRIX) != (uint32)0) {
+    part.xx = f2dot14(face, *at);
+    part.xy = f2dot14(face, *at + 2);
+    part.yx = f2dot14(face, *at + 4);
+    part.yy = f2dot14(face, *at + 6);
+    *at = *at + 8;
+  }
+
+  return part;
+}
+
+fn move_part(part: GlyphPart*, out: MythicOutline*, from: int64) {
+  for i: int64 in from..out->pts.len {
+    var point: MythicOutlinePt = out->pts.data[i];
+    out->pts.data[i].x = part->xx * point.x + part->yx * point.y + part->dx;
+    out->pts.data[i].y = part->xy * point.x + part->yy * point.y + part->dy;
+  }
 }
 
 fn glyph_outline(face: MythicTtf*, glyph_index: int32, out: MythicOutline*, depth: int32) -> bool {
@@ -626,96 +715,28 @@ fn glyph_outline(face: MythicTtf*, glyph_index: int32, out: MythicOutline*, dept
   var ln: int64 = 0;
   var offset: int64 = glyph_range(face, glyph_index, &ln);
 
-  if (offset == 0 || ln < 10) {  // empty glyph
+  // an empty glyph
+  if (offset == 0 || ln < 10 || rds16(face, offset) == 0) {
     return true;
   }
 
-  var nc: int32 = rds16(face, offset);
-
-  if (nc >= 0) {
-    if (nc == 0) {
-      return true;
-    }
-
+  if (rds16(face, offset) > 0) {
     return simple_glyph(face, offset, ln, out);
   }
 
-  var part: int64 = offset + 10;
+  var at: int64 = offset + 10;
   var more: bool = true;
 
   while (more) {
-    var flags: uint32 = rd16(face, part);
-    var cg: int32 = (int32)rd16(face, part + 2);
-    part = part + 4;
-    var dx: float32 = 0.0;
-    var dy: float32 = 0.0;
+    var part: GlyphPart = read_part(face, &at);
+    var from: int64 = out->pts.len;
 
-    if ((flags & (uint32)1) != (uint32)0) {
-      dx = (float32)rds16(face, part);
-      dy = (float32)rds16(face, part + 2);
-      part = part + 4;
-    } else {
-      var bx: int32 = (int32)face->data[part];
-      var by: int32 = (int32)face->data[part + 1];
-
-      if (bx >= 128) {
-        bx = bx - 256;
-      }
-
-      if (by >= 128) {
-        by = by - 256;
-      }
-
-      dx = (float32)bx;
-      dy = (float32)by;
-      part = part + 2;
-    }
-
-    // point matching: unsupported
-    if ((flags & (uint32)2) == (uint32)0) {
-      dx = 0.0;
-      dy = 0.0;
-    }
-
-    var scale_x: float32 = 1.0;
-    var skew_y: float32 = 0.0;
-    var skew_x: float32 = 0.0;
-    var scale_y: float32 = 1.0;
-
-    if ((flags & (uint32)8) != (uint32)0) {
-      scale_x = f2dot14(face, part);
-      scale_y = scale_x;
-      part = part + 2;
-    } else if ((flags & (uint32)0x40) != (uint32)0) {
-      scale_x = f2dot14(face, part);
-      scale_y = f2dot14(face, part + 2);
-      part = part + 4;
-    } else if ((flags & (uint32)0x80) != (uint32)0) {
-      scale_x = f2dot14(face, part);
-      skew_y = f2dot14(face, part + 2);
-      skew_x = f2dot14(face, part + 4);
-      scale_y = f2dot14(face, part + 6);
-      part = part + 8;
-    }
-
-    var first: int64 = out->pts.len;
-
-    if (!glyph_outline(face, cg, out, depth + 1)) {
+    if (!glyph_outline(face, part.glyph, out, depth + 1)) {
       return false;
     }
 
-    var k: int64 = first;
-
-    while (k < out->pts.len) {
-      var point: MythicOutlinePt* = &out->pts.data[k];
-      var across: float32 = point->x;
-      var down: float32 = point->y;
-      point->x = scale_x * across + skew_x * down + dx;
-      point->y = skew_y * across + scale_y * down + dy;
-      k = k + 1;
-    }
-
-    more = (flags & (uint32)0x20) != (uint32)0;
+    move_part(&part, out, from);
+    more = (part.flags & MORE_PARTS) != (uint32)0;
   }
 
   return true;

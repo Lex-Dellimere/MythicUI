@@ -126,168 +126,48 @@ fn x11_ks_lookup(ks: int64) -> uint32 {
   return (uint32)0;
 }
 
+// keysyms with their keys. dead accents keep the key of their ASCII sign for shortcuts, and the
+// keys of the number pad are those beside it
+const KEY_COUNT: int32 = 34;
+const KEY_TABLE: int32[68] = [
+  0xFF09, MYTHIC_KEY_TAB, 0xFE20, MYTHIC_KEY_TAB, 0xFF80, MYTHIC_KEY_SPACE,
+  0xFF0D, MYTHIC_KEY_ENTER, 0xFF8D, MYTHIC_KEY_ENTER, 0xFF1B, MYTHIC_KEY_ESCAPE,
+  0xFF08, MYTHIC_KEY_BACKSPACE, 0xFE50, 96, 0xFE51, 39, 0xFE52, 94, 0xFE53, 126,
+  0xFFFF, MYTHIC_KEY_DELETE, 0xFF9F, MYTHIC_KEY_DELETE, 0xFF51, MYTHIC_KEY_LEFT,
+  0xFF96, MYTHIC_KEY_LEFT, 0xFF53, MYTHIC_KEY_RIGHT, 0xFF98, MYTHIC_KEY_RIGHT,
+  0xFF52, MYTHIC_KEY_UP, 0xFF97, MYTHIC_KEY_UP, 0xFF54, MYTHIC_KEY_DOWN, 0xFF99, MYTHIC_KEY_DOWN,
+  0xFF50, MYTHIC_KEY_HOME, 0xFF95, MYTHIC_KEY_HOME, 0xFF57, MYTHIC_KEY_END,
+  0xFF9C, MYTHIC_KEY_END, 0xFF55, MYTHIC_KEY_PAGE_UP, 0xFF9A, MYTHIC_KEY_PAGE_UP,
+  0xFF56, MYTHIC_KEY_PAGE_DOWN, 0xFF9B, MYTHIC_KEY_PAGE_DOWN, 0xFF63, MYTHIC_KEY_INSERT,
+  0xFF9E, MYTHIC_KEY_INSERT, 0xFF9D, MYTHIC_KEY_PAD_MIDDLE, 0xFFE9, MYTHIC_KEY_ALT,
+  0xFFEA, MYTHIC_KEY_ALT
+];
+
 /// column 0 keysym to MYTHIC_KEY_*, 0 for unknown keys and modifiers other than Alt. Letters map
 /// to ASCII uppercase, other printable ASCII to itself.
 export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
-  var ks: int64 = (int64)keysym;
+  var code: int32 = (int32)keysym;
 
-  if (ks >= 97 && ks <= 122) {
-    return (int32)(ks - 32);
+  if (code >= 97 && code <= 122) {
+    return code - 32;
   }
 
-  if (ks >= 32 && ks <= 126) {
-    return (int32)ks;
+  if (code >= 32 && code <= 126) {
+    return code;
   }
 
-  if (ks >= 0xFFBE && ks <= 0xFFC9) {
-    return MYTHIC_KEY_F1 + (int32)(ks - 0xFFBE);
+  if (code >= 0xFFBE && code <= 0xFFC9) {
+    return MYTHIC_KEY_F1 + code - 0xFFBE;
   }
 
   // KP_Multiply to KP_9 and KP_Equal lie at their ASCII code
-  if ((ks >= 0xFFAA && ks <= 0xFFB9) || ks == 0xFFBD) {
-    return (int32)(ks - 0xFF80);
+  if ((code >= 0xFFAA && code <= 0xFFB9) || code == 0xFFBD) {
+    return code - 0xFF80;
   }
 
-  switch (ks) {
-    case 0xFF09: {
-      return MYTHIC_KEY_TAB;
-    }
-
-    case 0xFE20: {  // ISO_Left_Tab (Shift+Tab)
-      return MYTHIC_KEY_TAB;
-    }
-
-    case 0xFF80: {  // KP_Space
-      return MYTHIC_KEY_SPACE;
-    }
-
-    case 0xFF0D: {
-      return MYTHIC_KEY_ENTER;
-    }
-
-    case 0xFF8D: {  // KP_Enter
-      return MYTHIC_KEY_ENTER;
-    }
-
-    case 0xFF1B: {
-      return MYTHIC_KEY_ESCAPE;
-    }
-
-    case 0xFF08: {
-      return MYTHIC_KEY_BACKSPACE;
-    }
-
-    // dead quote keys keep their ASCII key for shortcuts
-    case 0xFE50: {
-      return 96;
-    }
-
-    case 0xFE51: {
-      return 39;
-    }
-
-    case 0xFE52: {
-      return 94;
-    }
-
-    case 0xFE53: {
-      return 126;
-    }
-
-    case 0xFFFF: {
-      return MYTHIC_KEY_DELETE;
-    }
-
-    case 0xFF9F: {  // KP_Delete
-      return MYTHIC_KEY_DELETE;
-    }
-
-    case 0xFF51: {
-      return MYTHIC_KEY_LEFT;
-    }
-
-    case 0xFF96: {
-      return MYTHIC_KEY_LEFT;
-    }
-
-    case 0xFF53: {
-      return MYTHIC_KEY_RIGHT;
-    }
-
-    case 0xFF98: {
-      return MYTHIC_KEY_RIGHT;
-    }
-
-    case 0xFF52: {
-      return MYTHIC_KEY_UP;
-    }
-
-    case 0xFF97: {
-      return MYTHIC_KEY_UP;
-    }
-
-    case 0xFF54: {
-      return MYTHIC_KEY_DOWN;
-    }
-
-    case 0xFF99: {
-      return MYTHIC_KEY_DOWN;
-    }
-
-    case 0xFF50: {
-      return MYTHIC_KEY_HOME;
-    }
-
-    case 0xFF95: {
-      return MYTHIC_KEY_HOME;
-    }
-
-    case 0xFF57: {
-      return MYTHIC_KEY_END;
-    }
-
-    case 0xFF9C: {
-      return MYTHIC_KEY_END;
-    }
-
-    case 0xFF55: {
-      return MYTHIC_KEY_PAGE_UP;
-    }
-
-    case 0xFF9A: {
-      return MYTHIC_KEY_PAGE_UP;
-    }
-
-    case 0xFF56: {
-      return MYTHIC_KEY_PAGE_DOWN;
-    }
-
-    case 0xFF9B: {
-      return MYTHIC_KEY_PAGE_DOWN;
-    }
-
-    case 0xFF63: {
-      return MYTHIC_KEY_INSERT;
-    }
-
-    case 0xFF9E: {
-      return MYTHIC_KEY_INSERT;
-    }
-
-    case 0xFF9D: {  // KP_Begin
-      return MYTHIC_KEY_PAD_MIDDLE;
-    }
-
-    case 0xFFE9: {  // Alt_L
-      return MYTHIC_KEY_ALT;
-    }
-
-    case 0xFFEA: {  // Alt_R
-      return MYTHIC_KEY_ALT;
-    }
-
-    default: {
-      return 0;
+  for i: int32 in 0..KEY_COUNT {
+    if (KEY_TABLE[i * 2] == code) {
+      return KEY_TABLE[i * 2 + 1];
     }
   }
 

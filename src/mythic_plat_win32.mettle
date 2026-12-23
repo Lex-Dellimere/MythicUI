@@ -349,138 +349,40 @@ fn cur_mods() -> int32 {
   return mods;
 }
 
+// virtual keys with their keys. those from 186 on are the signs of the American layout
+const KEY_COUNT: int32 = 28;
+const KEY_TABLE: int32[56] = [
+  12, MYTHIC_KEY_PAD_MIDDLE, 9, MYTHIC_KEY_TAB, 13, MYTHIC_KEY_ENTER, 27, MYTHIC_KEY_ESCAPE,
+  8, MYTHIC_KEY_BACKSPACE, 46, MYTHIC_KEY_DELETE, 37, MYTHIC_KEY_LEFT, 38, MYTHIC_KEY_UP,
+  39, MYTHIC_KEY_RIGHT, 40, MYTHIC_KEY_DOWN, 36, MYTHIC_KEY_HOME, 35, MYTHIC_KEY_END,
+  33, MYTHIC_KEY_PAGE_UP, 34, MYTHIC_KEY_PAGE_DOWN, 45, MYTHIC_KEY_INSERT, 32, MYTHIC_KEY_SPACE,
+  18, MYTHIC_KEY_ALT, 186, 59, 187, 61, 188, 44, 189, 45, 190, 46, 191, 47, 192, 96, 219, 91,
+  220, 92, 221, 93, 222, 39
+];
+
 fn vk_to_key(vk: int64) -> int32 {
-  if ((vk >= 65 && vk <= 90) || (vk >= 48 && vk <= 57)) {
-    return (int32)vk;
+  var code: int32 = (int32)vk;
+
+  if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) {
+    return code;
   }
 
-  if (vk >= 112 && vk <= 123) {
-    return MYTHIC_KEY_F1 + (int32)(vk - 112);
+  if (code >= 112 && code <= 123) {
+    return MYTHIC_KEY_F1 + code - 112;
   }
 
-  if (vk >= 96 && vk <= 105) {
-    return (int32)(48 + vk - 96);
+  if (code >= 96 && code <= 105) {
+    return 48 + code - 96;
   }
 
-  if (vk >= 106 && vk <= 111) {  // * + , - . / of the number pad
-    return (int32)(vk - 64);
+  // * + , - . / of the number pad
+  if (code >= 106 && code <= 111) {
+    return code - 64;
   }
 
-  switch (vk) {
-    case 12: {
-      return MYTHIC_KEY_PAD_MIDDLE;
-    }
-
-    case 9: {
-      return MYTHIC_KEY_TAB;
-    }
-
-    case 13: {
-      return MYTHIC_KEY_ENTER;
-    }
-
-    case 27: {
-      return MYTHIC_KEY_ESCAPE;
-    }
-
-    case 8: {
-      return MYTHIC_KEY_BACKSPACE;
-    }
-
-    case 46: {
-      return MYTHIC_KEY_DELETE;
-    }
-
-    case 37: {
-      return MYTHIC_KEY_LEFT;
-    }
-
-    case 38: {
-      return MYTHIC_KEY_UP;
-    }
-
-    case 39: {
-      return MYTHIC_KEY_RIGHT;
-    }
-
-    case 40: {
-      return MYTHIC_KEY_DOWN;
-    }
-
-    case 36: {
-      return MYTHIC_KEY_HOME;
-    }
-
-    case 35: {
-      return MYTHIC_KEY_END;
-    }
-
-    case 33: {
-      return MYTHIC_KEY_PAGE_UP;
-    }
-
-    case 34: {
-      return MYTHIC_KEY_PAGE_DOWN;
-    }
-
-    case 45: {
-      return MYTHIC_KEY_INSERT;
-    }
-
-    case 32: {
-      return MYTHIC_KEY_SPACE;
-    }
-
-    case 18: {
-      return MYTHIC_KEY_ALT;
-    }
-
-    case 186: {  // semicolon
-      return 59;
-    }
-
-    case 187: {  // =
-      return 61;
-    }
-
-    case 188: {  // ,
-      return 44;
-    }
-
-    case 189: {  // -
-      return 45;
-    }
-
-    case 190: {  // .
-      return 46;
-    }
-
-    case 191: {  // /
-      return 47;
-    }
-
-    case 192: {  // `
-      return 96;
-    }
-
-    case 219: {  // [
-      return 91;
-    }
-
-    case 220: {  // backslash
-      return 92;
-    }
-
-    case 221: {  // ]
-      return 93;
-    }
-
-    case 222: {  // '
-      return 39;
-    }
-
-    default: {
-      return 0;
+  for i: int32 in 0..KEY_COUNT {
+    if (KEY_TABLE[i * 2] == code) {
+      return KEY_TABLE[i * 2 + 1];
     }
   }
 

@@ -706,8 +706,125 @@ fn seg_cov(
   }
 }
 
-// coverage of path command over the pixel_width x pixel_height device rect at x0, y0. Returns rows
-// of *stride floats, valid until the next call.
+// 4 spare floats in front: a rounding step can write just before the first one
+fn reserve_changes(renderer: MythicGLRenderer*, float_count: int64) {
+  var accum: MythicAccum* = &renderer->acc;
+
+  if (float_count <= accum->cap) {
+    return;
+  }
+
+  free((rawptr)renderer->acc_base);
+  accum->cap = if (float_count < 2048) (int64)4096 else float_count * 2;
+  renderer->acc_base = (float32*)mythic_malloc((accum->cap + 4) * 4);
+  accum->acc = renderer->acc_base + (int64)4;
+}
+
+// turns the changes of each row into coverage, in place
+fn sum_changes(accum: MythicAccum*, pixel_width: int32, pixel_height: int32) {
+  for line: int32 in 0..pixel_height {
+    var row: float32* = accum->acc + (int64)line * (int64)accum->stride;
+    var sum: float32 = 0.0;
+
+    for column: int32 in 0..pixel_width {
+      sum = sum + row[column];
+      row[column] = mythic_minf(mythic_absf(sum), 1.0);
+    }
+  }
+}
+
+fn moved_by(point: MythicVec2, x0: int32, y0: int32) -> MythicVec2 {
+  var moved: MythicVec2 = { x: point.x - (float32)x0, y: point.y - (float32)y0 };
+
+  return moved;
+}
+
+fn fill_cov(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  points: MythicVec2*,
+  box: MythicRectI,
+  stride: int32*
+) -> float32* {
+  var accum: MythicAccum* = &renderer->acc;
+  reserve_changes(renderer, (int64)(box.w + 2) * (int64)(box.h + 1));
+  mythic_r_acc_reset(accum, box.w, box.h);
+
+  for i: int32 in 0..command->count {
+    var start: MythicVec2 = moved_by(points[i], box.x, box.y);
+    var end: MythicVec2 = moved_by(points[(i + 1) % command->count], box.x, box.y);
+    mythic_r_acc_line(accum, start.x, start.y, end.x, end.y);
+  }
+
+  sum_changes(accum, box.w, box.h);
+  *stride = accum->stride;
+
+  return accum->acc;
+}
+
+// a line of a path that is cut after a length, 0 for one that is not
+fn cut_line(start: MythicVec2, end: MythicVec2, length: float32, left: float32) -> MythicVec2 {
+  if (length <= left || length <= 0.0) {
+    return end;
+  }
+
+  var share: float32 = left / length;
+  var cut: MythicVec2 = {
+    x: start.x + (end.x - start.x) * share,
+    y: start.y + (end.y - start.y) * share
+  };
+
+  return cut;
+}
+
+fn stroke_cov(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  points: MythicVec2*,
+  box: MythicRectI
+) -> float32* {
+  var need: int64 = (int64)box.w * (int64)box.h;
+  var left: float32 = command->b;
+  var limited: bool = left > 0.0;
+  var closed: bool = command->res == 1;
+  var line_count: int32 = if (closed) command->count else command->count - 1;
+
+  if (need > renderer->path_cap) {
+    free((rawptr)renderer->path_buf);
+    renderer->path_cap = need * 2;
+    renderer->path_buf = (float32*)mythic_malloc(renderer->path_cap * 4);
+  }
+
+  var cover: float32* = renderer->path_buf;
+  memset((rawptr)cover, 0, need * 4);
+
+  for i: int32 in 0..line_count {
+    var start: MythicVec2 = points[i];
+    var end: MythicVec2 = points[(i + 1) % command->count];
+    var across: float32 = end.x - start.x;
+    var down: float32 = end.y - start.y;
+    var length: float32 = if (limited) mythic_sqrtf(across * across + down * down) else 0.0;
+
+    if (limited) {
+      end = cut_line(start, end, length, left);
+    }
+
+    var from: MythicVec2 = moved_by(start, box.x, box.y);
+    var to: MythicVec2 = moved_by(end, box.x, box.y);
+    seg_cov(cover, box.w, box.h, from.x, from.y, to.x, to.y, command->a * 0.5);
+
+    if (limited && length > left) {
+      return cover;
+    }
+
+    left = left - length;
+  }
+
+  return cover;
+}
+
+// coverage of a path over the device rect of that size at x0, y0. returns rows of *stride floats,
+// valid until the next call
 fn path_cov(
   renderer: MythicGLRenderer*,
   dl: MythicDrawList*,
@@ -718,126 +835,16 @@ fn path_cov(
   pixel_height: int32,
   stride: int32*
 ) -> float32* {
-  var fx: float32 = (float32)x0;
-  var fy: float32 = (float32)y0;
-  var pts: MythicVec2* = &dl->points.data[(int64)command->first];
-  var count: int32 = command->count;
+  var points: MythicVec2* = &dl->points.data[(int64)command->first];
+  var box: MythicRectI = { x: x0, y: y0, w: pixel_width, h: pixel_height };
 
   if (command->kind == MYTHIC_CMD_PATH_FILL) {
-    var accum: MythicAccum* = &renderer->acc;
-    // 4 spare floats in front: acc_piece can step column to -1e-7 at column = 0 and write acc[-1]
-    var need: int64 = (int64)(pixel_width + 2) * (int64)(pixel_height + 1);
-
-    if (need > accum->cap) {
-      if (renderer->acc_base != 0) {
-        free((rawptr)renderer->acc_base);
-      }
-
-      accum->cap = need * 2;
-
-      if (accum->cap < 4096) {
-        accum->cap = 4096;
-      }
-
-      renderer->acc_base = (float32*)mythic_malloc((accum->cap + 4) * 4);
-      accum->acc = renderer->acc_base + (int64)4;
-    }
-
-    mythic_r_acc_reset(accum, pixel_width, pixel_height);
-
-    for i: int32 in 0..count {
-      var start: MythicVec2 = pts[i];
-      var end: MythicVec2 = pts[(i + 1) % count];
-      mythic_r_acc_line(accum, start.x - fx, start.y - fy, end.x - fx, end.y - fy);
-    }
-
-    for row: int32 in 0..pixel_height {           // prefix sums in place
-      var sum: float32 = 0.0;
-      var arow: float32* = accum->acc + (int64)row * (int64)accum->stride;
-
-      for column: int32 in 0..pixel_width {
-        sum = sum + arow[column];
-        var cover: float32 = sum;
-
-        if (cover < 0.0) {
-          cover = -cover;
-        }
-
-        if (cover > 1.0) {
-          cover = 1.0;
-        }
-
-        arow[column] = cover;
-      }
-    }
-
-    *stride = accum->stride;
-
-    return accum->acc;
-  }
-
-  var need: int64 = (int64)pixel_width * (int64)pixel_height;
-
-  if (need > renderer->path_cap) {
-    if (renderer->path_buf != 0) {
-      free((rawptr)renderer->path_buf);
-    }
-
-    renderer->path_cap = need * 2;
-    renderer->path_buf = (float32*)mythic_malloc(renderer->path_cap * 4);
-  }
-
-  var buf: float32* = renderer->path_buf;
-  memset((rawptr)buf, 0, need * 4);
-  var hw: float32 = command->a * 0.5;
-  var left: float32 = command->b;           // draw-on length, 0 = whole path
-  var limited: bool = left > 0.0;
-  var nseg: int32 = count - 1;
-
-  if (command->res == 1) {
-    nseg = count;
-  }
-
-  for i: int32 in 0..nseg {
-    var start: MythicVec2 = pts[i];
-    var end: MythicVec2 = pts[(i + 1) % count];
-
-    if (limited) {
-      var dx: float32 = end.x - start.x;
-      var dy: float32 = end.y - start.y;
-      var length: float32 = mythic_sqrtf(dx * dx + dy * dy);
-
-      if (length > left) {
-        var inverse: float32 = 0.0;
-
-        if (length > 0.0) {
-          inverse = left / length;
-        }
-
-        end.x = start.x + dx * inverse;
-        end.y = start.y + dy * inverse;
-        seg_cov(
-          buf,
-          pixel_width,
-          pixel_height,
-          start.x - fx,
-          start.y - fy,
-          end.x - fx,
-          end.y - fy,
-          hw
-        );
-        break;
-      }
-
-      left = left - length;
-    }
-
-    seg_cov(buf, pixel_width, pixel_height, start.x - fx, start.y - fy, end.x - fx, end.y - fy, hw);
+    return fill_cov(renderer, command, points, box, stride);
   }
 
   *stride = pixel_width;
 
-  return buf;
+  return stroke_cov(renderer, command, points, box);
 }
 
 fn path_upload(
@@ -1303,6 +1310,112 @@ fn emit_path(
   }
 }
 
+fn command_shape(command: MythicCmd*) -> GlShape {
+  return shape_of(command->x, command->y, command->w, command->h, command->radii);
+}
+
+fn emit_fill(renderer: MythicGLRenderer*, command: MythicCmd*, pixels: MythicRectI, clip: uint32) {
+  var inst: GlInst* = push_inst(renderer, pixels, pixels, 1, command->color, clip, (uint32)0);
+  set_shape(inst, command_shape(command));
+}
+
+// a ring, or a fill when the stroke leaves no room inside
+fn emit_stroke(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  pixels: MythicRectI,
+  clip: uint32
+) {
+  var width: float32 = command->a;
+  var inner_width: float32 = command->w - 2.0 * width;
+  var inner_height: float32 = command->h - 2.0 * width;
+
+  if (inner_width <= 0.0 || inner_height <= 0.0) {
+    emit_fill(renderer, command, pixels, clip);
+
+    return;
+  }
+
+  var outer: GlShape = command_shape(command);
+  var radii: MythicCorners = {
+    tl: mythic_maxf(outer.tl - width, 0.0),
+    tr: mythic_maxf(outer.tr - width, 0.0),
+    br: mythic_maxf(outer.br - width, 0.0),
+    bl: mythic_maxf(outer.bl - width, 0.0)
+  };
+  var inner: GlShape =
+      shape_of(command->x + width, command->y + width, inner_width, inner_height, radii);
+  var inst: GlInst* = push_inst(renderer, pixels, pixels, 2, command->color, clip, (uint32)0);
+  set_shape(inst, outer);
+  inst->c0 = inner.x0;
+  inst->c1 = inner.y0;
+  inst->c2 = inner.x1;
+  inst->c3 = inner.y1;
+  inst->d0 = inner.tl;
+  inst->d1 = inner.tr;
+  inst->d2 = inner.br;
+  inst->d3 = inner.bl;
+}
+
+// the shader finds the place between both ends by a product with the line divided by its square
+fn emit_gradient(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  pixels: MythicRectI,
+  clip: uint32
+) {
+  var across: float32 = command->c - command->a;
+  var down: float32 = command->d - command->b;
+  var square: float32 = across * across + down * down;
+  var inst: GlInst* =
+      push_inst(renderer, pixels, pixels, 4, premul(command->color), clip, (uint32)0);
+  set_shape(inst, command_shape(command));
+  inst->color2 = premul(command->color2);
+  inst->c0 = command->a;
+  inst->c1 = command->b;
+
+  if (square > 0.0) {
+    inst->c2 = across / square;
+    inst->c3 = down / square;
+  }
+}
+
+// image px per device px for the part of the image that is drawn
+fn image_step(command: MythicCmd*, image: MythicImage*) -> MythicVec2 {
+  var step: MythicVec2 = {
+    x: (command->d - command->b) * (float32)image->w / command->w,
+    y: (command->e - command->c) * (float32)image->h / command->h
+  };
+
+  return step;
+}
+
+fn emit_image(
+  renderer: MythicGLRenderer*,
+  command: MythicCmd*,
+  pixels: MythicRectI,
+  clip: uint32
+) {
+  var whole: MythicImage* = mythic_images_get(renderer->images, command->res);
+
+  if (whole == 0 || whole->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
+    return;
+  }
+
+  var full_step: MythicVec2 = image_step(command, whole);
+  var level: int32 = mythic_image_level(whole, mythic_minf(full_step.x, full_step.y));
+  var image: MythicImage* = mythic_image_at(whole, level);
+  var step: MythicVec2 = image_step(command, image);
+  var texture: uint32 = image_tex(renderer, command->res, level, image);
+  var inst: GlInst* = push_inst(renderer, pixels, pixels, 6, command->color, clip, texture);
+  set_shape(inst, command_shape(command));
+  inst->c0 = command->b * (float32)image->w - command->x * step.x;
+  inst->c1 = command->c * (float32)image->h - command->y * step.y;
+  inst->c2 = step.x;
+  inst->c3 = step.y;
+  inst->d0 = clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
+}
+
 fn emit_cmd(renderer: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, reg: MythicRectI) {
   var command: MythicCmd* = &dl->cmds.data[(int64)ci];
   var pixels: MythicRectI = mythic_renderer_box(renderer->dmg, ci);
@@ -1312,97 +1425,42 @@ fn emit_cmd(renderer: MythicGLRenderer*, dl: MythicDrawList*, ci: int32, reg: My
   }
 
   var clip: uint32 = clip_info(renderer, dl, command->clip);
-  var kind: int32 = command->kind;
 
-  if (kind == MYTHIC_CMD_FILL) {
-    set_shape(
-      push_inst(renderer, pixels, pixels, 1, command->color, clip, (uint32)0),
-      shape_of(command->x, command->y, command->w, command->h, command->radii)
-    );
-  } else if (kind == MYTHIC_CMD_STROKE) {
-    var shape: GlShape = shape_of(command->x, command->y, command->w, command->h, command->radii);
-    var sw: float32 = command->a;
-    var iw: float32 = command->w - 2.0 * sw;
-    var ih: float32 = command->h - 2.0 * sw;
-
-    if (iw <= 0.0 || ih <= 0.0) {
-      set_shape(push_inst(renderer, pixels, pixels, 1, command->color, clip, (uint32)0), shape);
-
-      return;
+  switch (command->kind) {
+    case MYTHIC_CMD_FILL: {
+      emit_fill(renderer, command, pixels, clip);
     }
 
-    var rc: MythicCorners = {
-      tl: mythic_maxf(shape.tl - sw, 0.0),
-      tr: mythic_maxf(shape.tr - sw, 0.0),
-      br: mythic_maxf(shape.br - sw, 0.0),
-      bl: mythic_maxf(shape.bl - sw, 0.0)
-    };
-    var in: GlShape = shape_of(command->x + sw, command->y + sw, iw, ih, rc);
-    var inst: GlInst* = push_inst(renderer, pixels, pixels, 2, command->color, clip, (uint32)0);
-    set_shape(inst, shape);
-    inst->c0 = in.x0;
-    inst->c1 = in.y0;
-    inst->c2 = in.x1;
-    inst->c3 = in.y1;
-    inst->d0 = in.tl;
-    inst->d1 = in.tr;
-    inst->d2 = in.br;
-    inst->d3 = in.bl;
-  } else if (kind == MYTHIC_CMD_SHADOW) {
-    emit_shadow(renderer, command, pixels, clip);
-  } else if (kind == MYTHIC_CMD_GRADIENT) {
-    var inst: GlInst* = push_inst(
-      renderer,
-      pixels,
-      pixels,
-      4,
-      premul(command->color),
-      clip,
-      (uint32)0
-    );
-    set_shape(inst, shape_of(command->x, command->y, command->w, command->h, command->radii));
-    inst->color2 = premul(command->color2);
-    var dx: float32 = command->c - command->a;
-    var dy: float32 = command->d - command->b;
-    var l2: float32 = dx * dx + dy * dy;
-    inst->c0 = command->a;
-    inst->c1 = command->b;
-
-    if (l2 > 0.0) {
-      inst->c2 = dx / l2;
-      inst->c3 = dy / l2;
-    }
-  } else if (kind == MYTHIC_CMD_GLYPHS) {
-    emit_glyphs(renderer, dl, command, pixels, reg, clip);
-  } else if (kind == MYTHIC_CMD_IMAGE) {
-    var im: MythicImage* = mythic_images_get(renderer->images, command->res);
-
-    if (im == 0 || im->px == 0 || command->w <= 0.0 || command->h <= 0.0) {
-      return;
+    case MYTHIC_CMD_STROKE: {
+      emit_stroke(renderer, command, pixels, clip);
     }
 
-    var step: float32 = mythic_minf(
-      (command->d - command->b) * (float32)im->w / command->w,
-      (command->e - command->c) * (float32)im->h / command->h
-    );
-    var level: int32 = mythic_image_level(im, step);
-    im = mythic_image_at(im, level);
-    var tex: uint32 = image_tex(renderer, command->res, level, im);
-    var inst: GlInst* = push_inst(renderer, pixels, pixels, 6, command->color, clip, tex);
-    set_shape(inst, shape_of(command->x, command->y, command->w, command->h, command->radii));
-    var isx: float32 = (command->d - command->b) * (float32)im->w / command->w;
-    var isy: float32 = (command->e - command->c) * (float32)im->h / command->h;
-    inst->c0 = command->b * (float32)im->w - command->x * isx;
-    inst->c1 = command->c * (float32)im->h - command->y * isy;
-    inst->c2 = isx;
-    inst->c3 = isy;
-    inst->d0 = clamp01(command->a) * (float32)(command->color >> (uint32)24) / 255.0;
-  } else if (kind == MYTHIC_CMD_PATH_FILL || kind == MYTHIC_CMD_PATH_STROKE) {
-    if ((kind == MYTHIC_CMD_PATH_FILL && command->count < 3) || command->count < 2) {
-      return;
+    case MYTHIC_CMD_SHADOW: {
+      emit_shadow(renderer, command, pixels, clip);
     }
 
-    emit_path(renderer, dl, ci, command, pixels, reg, clip);
+    case MYTHIC_CMD_GRADIENT: {
+      emit_gradient(renderer, command, pixels, clip);
+    }
+
+    case MYTHIC_CMD_GLYPHS: {
+      emit_glyphs(renderer, dl, command, pixels, reg, clip);
+    }
+
+    case MYTHIC_CMD_IMAGE: {
+      emit_image(renderer, command, pixels, clip);
+    }
+
+    case MYTHIC_CMD_PATH_FILL:
+    case MYTHIC_CMD_PATH_STROKE: {
+      var least: int32 = if (command->kind == MYTHIC_CMD_PATH_FILL) 3 else 2;
+
+      if (command->count >= least) {
+        emit_path(renderer, dl, ci, command, pixels, reg, clip);
+      }
+    }
+
+    default: { }
   }
 }
 
@@ -1484,117 +1542,113 @@ fn hist_push(renderer: MythicGLRenderer*, pixels: MythicRectI) {
   renderer->hist_n = mythic_mini(renderer->hist_n + 1, 4);
 }
 
-/// draws and shows the changed parts of dl. Returns the number of dirty rects (0 = nothing drawn),
-/// or -1 on a GL error or lost context, and the caller must draw the frame another way.
-export fn mythic_gl_render(
-  renderer: MythicGLRenderer*,
-  dl: MythicDrawList*,
-  pixel_width: int32,
-  pixel_height: int32,
-  force_full: bool
-) -> int32 {
-  if (renderer->prog_state != 1) {
-    g_mythic_gl_why = "the shader program is not ready";
+fn fail_frame(why: string) -> int32 {
+  g_mythic_gl_why = why;
 
-    return -1;
+  return -1;
+}
+
+// whether the context is gone, which a context without robustness only shows as errors
+fn is_lost(renderer: MythicGLRenderer*) -> bool {
+  renderer->lost = renderer->lost || renderer->ctx->lost;
+
+  if (!renderer->lost) {
+    use_ctx(renderer);
+    renderer->lost = glint_context_lost(renderer->ctx);
   }
 
-  if (renderer->lost || renderer->ctx->lost) {
-    renderer->lost = true;
-    g_mythic_gl_why = "the GL context was lost";
+  return renderer->lost;
+}
 
-    return -1;
+// true when the size changed and all of it has to be drawn
+fn take_new_size(renderer: MythicGLRenderer*, pixel_width: int32, pixel_height: int32) -> bool {
+  if (pixel_width == renderer->w && pixel_height == renderer->h) {
+    return false;
   }
 
-  use_ctx(renderer);
+  glint_resize(renderer->ctx, pixel_width, pixel_height);
+  renderer->w = pixel_width;
+  renderer->h = pixel_height;
+  renderer->hist_n = 0;
+  path_reset(renderer);
 
-  if (glint_context_lost(renderer->ctx)) {
-    renderer->lost = true;
-    g_mythic_gl_why = "the GL context was lost";
+  return true;
+}
 
-    return -1;
+// bounds of the dirty rects as x0, y0, x1, y1
+fn bounds_of(rects: MythicRectI*, rect_count: int32) -> MythicRectI {
+  var bounds: MythicRectI = {
+    x: rects[0].x,
+    y: rects[0].y,
+    w: rects[0].x + rects[0].w,
+    h: rects[0].y + rects[0].h
+  };
+
+  for i: int32 in 1..rect_count {
+    bounds.x = mythic_mini(bounds.x, rects[i].x);
+    bounds.y = mythic_mini(bounds.y, rects[i].y);
+    bounds.w = mythic_maxi(bounds.w, rects[i].x + rects[i].w);
+    bounds.h = mythic_maxi(bounds.h, rects[i].y + rects[i].h);
   }
 
-  drop_freed(renderer);
-  var force: bool = force_full;
+  return bounds;
+}
 
-  if (pixel_width != renderer->w || pixel_height != renderer->h) {
-    glint_resize(renderer->ctx, pixel_width, pixel_height);
-    renderer->w = pixel_width;
-    renderer->h = pixel_height;
-    renderer->hist_n = 0;
-    path_reset(renderer);
-    force = true;
-  }
-
-  var dirty_count: int32 = mythic_renderer_damage(
-    renderer->dmg,
-    dl,
-    pixel_width,
-    pixel_height,
-    force
-  );
-
-  if (dirty_count == 0) {
-    return 0;
-  }
-
-  var rects: MythicRectI* = mythic_renderer_dirty(renderer->dmg);
-  var cur: MythicRectI = { x: pixel_width, y: pixel_height, w: 0, h: 0 };      // x0 y0 x1 y1
-
-  for i: int32 in 0..dirty_count {
-    cur.x = mythic_mini(cur.x, rects[i].x);
-    cur.y = mythic_mini(cur.y, rects[i].y);
-    cur.w = mythic_maxi(cur.w, rects[i].x + rects[i].w);
-    cur.h = mythic_maxi(cur.h, rects[i].y + rects[i].h);
-  }
-
-  // the back buffer is age swaps old: redraw what changed since then
-  var reg: MythicRectI = { x: 0, y: 0, w: pixel_width, h: pixel_height };
+// the back buffer is some swaps old, so what changed since then is drawn too
+fn region_to_draw(renderer: MythicGLRenderer*, changed: MythicRectI, force: bool) -> MythicRectI {
   var age: int32 = glint_buffer_age(renderer->ctx);
+  var region: MythicRectI = changed;
 
-  if (!force && age >= 1 && age <= renderer->hist_n + 1) {
-    reg = cur;
+  if (force || age < 1 || age > renderer->hist_n + 1) {
+    region = { x: 0, y: 0, w: renderer->w, h: renderer->h };
 
-    for i: int32 in 0..age - 1 {
-      reg.x = mythic_mini(reg.x, renderer->hist[i * 4]);
-      reg.y = mythic_mini(reg.y, renderer->hist[i * 4 + 1]);
-      reg.w = mythic_maxi(reg.w, renderer->hist[i * 4 + 2]);
-      reg.h = mythic_maxi(reg.h, renderer->hist[i * 4 + 3]);
-    }
+    return region;
   }
 
-  hist_push(renderer, cur);
+  for i: int32 in 0..age - 1 {
+    region.x = mythic_mini(region.x, renderer->hist[i * 4]);
+    region.y = mythic_mini(region.y, renderer->hist[i * 4 + 1]);
+    region.w = mythic_maxi(region.w, renderer->hist[i * 4 + 2]);
+    region.h = mythic_maxi(region.h, renderer->hist[i * 4 + 3]);
+  }
 
+  return region;
+}
+
+// fills the instance buffers, again with an empty path atlas when it ran full
+fn build_frame(renderer: MythicGLRenderer*, dl: MythicDrawList*, region: MythicRectI) {
   glyph_sync_begin(renderer);
-  build(renderer, dl, reg);
+  build(renderer, dl, region);
 
   if (renderer->path_full) {
     path_reset(renderer);
-    build(renderer, dl, reg);
+    build(renderer, dl, region);
   }
 
   glyph_sync_end(renderer);
+}
 
+fn begin_drawing(renderer: MythicGLRenderer*, region: MythicRectI) {
   glBindFramebuffer(GL_FRAMEBUFFER, glint_framebuffer(renderer->ctx));
-  glViewport(0, 0, pixel_width, pixel_height);
+  glViewport(0, 0, renderer->w, renderer->h);
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_CULL_FACE);
   glDisable(GL_FRAMEBUFFER_SRGB);
   glEnable(GL_SCISSOR_TEST);
-  glScissor(reg.x, pixel_height - reg.h, reg.w - reg.x, reg.h - reg.y);
+  glScissor(region.x, renderer->h - region.h, region.w - region.x, region.h - region.y);
   glClearColor((float32)0.0, (float32)0.0, (float32)0.0, (float32)1.0);
   glClear(GL_COLOR_BUFFER_BIT);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(renderer->prog);
-  glUniform2f(renderer->u_size, (float32)pixel_width, (float32)pixel_height);
-  var nsh: int64 = renderer->shapes.len / 4;            // texels
-  var rows: int32 = (int32)((nsh + (int64)GL_CLIP_ROW - 1) / (int64)GL_CLIP_ROW);
+  glUniform2f(renderer->u_size, (float32)renderer->w, (float32)renderer->h);
+}
 
-  if (rows < 1) {
-    rows = 1;
-  }
+// clip shapes go to the shader as whole rows of a float texture
+fn upload_clips(renderer: MythicGLRenderer*) {
+  var texels: int64 = renderer->shapes.len / 4;
+  var full_rows: int64 = (texels + (int64)GL_CLIP_ROW - 1) / (int64)GL_CLIP_ROW;
+  var rows: int32 = mythic_maxi(1, (int32)full_rows);
 
   while (renderer->shapes.len < (int64)rows * (int64)GL_CLIP_ROW * 4) {
     mythic_vec_push<float32>(&renderer->shapes, 0.0);
@@ -1614,6 +1668,9 @@ export fn mythic_gl_render(
     GL_FLOAT,
     (rawptr)renderer->shapes.data
   );
+}
+
+fn bind_atlases(renderer: MythicGLRenderer*) {
   glActiveTexture(GL_TEXTURE0 + (uint32)1);
   glBindTexture(GL_TEXTURE_2D, renderer->tex_paths);
   glActiveTexture(GL_TEXTURE0);
@@ -1621,60 +1678,111 @@ export fn mythic_gl_render(
   glBindVertexArray(renderer->vao);
   glBindBuffer(GL_ARRAY_BUFFER, renderer->vbo);
   big_tex_fit(renderer);
+}
+
+// a path too large for the atlas gets its coverage right before it is drawn
+fn upload_big(renderer: MythicGLRenderer*, dl: MythicDrawList*, big: GlBig) {
+  var width: int32 = big.x1 - big.x0;
+  var height: int32 = big.y1 - big.y0;
+  var stride: int32 = 0;
+  var cover: float32* = path_cov(
+    renderer,
+    dl,
+    &dl->cmds.data[(int64)big.ci],
+    big.x0,
+    big.y0,
+    width,
+    height,
+    &stride
+  );
+  glBindTexture(GL_TEXTURE_2D, renderer->tex_big);
+  path_upload(renderer, 0, big.slot_y, width, height, cover, stride);
+}
+
+fn draw_batches(renderer: MythicGLRenderer*, dl: MythicDrawList*) {
   var bytes: int64 = renderer->insts.len * (int64)GL_INST_BYTES;
 
-  if (bytes > 0) {
-    glBufferData(GL_ARRAY_BUFFER, bytes, (rawptr)renderer->insts.data, GL_STREAM_DRAW);
-    glActiveTexture(GL_TEXTURE0 + (uint32)2);
+  if (bytes == 0) {
+    return;
+  }
 
-    for bi: int64 in 0..renderer->batches.len {
-      var bt: GlBatch = renderer->batches.data[bi];
+  glBufferData(GL_ARRAY_BUFFER, bytes, (rawptr)renderer->insts.data, GL_STREAM_DRAW);
+  glActiveTexture(GL_TEXTURE0 + (uint32)2);
 
-      if (bt.count == 0) {
-        continue;
-      }
+  for i: int64 in 0..renderer->batches.len {
+    var batch: GlBatch = renderer->batches.data[i];
 
-      if (bt.big != 0) {
-        var big: GlBig = renderer->bigs.data[(int64)(bt.big - 1)];
-        var stride: int32 = 0;
-        var data: float32* = path_cov(
-          renderer,
-          dl,
-          &dl->cmds.data[(int64)big.ci],
-          big.x0,
-          big.y0,
-          big.x1 - big.x0,
-          big.y1 - big.y0,
-          &stride
-        );
-        glBindTexture(GL_TEXTURE_2D, renderer->tex_big);
-        path_upload(renderer, 0, big.slot_y, big.x1 - big.x0, big.y1 - big.y0, data, stride);
-      } else {
-        glBindTexture(GL_TEXTURE_2D, bt.tex);
-      }
+    if (batch.count == 0) {
+      continue;
+    }
 
-      set_attribs((int64)bt.first * (int64)GL_INST_BYTES);
-      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, bt.count);
+    if (batch.big != 0) {
+      upload_big(renderer, dl, renderer->bigs.data[(int64)(batch.big - 1)]);
+    } else {
+      glBindTexture(GL_TEXTURE_2D, batch.tex);
+    }
+
+    set_attribs((int64)batch.first * (int64)GL_INST_BYTES);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, batch.count);
+  }
+}
+
+// clears the error flags. bounded, since a lost context may never clear
+fn take_errors() -> bool {
+  for i: int32 in 0..16 {
+    if (glGetError() == GL_NO_ERROR) {
+      return i > 0;
     }
   }
 
-  glDisable(GL_SCISSOR_TEST);
-  var err: bool = false;
-  var tries: int32 = 0;
+  return true;
+}
 
-  // bounded, since a lost context may never clear
-  while (tries < 16 && glGetError() != GL_NO_ERROR) {
-    err = true;
-    tries = tries + 1;
+fn count_test_loss(renderer: MythicGLRenderer*) {
+  if (renderer->test_lost > 0) {
+    renderer->test_lost = renderer->test_lost - 1;
+    renderer->lost = renderer->lost || renderer->test_lost == 0;
+  }
+}
+
+export fn mythic_gl_render(
+  renderer: MythicGLRenderer*,
+  dl: MythicDrawList*,
+  pixel_width: int32,
+  pixel_height: int32,
+  force_full: bool
+) -> int32 {
+  if (renderer->prog_state != 1) {
+    return fail_frame("the shader program is not ready");
   }
 
+  if (is_lost(renderer)) {
+    return fail_frame("the GL context was lost");
+  }
+
+  drop_freed(renderer);
+  var force: bool = take_new_size(renderer, pixel_width, pixel_height) || force_full;
+  var dirty_count: int32 =
+      mythic_renderer_damage(renderer->dmg, dl, pixel_width, pixel_height, force);
+
+  if (dirty_count == 0) {
+    return 0;
+  }
+
+  var rects: MythicRectI* = mythic_renderer_dirty(renderer->dmg);
+  var changed: MythicRectI = bounds_of(rects, dirty_count);
+  var region: MythicRectI = region_to_draw(renderer, changed, force);
+  hist_push(renderer, changed);
+  build_frame(renderer, dl, region);
+  begin_drawing(renderer, region);
+  upload_clips(renderer);
+  bind_atlases(renderer);
+  draw_batches(renderer, dl);
+  glDisable(GL_SCISSOR_TEST);
   renderer->frames = renderer->frames + 1;
 
-  // a context without robustness shows a loss as errors
-  if (err) {
-    g_mythic_gl_why = "GL error in a frame";
-
-    return -1;
+  if (take_errors()) {
+    return fail_frame("GL error in a frame");
   }
 
   if (renderer->warm) {
@@ -1688,20 +1796,13 @@ export fn mythic_gl_render(
     glint_swap_damage(renderer->ctx, (int32*)rects, dirty_count);
   }
 
-  if (renderer->test_lost > 0) {
-    renderer->test_lost = renderer->test_lost - 1;
-
-    if (renderer->test_lost == 0) {
-      renderer->lost = true;
-    }
-  }
+  count_test_loss(renderer);
 
   // a failed swap, GPU reset or dead X server: the frame never reached the screen
   if (renderer->lost || glint_context_lost(renderer->ctx)) {
     renderer->lost = true;
-    g_mythic_gl_why = "the GL context was lost";
 
-    return -1;
+    return fail_frame("the GL context was lost");
   }
 
   return dirty_count;

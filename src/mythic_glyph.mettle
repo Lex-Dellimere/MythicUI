@@ -114,6 +114,60 @@ fn atlas_alloc(
   return false;
 }
 
+// draws a contour into the accumulator. points off the curve bend it, and between two of them lies
+// one on it
+struct ContourPen {
+  accum: MythicAccum*;
+  scale: float32;
+  ox: float32;
+  oy: float32;
+  at: MythicVec2;       // font units
+  bend: MythicVec2;
+  bends: bool;
+}
+
+fn draw_to(pen: ContourPen*, to: MythicVec2) {
+  var x0: float32 = pen->at.x * pen->scale + pen->ox;
+  var y0: float32 = pen->oy - pen->at.y * pen->scale;
+  var x1: float32 = to.x * pen->scale + pen->ox;
+  var y1: float32 = pen->oy - to.y * pen->scale;
+
+  if (pen->bends) {
+    var bend_x: float32 = pen->bend.x * pen->scale + pen->ox;
+    var bend_y: float32 = pen->oy - pen->bend.y * pen->scale;
+    mythic_r_acc_quad(pen->accum, x0, y0, bend_x, bend_y, x1, y1);
+  } else {
+    mythic_r_acc_line(pen->accum, x0, y0, x1, y1);
+  }
+
+  pen->at = to;
+  pen->bends = false;
+}
+
+fn middle_of(first: MythicVec2, second: MythicVec2) -> MythicVec2 {
+  var middle: MythicVec2 = { x: (first.x + second.x) * 0.5, y: (first.y + second.y) * 0.5 };
+
+  return middle;
+}
+
+fn add_point(pen: ContourPen*, point: MythicOutlinePt*) {
+  var to: MythicVec2 = { x: point->x, y: point->y };
+
+  if (point->on != 0) {
+    draw_to(pen, to);
+
+    return;
+  }
+
+  if (pen->bends) {
+    draw_to(pen, middle_of(pen->bend, to));
+  }
+
+  pen->bend = to;
+  pen->bends = true;
+}
+
+// points first_point to last_point, both inclusive
 fn emit_contour(
   cache: MythicGlyphCache*,
   first_point: int64,
@@ -122,104 +176,32 @@ fn emit_contour(
   ox: float32,
   oy: float32
 ) {
-  var pts: MythicOutlinePt* = cache->outline.pts.data;
-  var accum: MythicAccum* = &cache->acc;
-  var count: int64 = last_point - first_point + 1;
-
-  if (count < 2) {
+  if (last_point <= first_point) {
     return;
   }
 
-  var startx: float32 = 0.0;
-  var starty: float32 = 0.0;
-  // indices first..last, inclusive
-  var first: int64 = 0;
-  var last: int64 = 0;
+  var points: MythicOutlinePt* = cache->outline.pts.data;
+  var first: MythicVec2 = { x: points[first_point].x, y: points[first_point].y };
+  var last: MythicVec2 = { x: points[last_point].x, y: points[last_point].y };
+  var from: int64 = first_point;
+  var end: int64 = last_point + 1;
+  var start: MythicVec2 = middle_of(first, last);
 
-  if (pts[first_point].on != 0) {
-    startx = pts[first_point].x;
-    starty = pts[first_point].y;
-    first = first_point + 1;
-    last = last_point;
-  } else if (pts[last_point].on != 0) {
-    startx = pts[last_point].x;
-    starty = pts[last_point].y;
-    first = first_point;
-    last = last_point - 1;
-  } else {
-    startx = (pts[first_point].x + pts[last_point].x) * 0.5;
-    starty = (pts[first_point].y + pts[last_point].y) * 0.5;
-    first = first_point;
-    last = last_point;
+  if (points[first_point].on != 0) {
+    start = first;
+    from = first_point + 1;
+  } else if (points[last_point].on != 0) {
+    start = last;
+    end = last_point;
   }
 
-  var curx: float32 = startx;
-  var cury: float32 = starty;
-  var cx: float32 = 0.0;
-  var cy: float32 = 0.0;
-  var pending: bool = false;
-  var i: int64 = first;
+  var pen: ContourPen = { accum: &cache->acc, scale: sc, ox: ox, oy: oy, at: start };
 
-  while (i <= last) {
-    var px: float32 = pts[i].x;
-    var py: float32 = pts[i].y;
-
-    if (pts[i].on != 0) {
-      if (pending) {
-        mythic_r_acc_quad(
-          accum,
-          curx * sc + ox,
-          oy - cury * sc,
-          cx * sc + ox,
-          oy - cy * sc,
-          px * sc + ox,
-          oy - py * sc
-        );
-      } else {
-        mythic_r_acc_line(accum, curx * sc + ox, oy - cury * sc, px * sc + ox, oy - py * sc);
-      }
-
-      curx = px;
-      cury = py;
-      pending = false;
-    } else {
-      if (pending) {
-        var mx: float32 = (cx + px) * 0.5;
-        var my: float32 = (cy + py) * 0.5;
-        mythic_r_acc_quad(
-          accum,
-          curx * sc + ox,
-          oy - cury * sc,
-          cx * sc + ox,
-          oy - cy * sc,
-          mx * sc + ox,
-          oy - my * sc
-        );
-        curx = mx;
-        cury = my;
-      }
-
-      cx = px;
-      cy = py;
-      pending = true;
-    }
-
-    i = i + 1;
+  for i: int64 in from..end {
+    add_point(&pen, &points[i]);
   }
 
-  if (pending) {
-    mythic_r_acc_quad(
-      accum,
-      curx * sc + ox,
-      oy - cury * sc,
-      cx * sc + ox,
-      oy - cy * sc,
-      startx * sc + ox,
-      oy - starty * sc
-    );
-  } else {
-    mythic_r_acc_line(accum, curx * sc + ox, oy - cury * sc, startx * sc + ox, oy - starty * sc);
-  }
+  draw_to(&pen, start);
 }
 
 fn ifloor(across: float32) -> int32 {

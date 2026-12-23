@@ -139,135 +139,140 @@ fn try_connect(x11: MythicX11*, path: uint8*, plen: int64, abstract: bool) -> bo
   return true;
 }
 
-// finds the MIT-MAGIC-COOKIE-1 for display `num` in the Xauthority file. 16 bytes into cookie.
-fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
-  var path: MythicBytes;
-  var have: bool = mythic_x11_link_env_str("XAUTHORITY", &path);
+const COOKIE_NAME: string = "MIT-MAGIC-COOKIE-1";
+const COOKIE_BYTES: int64 = 16;
+const FAMILY_LOCAL: int64 = 256;
+const FAMILY_WILD: int64 = 65535;
 
-  if (!have || path.len == 0) {
-    var home: MythicBytes;
+// one entry of an authority file. each part has a length and a place
+struct CookieEntry {
+  family: int64;
+  lengths: int64[4];      // address, display number, protocol name, data
+  places: int64[4];
+  end: int64;             // where the next entry starts
+}
 
-    if (!mythic_x11_link_env_str("HOME", &home)) {
+fn same_bytes(first: uint8*, second: uint8*, byte_count: int64) -> bool {
+  for i: int64 in 0..byte_count {
+    if (first[i] != second[i]) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// XAUTHORITY, or .Xauthority in the home folder. the caller frees it
+fn authority_path(path: MythicBytes*) -> bool {
+  if (mythic_x11_link_env_str("XAUTHORITY", path) && path->len > 0) {
+    return true;
+  }
+
+  var home: MythicBytes;
+  var suffix: string = "/.Xauthority";
+
+  if (!mythic_x11_link_env_str("HOME", &home)) {
+    return false;
+  }
+
+  path->len = home.len + (int64)suffix.length;
+  path->data = (uint8*)mythic_malloc(path->len + 1);
+  memcpy((rawptr)path->data, (rawptr)home.data, home.len);
+  memcpy((rawptr)(path->data + home.len), (rawptr)suffix.chars, (int64)suffix.length);
+  free(home.data);
+
+  return true;
+}
+
+// false at the end of the file and for a damaged entry
+fn read_entry(file: uint8*, byte_count: int64, at: int64, entry: CookieEntry*) -> bool {
+  if (at + 2 > byte_count) {
+    return false;
+  }
+
+  entry->family = mythic_x11_rdbe16(file, at);
+  entry->end = at + 2;
+
+  for i: int64 in 0..4 {
+    if (entry->end + 2 > byte_count) {
       return false;
     }
 
-    var suffix: string = "/.Xauthority";
-    var pl: int64 = home.len + (int64)suffix.length;
-    var pp: uint8* = (uint8*)mythic_malloc(pl + 1);
+    entry->lengths[i] = mythic_x11_rdbe16(file, entry->end);
+    entry->places[i] = entry->end + 2;
+    entry->end = entry->places[i] + entry->lengths[i];
 
-    for i: int64 in 0..home.len {
-      pp[i] = home.data[i];
+    if (entry->end > byte_count) {
+      return false;
     }
-
-    for i: int64 in 0..(int64)suffix.length {
-      pp[home.len + i] = suffix.chars[i];
-    }
-
-    free(home.data);
-    path.data = pp;
-    path.len = pl;
   }
 
-  var flen: int64 = 0;
-  var file: uint8* = read_file_raw(path.data, path.len, &flen);
+  return true;
+}
+
+// 2 for this machine, 1 for any, 0 when the entry is for another machine, display or protocol
+fn entry_rank(file: uint8*, entry: CookieEntry*, number: MythicBytes, host: MythicBytes) -> int32 {
+  var name: uint8* = file + entry->places[2];
+  var any_display: bool = entry->lengths[1] == 0;
+  var our_display: bool = entry->lengths[1] == number.len
+      && same_bytes(file + entry->places[1], number.data, number.len);
+  var our_protocol: bool = entry->lengths[2] == (int64)COOKIE_NAME.length
+      && entry->lengths[3] == COOKIE_BYTES
+      && same_bytes(name, (uint8*)COOKIE_NAME.chars, entry->lengths[2]);
+
+  if (!our_protocol || (!any_display && !our_display)) {
+    return 0;
+  }
+
+  if (entry->family == FAMILY_LOCAL && entry->lengths[0] == host.len
+      && same_bytes(file + entry->places[0], host.data, host.len)) {
+    return 2;
+  }
+
+  return if (entry->family == FAMILY_WILD) 1 else 0;
+}
+
+// uname puts the name of the machine at byte 65
+fn host_name(system: uint8*) -> MythicBytes {
+  var host: MythicBytes = { data: system + 65 };
+  syscall(63, system);
+
+  while (host.len < 64 && host.data[host.len] != (uint8)0) {
+    host.len = host.len + 1;
+  }
+
+  return host;
+}
+
+// the cookie for a display number, one for this machine before one for any
+fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
+  var path: MythicBytes;
+
+  if (!authority_path(&path)) {
+    return false;
+  }
+
+  var byte_count: int64 = 0;
+  var file: uint8* = read_file_raw(path.data, path.len, &byte_count);
   free(path.data);
 
   if (file == 0) {
     return false;
   }
 
-  var uts: uint8[390];
-  mythic_x11_zero(&uts[0], 390);
-  syscall(63, &uts[0]);                    // uname: nodename at offset 65
-  var host: uint8* = &uts[65];
-  var hlen: int64 = 0;
+  var system: uint8[390];
+  mythic_x11_zero(&system[0], 390);
+  var host: MythicBytes = host_name(&system[0]);
+  var number: MythicBytes = { data: num, len: nlen };
+  var entry: CookieEntry;
+  var best: int32 = 0;
 
-  while (hlen < 64 && host[hlen] != (uint8)0) {
-    hlen = hlen + 1;
-  }
-
-  var mname: string = "MIT-MAGIC-COOKIE-1";
-  var best: int32 = 0;                     // 2 = local match, 1 = wild match
-  var offset: int64 = 0;
-
-  while (offset + 2 <= flen && best < 2) {
-    var family: int64 = mythic_x11_rdbe16(file, offset);
-    var fl: int64[4];
-    var fo: int64[4];
-    var place: int64 = offset + 2;
-    var ok: bool = true;
-
-    for k in 0..4 {
-      if (place + 2 > flen) {
-        ok = false;
-        break;
-      }
-
-      fl[k] = mythic_x11_rdbe16(file, place);
-      fo[k] = place + 2;
-      place = place + 2 + fl[k];
-
-      if (place > flen) {
-        ok = false;
-        break;
-      }
-    }
-
-    if (!ok) {
-      break;
-    }
-
-    offset = place;
-    var name_ok: bool = fl[2] == (int64)mname.length && fl[3] == 16;
-
-    if (name_ok) {
-      for k: int64 in 0..fl[2] {
-        if (file[fo[2] + k] != mname.chars[k]) {
-          name_ok = false;
-        }
-      }
-    }
-
-    var num_ok: bool = fl[1] == 0 || fl[1] == nlen;
-
-    if (num_ok) {
-      for k: int64 in 0..fl[1] {
-        if (file[fo[1] + k] != num[k]) {
-          num_ok = false;
-        }
-      }
-    }
-
-    if (!name_ok || !num_ok) {
-      continue;
-    }
-
-    var rank: int32 = 0;
-
-    if (family == 65535) {
-      rank = 1;
-    }
-
-    if (family == 256 && fl[0] == hlen) {
-      var same: bool = true;
-
-      for k: int64 in 0..hlen {
-        if (file[fo[0] + k] != host[k]) {
-          same = false;
-        }
-      }
-
-      if (same) {
-        rank = 2;
-      }
-    }
+  while (best < 2 && read_entry(file, byte_count, entry.end, &entry)) {
+    var rank: int32 = entry_rank(file, &entry, number, host);
 
     if (rank > best) {
       best = rank;
-
-      for k: int64 in 0..16 {
-        cookie[k] = file[fo[3] + k];
-      }
+      memcpy((rawptr)cookie, (rawptr)(file + entry.places[3]), COOKIE_BYTES);
     }
   }
 
@@ -276,148 +281,184 @@ fn find_cookie(num: uint8*, nlen: int64, cookie: uint8*) -> bool {
   return best > 0;
 }
 
-fn handshake(x11: MythicX11*) -> bool {
-  var disp: MythicBytes;
+fn fail(why: string) -> bool {
+  mythic_x11_err_str(why);
 
-  if (!mythic_x11_link_env_str("DISPLAY", &disp) || disp.len == 0) {
-    mythic_x11_err_str("DISPLAY is not set; cannot open an X11 window");
+  return false;
+}
 
-    return false;
-  }
+fn is_digit(byte: uint8) -> bool {
+  return byte >= (uint8)48 && byte <= (uint8)57;
+}
 
+// the number in a DISPLAY of the form :N or unix:N, and how long it is. 0 after an error line
+fn parse_display(display: MythicBytes, number: uint8*) -> int64 {
   var colon: int64 = -1;
 
-  for i: int64 in 0..disp.len {
-    if (disp.data[i] == (uint8)58) {
+  for i: int64 in 0..display.len {
+    if (display.data[i] == (uint8)58) {
       colon = i;
     }
   }
 
   if (colon < 0) {
-    mythic_x11_err_str("cannot parse DISPLAY");
-    free(disp.data);
+    fail("cannot parse DISPLAY");
 
-    return false;
+    return 0;
   }
 
-  var host_ok: bool = colon == 0;
+  var local: string = "unix";
+  var named: bool = colon == 4 && same_bytes(display.data, (uint8*)local.chars, 4);
 
-  if (colon == 4 && disp.data[0] == (uint8)117 && disp.data[1] == (uint8)110
-      && disp.data[2] == (uint8)105 && disp.data[3] == (uint8)120) {
-    host_ok = true;
+  if (colon != 0 && !named) {
+    fail("only local X11 displays (:N or unix:N) are supported");
+
+    return 0;
   }
 
-  if (!host_ok) {
-    mythic_x11_err_str("only local X11 displays (:N or unix:N) are supported");
-    free(disp.data);
+  var digits: int64 = 0;
 
-    return false;
+  while (digits < 15 && colon + 1 + digits < display.len
+      && is_digit(display.data[colon + 1 + digits])) {
+    number[digits] = display.data[colon + 1 + digits];
+    digits = digits + 1;
   }
 
-  var num: uint8[16];
-  var nlen: int64 = 0;
-  var i: int64 = colon + 1;
-
-  while (i < disp.len && disp.data[i] >= (uint8)48 && disp.data[i] <= (uint8)57 && nlen < 15) {
-    num[nlen] = disp.data[i];
-    nlen = nlen + 1;
-    i = i + 1;
+  if (digits == 0) {
+    fail("cannot parse DISPLAY number");
   }
 
-  free(disp.data);
+  return digits;
+}
 
-  if (nlen == 0) {
-    mythic_x11_err_str("cannot parse DISPLAY number");
+fn read_display(number: uint8*) -> int64 {
+  var display: MythicBytes;
 
-    return false;
+  if (!mythic_x11_link_env_str("DISPLAY", &display) || display.len == 0) {
+    fail("DISPLAY is not set; cannot open an X11 window");
+
+    return 0;
   }
 
+  var digits: int64 = parse_display(display, number);
+  free(display.data);
+
+  return digits;
+}
+
+// tries the abstract socket before the one in /tmp
+fn connect_display(x11: MythicX11*, number: uint8*, digits: int64) -> bool {
   var prefix: string = "/tmp/.X11-unix/X";
   var path: uint8[64];
-  var plen: int64 = (int64)prefix.length;
+  var length: int64 = (int64)prefix.length;
+  memcpy((rawptr)&path[0], (rawptr)prefix.chars, length);
+  memcpy((rawptr)&path[length], (rawptr)number, digits);
+  length = length + digits;
 
-  for k: int64 in 0..plen {
-    path[k] = prefix.chars[k];
+  if (try_connect(x11, &path[0], length, true) || try_connect(x11, &path[0], length, false)) {
+    return true;
   }
 
-  for k: int64 in 0..nlen {
-    path[plen + k] = num[k];
+  print_err("MythicUI: cannot connect to X server :");
+  syscall(1, 2, number, digits);
+  print_err("\n");
+
+  return false;
+}
+
+// little-endian, protocol 11.0, with the cookie unless that is 0
+fn send_greeting(x11: MythicX11*, cookie: uint8*) {
+  var request: uint8[48];
+  mythic_x11_zero(&request[0], 48);
+  request[0] = (uint8)108;
+  mythic_x11_wr16(&request[0], 2, 11);
+
+  if (cookie == 0) {
+    mythic_x11_write_all(x11, &request[0], 12);
+
+    return;
   }
 
-  plen = plen + nlen;
+  mythic_x11_wr16(&request[0], 6, (int64)COOKIE_NAME.length);
+  mythic_x11_wr16(&request[0], 8, COOKIE_BYTES);
+  memcpy((rawptr)&request[12], (rawptr)COOKIE_NAME.chars, (int64)COOKIE_NAME.length);
+  memcpy((rawptr)&request[32], (rawptr)cookie, COOKIE_BYTES);
+  mythic_x11_write_all(x11, &request[0], 48);
+}
 
-  if (!try_connect(x11, &path[0], plen, true)) {
-    if (!try_connect(x11, &path[0], plen, false)) {
-      print_err("MythicUI: cannot connect to X server :");
-      syscall(1, 2, &num[0], nlen);
-      print_err("\n");
-
-      return false;
-    }
-  }
-
-  var cookie: uint8[16];
-  var have_cookie: bool = find_cookie(&num[0], nlen, &cookie[0]);
-  var req: uint8[48];
-  mythic_x11_zero(&req[0], 48);
-  req[0] = (uint8)108;
-  mythic_x11_wr16(&req[0], 2, 11);
-  var rlen: int64 = 12;
-
-  if (have_cookie) {
-    var mname: string = "MIT-MAGIC-COOKIE-1";
-    mythic_x11_wr16(&req[0], 6, 18);
-    mythic_x11_wr16(&req[0], 8, 16);
-
-    for k: int64 in 0..18 {
-      req[12 + k] = mname.chars[k];
-    }
-
-    for k: int64 in 0..16 {
-      req[32 + k] = cookie[k];
-    }
-
-    rlen = 48;
-  }
-
-  mythic_x11_write_all(x11, &req[0], rlen);
+// reads the answer into x11->setup
+fn read_setup(x11: MythicX11*) -> bool {
   var head: uint8[8];
 
   if (!mythic_x11_read_exact(x11, &head[0], 8)) {
-    mythic_x11_err_str("X server closed the connection during setup");
-
-    return false;
+    return fail("X server closed the connection during setup");
   }
 
   var extra: int64 = mythic_x11_rd16(&head[0], 6) * 4;
-  var setup: uint8* = (uint8*)mythic_malloc(8 + extra);
+  x11->setup = (uint8*)mythic_malloc(8 + extra);
+  memcpy((rawptr)x11->setup, (rawptr)&head[0], 8);
 
-  for k: int64 in 0..8 {
-    setup[k] = head[k];
+  if (!mythic_x11_read_exact(x11, x11->setup + 8, extra)) {
+    return fail("X server closed the connection during setup");
   }
 
-  if (!mythic_x11_read_exact(x11, &setup[8], extra)) {
-    mythic_x11_err_str("X server closed the connection during setup");
+  return true;
+}
 
-    return false;
+fn tell_refusal(setup: uint8*, had_cookie: bool) {
+  print_err("MythicUI: X server refused the connection: ");
+  syscall(1, 2, setup + 8, mythic_x11_rd8(setup, 1));
+
+  if (!had_cookie) {
+    print_err(" (no MIT-MAGIC-COOKIE-1 found in $XAUTHORITY or ~/.Xauthority)");
   }
 
-  x11->setup = setup;
+  print_err("\n");
+}
 
-  if (head[0] != (uint8)1) {
-    var rl: int64 = mythic_x11_rd8(setup, 1);
-    print_err("MythicUI: X server refused the connection: ");
-    syscall(1, 2, &setup[8], rl);
+// whether pixels of the root's depth take 32 bits
+fn has_wide_pixels(setup: uint8*, formats: int64, depth: int64) -> bool {
+  for i: int64 in 0..mythic_x11_rd8(setup, 29) {
+    var format: int64 = formats + i * 8;
 
-    if (!have_cookie) {
-      print_err(" (no MIT-MAGIC-COOKIE-1 found in $XAUTHORITY or ~/.Xauthority)");
+    if (mythic_x11_rd8(setup, format) == depth && mythic_x11_rd8(setup, format + 1) == 32) {
+      return true;
     }
-
-    print_err("\n");
-
-    return false;
   }
 
+  return false;
+}
+
+fn is_true_color(setup: uint8*, visual: int64) -> bool {
+  return mythic_x11_rd8(setup, visual + 4) == 4 && mythic_x11_rd32(setup, visual + 8) == 0xFF0000
+      && mythic_x11_rd32(setup, visual + 12) == 0xFF00
+      && mythic_x11_rd32(setup, visual + 16) == 0xFF;
+}
+
+// whether the root's visual is TrueColor with red, green and blue in the bytes we write
+fn has_our_colors(x11: MythicX11*, screen: int64) -> bool {
+  var at: int64 = screen + 40;
+  var found: bool = false;
+
+  for i: int64 in 0..mythic_x11_rd8(x11->setup, screen + 39) {
+    var depth: int64 = mythic_x11_rd8(x11->setup, at);
+    var visuals: int64 = mythic_x11_rd16(x11->setup, at + 2);
+    at = at + 8;
+
+    for j: int64 in 0..visuals {
+      if (mythic_x11_rd32(x11->setup, at) == x11->visual && depth == x11->depth) {
+        found = is_true_color(x11->setup, at);
+      }
+
+      at = at + 24;
+    }
+  }
+
+  return found;
+}
+
+fn use_setup(x11: MythicX11*) -> bool {
+  var setup: uint8* = x11->setup;
   x11->id_base = mythic_x11_rd32(setup, 12);
   x11->id_mask = mythic_x11_rd32(setup, 16);
   x11->max_req = mythic_x11_rd16(setup, 26);
@@ -425,56 +466,46 @@ fn handshake(x11: MythicX11*) -> bool {
   x11->max_kc = mythic_x11_rd8(setup, 35);
 
   if (mythic_x11_rd8(setup, 30) != 0) {
-    mythic_x11_err_str("X server image byte order is MSB-first; unsupported");
-
-    return false;
+    return fail("X server image byte order is MSB-first; unsupported");
   }
 
-  var nformats: int64 = mythic_x11_rd8(setup, 29);
-  var fo: int64 = 40 + mythic_x11_pad4(mythic_x11_rd16(setup, 24));
-  var off: int64 = fo + nformats * 8;
-  x11->root = mythic_x11_rd32(setup, off);
-  x11->visual = mythic_x11_rd32(setup, off + 32);
-  x11->depth = mythic_x11_rd8(setup, off + 38);
-  var bpp_ok: bool = false;
+  var formats: int64 = 40 + mythic_x11_pad4(mythic_x11_rd16(setup, 24));
+  var screen: int64 = formats + mythic_x11_rd8(setup, 29) * 8;
+  x11->root = mythic_x11_rd32(setup, screen);
+  x11->visual = mythic_x11_rd32(setup, screen + 32);
+  x11->depth = mythic_x11_rd8(setup, screen + 38);
+  var deep: bool = x11->depth == 24 || x11->depth == 32;
 
-  for k: int64 in 0..nformats {
-    if (mythic_x11_rd8(setup, fo + k * 8) == x11->depth
-        && mythic_x11_rd8(setup, fo + k * 8 + 1) == 32) {
-      bpp_ok = true;
-    }
-  }
-
-  var vis_ok: bool = false;
-  var ndepths: int64 = mythic_x11_rd8(setup, off + 39);
-  var screen: int64 = off + 40;
-
-  for k: int64 in 0..ndepths {
-    var dd: int64 = mythic_x11_rd8(setup, screen);
-    var nv: int64 = mythic_x11_rd16(setup, screen + 2);
-    var visual: int64 = screen + 8;
-
-    for j: int64 in 0..nv {
-      if (mythic_x11_rd32(setup, visual) == x11->visual && dd == x11->depth) {
-        var masks: bool = mythic_x11_rd32(setup, visual + 8) == 0xFF0000
-            && mythic_x11_rd32(setup, visual + 12) == 0xFF00
-            && mythic_x11_rd32(setup, visual + 16) == 0xFF;
-        vis_ok = mythic_x11_rd8(setup, visual + 4) == 4 && masks;
-      }
-
-      visual = visual + 24;
-    }
-
-    screen = visual;
-  }
-
-  if (!bpp_ok || !vis_ok || (x11->depth != 24 && x11->depth != 32)) {
-    mythic_x11_err_str("X server default visual is not 24/32-bit TrueColor with 32 bpp pixels");
-
-    return false;
+  if (!deep || !has_wide_pixels(setup, formats, x11->depth) || !has_our_colors(x11, screen)) {
+    return fail("X server default visual is not 24/32-bit TrueColor with 32 bpp pixels");
   }
 
   return true;
+}
+
+fn handshake(x11: MythicX11*) -> bool {
+  var number: uint8[16];
+  var digits: int64 = read_display(&number[0]);
+
+  if (digits == 0 || !connect_display(x11, &number[0], digits)) {
+    return false;
+  }
+
+  var cookie: uint8[16];
+  var has_cookie: bool = find_cookie(&number[0], digits, &cookie[0]);
+  send_greeting(x11, if (has_cookie) &cookie[0] else (uint8*)0);
+
+  if (!read_setup(x11)) {
+    return false;
+  }
+
+  if (mythic_x11_rd8(x11->setup, 0) != 1) {
+    tell_refusal(x11->setup, has_cookie);
+
+    return false;
+  }
+
+  return use_setup(x11);
 }
 
 /// connects x11, which holds nothing but zeros and callbacks. call shut in any case

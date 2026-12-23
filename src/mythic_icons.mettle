@@ -118,8 +118,88 @@ fn chevron(pen: IconPen*, quarter: int32) {
   stroke(pen, false, 0.0);
 }
 
-/// the 16 box maps onto r.w in logical px. draw in [0, 1] draws the check or dash on,
-/// 1 complete.
+// the marks of a checkbox, which are drawn on up to a share of their length
+fn draw_mark(pen: IconPen*, icon: int32, draw: float32) {
+  var check: bool = icon == MYTHIC_ICON_CHECK;
+  var length: float32 = if (check) MYTHIC_ICON_CHECK_LEN else 7.0;
+  pen->width = 2.0;
+
+  if (check) {
+    pt(pen, 4.0, 8.5);
+    pt(pen, 6.75, 11.25);
+    pt(pen, 12.0, 5.25);
+  } else {
+    pt(pen, 4.5, 8.0);
+    pt(pen, 11.5, 8.0);
+  }
+
+  stroke(pen, false, if (draw < 1.0) length * pen->k * draw else 0.0);
+}
+
+fn draw_warning(pen: IconPen*) {
+  pt(pen, 8.0, 2.5);
+  pt(pen, 14.0, 13.0);
+  pt(pen, 2.0, 13.0);
+  stroke(pen, true, 0.0);
+  line(pen, 8.0, 6.5, 8.0, 9.25);
+  dot(pen, 8.0, 11.25, 0.9);
+}
+
+fn draw_arrow(pen: IconPen*) {
+  line(pen, 3.5, 8.0, 12.5, 8.0);
+  pt(pen, 8.5, 4.0);
+  pt(pen, 12.5, 8.0);
+  pt(pen, 8.5, 12.0);
+  stroke(pen, false, 0.0);
+}
+
+fn draw_folder(pen: IconPen*) {
+  pt(pen, 2.25, 12.75);
+  pt(pen, 2.25, 3.5);
+  pt(pen, 6.25, 3.5);
+  pt(pen, 7.75, 5.25);
+  pt(pen, 13.75, 5.25);
+  pt(pen, 13.75, 12.75);
+  stroke(pen, true, 0.0);
+}
+
+fn draw_file(pen: IconPen*) {
+  pt(pen, 3.75, 13.75);
+  pt(pen, 3.75, 2.25);
+  pt(pen, 9.0, 2.25);
+  pt(pen, 12.25, 5.5);
+  pt(pen, 12.25, 13.75);
+  stroke(pen, true, 0.0);
+  pt(pen, 9.0, 2.25);
+  pt(pen, 9.0, 5.5);
+  pt(pen, 12.25, 5.5);
+  stroke(pen, false, 0.0);
+}
+
+// icons made of whole lines, on a 16 x 16 grid
+fn draw_signs(pen: IconPen*, icon: int32) {
+  if (icon == MYTHIC_ICON_CLOSE) {
+    line(pen, 4.5, 4.5, 11.5, 11.5);
+    line(pen, 11.5, 4.5, 4.5, 11.5);
+  } else if (icon == MYTHIC_ICON_PLUS) {
+    line(pen, 8.0, 3.5, 8.0, 12.5);
+    line(pen, 3.5, 8.0, 12.5, 8.0);
+  } else if (icon == MYTHIC_ICON_MINUS) {
+    line(pen, 3.5, 8.0, 12.5, 8.0);
+  } else if (icon == MYTHIC_ICON_SEARCH) {
+    circle(pen, 7.0, 7.0, 4.25);
+    line(pen, 10.25, 10.25, 13.0, 13.0);
+  } else if (icon == MYTHIC_ICON_INFO) {
+    circle(pen, 8.0, 8.0, 6.25);
+    line(pen, 8.0, 7.25, 8.0, 11.0);
+    dot(pen, 8.0, 5.25, 0.9);
+  } else if (icon == MYTHIC_ICON_MENU) {
+    line(pen, 3.0, 4.5, 13.0, 4.5);
+    line(pen, 3.0, 8.0, 13.0, 8.0);
+    line(pen, 3.0, 11.5, 13.0, 11.5);
+  }
+}
+
 export fn mythic_paint_icon(
   painter: MythicPainter*,
   icon: int32,
@@ -139,29 +219,9 @@ export fn mythic_paint_icon(
   pen.color = color;
   pen.width = 1.5;
   pen.n = 0;
-  var dl: float32 = 0.0;
 
-  if (icon == MYTHIC_ICON_CHECK) {
-    pen.width = 2.0;
-
-    if (draw < 1.0) {
-      dl = MYTHIC_ICON_CHECK_LEN * pen.k * draw;
-    }
-
-    pt(&pen, 4.0, 8.5);
-    pt(&pen, 6.75, 11.25);
-    pt(&pen, 12.0, 5.25);
-    stroke(&pen, false, dl);
-  } else if (icon == MYTHIC_ICON_INDETERMINATE) {
-    pen.width = 2.0;
-
-    if (draw < 1.0) {
-      dl = 7.0 * pen.k * draw;
-    }
-
-    pt(&pen, 4.5, 8.0);
-    pt(&pen, 11.5, 8.0);
-    stroke(&pen, false, dl);
+  if (icon == MYTHIC_ICON_CHECK || icon == MYTHIC_ICON_INDETERMINATE) {
+    draw_mark(&pen, icon, draw);
   } else if (icon == MYTHIC_ICON_CHEVRON_DOWN) {
     chevron(&pen, 0);
   } else if (icon == MYTHIC_ICON_CHEVRON_LEFT) {
@@ -170,57 +230,16 @@ export fn mythic_paint_icon(
     chevron(&pen, 2);
   } else if (icon == MYTHIC_ICON_CHEVRON_RIGHT) {
     chevron(&pen, 3);
-  } else if (icon == MYTHIC_ICON_CLOSE) {
-    line(&pen, 4.5, 4.5, 11.5, 11.5);
-    line(&pen, 11.5, 4.5, 4.5, 11.5);
-  } else if (icon == MYTHIC_ICON_PLUS) {
-    line(&pen, 8.0, 3.5, 8.0, 12.5);
-    line(&pen, 3.5, 8.0, 12.5, 8.0);
-  } else if (icon == MYTHIC_ICON_MINUS) {
-    line(&pen, 3.5, 8.0, 12.5, 8.0);
-  } else if (icon == MYTHIC_ICON_SEARCH) {
-    circle(&pen, 7.0, 7.0, 4.25);
-    line(&pen, 10.25, 10.25, 13.0, 13.0);
-  } else if (icon == MYTHIC_ICON_INFO) {
-    circle(&pen, 8.0, 8.0, 6.25);
-    line(&pen, 8.0, 7.25, 8.0, 11.0);
-    dot(&pen, 8.0, 5.25, 0.9);
   } else if (icon == MYTHIC_ICON_WARNING) {
-    pt(&pen, 8.0, 2.5);
-    pt(&pen, 14.0, 13.0);
-    pt(&pen, 2.0, 13.0);
-    stroke(&pen, true, 0.0);
-    line(&pen, 8.0, 6.5, 8.0, 9.25);
-    dot(&pen, 8.0, 11.25, 0.9);
+    draw_warning(&pen);
   } else if (icon == MYTHIC_ICON_ARROW_RIGHT) {
-    line(&pen, 3.5, 8.0, 12.5, 8.0);
-    pt(&pen, 8.5, 4.0);
-    pt(&pen, 12.5, 8.0);
-    pt(&pen, 8.5, 12.0);
-    stroke(&pen, false, 0.0);
-  } else if (icon == MYTHIC_ICON_MENU) {
-    line(&pen, 3.0, 4.5, 13.0, 4.5);
-    line(&pen, 3.0, 8.0, 13.0, 8.0);
-    line(&pen, 3.0, 11.5, 13.0, 11.5);
+    draw_arrow(&pen);
   } else if (icon == MYTHIC_ICON_FOLDER) {
-    pt(&pen, 2.25, 12.75);
-    pt(&pen, 2.25, 3.5);
-    pt(&pen, 6.25, 3.5);
-    pt(&pen, 7.75, 5.25);
-    pt(&pen, 13.75, 5.25);
-    pt(&pen, 13.75, 12.75);
-    stroke(&pen, true, 0.0);
+    draw_folder(&pen);
   } else if (icon == MYTHIC_ICON_FILE) {
-    pt(&pen, 3.75, 13.75);
-    pt(&pen, 3.75, 2.25);
-    pt(&pen, 9.0, 2.25);
-    pt(&pen, 12.25, 5.5);
-    pt(&pen, 12.25, 13.75);
-    stroke(&pen, true, 0.0);
-    pt(&pen, 9.0, 2.25);
-    pt(&pen, 9.0, 5.5);
-    pt(&pen, 12.25, 5.5);
-    stroke(&pen, false, 0.0);
+    draw_file(&pen);
+  } else {
+    draw_signs(&pen, icon);
   }
 }
 

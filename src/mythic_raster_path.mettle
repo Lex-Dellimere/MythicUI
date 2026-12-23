@@ -158,153 +158,84 @@ fn acc_upright(accum: MythicAccum*, at: float32, y0: float32, y1: float32) {
   }
 }
 
+fn clamp_to(value: float32, most: float32) -> float32 {
+  return if (value < 0.0) 0.0 else if (value > most) most else value;
+}
+
+fn ceili(value: float32) -> int32 {
+  var whole: int32 = floori(value);
+
+  return if ((float32)whole < value) whole + 1 else whole;
+}
+
+// spreads the change of one row over the columns that a line from left to right crosses in it.
+// each column gets the area right of the line, and the rest goes to the next one
+fn spread_change(row: float32*, left: float32, right: float32, change: float32) {
+  var first: int32 = floori(left);
+  var end: int32 = ceili(right);
+  var from: float32 = left - (float32)first;
+
+  if (end <= first + 1) {
+    var middle: float32 = 0.5 * (left + right) - (float32)first;
+    row[first] += change - change * middle;
+    row[first + 1] += change * middle;
+
+    return;
+  }
+
+  var slope: float32 = 1.0 / (right - left);
+  var into_last: float32 = right - (float32)end + 1.0;
+  var first_area: float32 = 0.5 * slope * (1.0 - from) * (1.0 - from);
+  var last_area: float32 = 0.5 * slope * into_last * into_last;
+  row[first] += change * first_area;
+
+  if (end == first + 2) {
+    row[first + 1] += change * (1.0 - first_area - last_area);
+  } else {
+    var second_area: float32 = slope * (1.5 - from);
+    row[first + 1] += change * (second_area - first_area);
+
+    for column: int32 in first + 2..end - 1 {
+      row[column] += change * slope;
+    }
+
+    var before_last: float32 = second_area + (float32)(end - first - 3) * slope;
+    row[end - 1] += change * (1.0 - before_last - last_area);
+  }
+
+  row[end] += change * last_area;
+}
+
 fn acc_piece(accum: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
   if (y0 == y1) {
     return;
   }
 
-  var dir: float32 = 1.0;
-  var ax: float32 = x0;
-  var ay: float32 = y0;
-  var bx: float32 = x1;
-  var by: float32 = y1;
+  var falls: bool = y0 < y1;
+  var most: float32 = (float32)accum->w;
+  var top_x: float32 = clamp_to(if (falls) x0 else x1, most);
+  var bottom_x: float32 = clamp_to(if (falls) x1 else x0, most);
+  var top: float32 = if (falls) y0 else y1;
+  var bottom: float32 = if (falls) y1 else y0;
+  var direction: float32 = if (falls) 1.0 else -1.0;
+  var slope: float32 = (bottom_x - top_x) / (bottom - top);
+  var across: float32 = if (top < 0.0) top_x - top * slope else top_x;
+  var from: int32 = if (top < 0.0) 0 else floori(top);
 
-  if (y0 > y1) {
-    dir = -1.0;
-    ax = x1;
-    ay = y1;
-    bx = x0;
-    by = y0;
-  }
-
-  var maxx: float32 = (float32)accum->w;
-
-  if (ax < 0.0) {
-    ax = 0.0;
-  }
-
-  if (bx < 0.0) {
-    bx = 0.0;
-  }
-
-  if (ax > maxx) {
-    ax = maxx;
-  }
-
-  if (bx > maxx) {
-    bx = maxx;
-  }
-
-  var dxdy: float32 = (bx - ax) / (by - ay);
-  var across: float32 = ax;
-  var ystart: int32 = floori(ay);
-
-  if (ay < 0.0) {
-    across = across - ay * dxdy;
-    ystart = 0;
-  }
-
-  var yend: int32 = floori(by);
-
-  if ((float32)yend < by) {
-    yend = yend + 1;
-  }
-
-  if (yend > accum->h) {
-    yend = accum->h;
-  }
-
-  var stride: int32 = accum->stride;
-  var acc: float32* = accum->acc;
-  var row: int32 = ystart;
-
-  while (row < yend) {
-    var ls: int64 = (int64)row * (int64)stride;
-    var fy: float32 = (float32)row;
-    var top: float32 = fy;
-
-    if (ay > top) {
-      top = ay;
-    }
-
-    var bot: float32 = fy + 1.0;
-
-    if (by < bot) {
-      bot = by;
-    }
-
-    var dy: float32 = bot - top;
-    var xnext: float32 = across + dxdy * dy;
+  for line: int32 in from..mythic_mini(ceili(bottom), accum->h) {
+    var height: float32 =
+        mythic_minf(bottom, (float32)line + 1.0) - mythic_maxf(top, (float32)line);
 
     // the ends are in [0, w], but a step can round to about -1e-7 and index acc[-1]
-    if (across < 0.0) {
-      across = 0.0;
-    }
-
-    if (across > maxx) {
-      across = maxx;
-    }
-
-    if (xnext < 0.0) {
-      xnext = 0.0;
-    }
-
-    if (xnext > maxx) {
-      xnext = maxx;
-    }
-
-    var change: float32 = dy * dir;
-    var xa: float32 = across;
-    var xb: float32 = xnext;
-
-    if (xa > xb) {
-      xa = xnext;
-      xb = across;
-    }
-
-    var xaf: float32 = (float32)floori(xa);
-    var xai: int32 = (int32)xaf;
-    var xbi: int32 = floori(xb);
-
-    if ((float32)xbi < xb) {
-      xbi = xbi + 1;
-    }
-
-    var xbc: float32 = (float32)xbi;
-
-    if (xbi <= xai + 1) {
-      var xmf: float32 = 0.5 * (across + xnext) - xaf;
-      acc[ls + (int64)xai] += change - change * xmf;
-      acc[ls + (int64)xai + 1] += change * xmf;
-    } else {
-      var slope: float32 = 1.0 / (xb - xa);
-      var x0f: float32 = xa - xaf;
-      var a0: float32 = 0.5 * slope * (1.0 - x0f) * (1.0 - x0f);
-      var x1f: float32 = xb - xbc + 1.0;
-      var am: float32 = 0.5 * slope * x1f * x1f;
-      acc[ls + (int64)xai] += change * a0;
-
-      if (xbi == xai + 2) {
-        acc[ls + (int64)xai + 1] += change * (1.0 - a0 - am);
-      } else {
-        var a1: float32 = slope * (1.5 - x0f);
-        acc[ls + (int64)xai + 1] += change * (a1 - a0);
-        var xi: int32 = xai + 2;
-
-        while (xi < xbi - 1) {
-          acc[ls + (int64)xi] += change * slope;
-          xi = xi + 1;
-        }
-
-        var a2: float32 = a1 + (float32)(xbi - xai - 3) * slope;
-        acc[ls + (int64)xbi - 1] += change * (1.0 - a2 - am);
-      }
-
-      acc[ls + (int64)xbi] += change * am;
-    }
-
-    across = xnext;
-    row = row + 1;
+    var next: float32 = clamp_to(across + slope * height, most);
+    across = clamp_to(across, most);
+    spread_change(
+      accum->acc + (int64)line * (int64)accum->stride,
+      mythic_minf(across, next),
+      mythic_maxf(across, next),
+      height * direction
+    );
+    across = next;
   }
 }
 
