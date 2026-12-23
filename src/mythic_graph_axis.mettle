@@ -41,111 +41,181 @@ struct Text {
   n: int64;
 }
 
+fn power(tenfold_count: int32) -> float64 {
+  var product: float64 = 1.0;
 
-fn power(n: int32) -> float64 {
-  var p: float64 = 1.0;
-  for i: int32 in 0..(if (n < 0) -n else n) { p = p * 10.0; }
-  return if (n < 0) 1.0 / p else p;
+  for i: int32 in 0..(if (tenfold_count < 0) -tenfold_count else tenfold_count) {
+    product = product * 10.0;
+  }
+
+  return if (tenfold_count < 0) 1.0 / product else product;
 }
 
 /// smallest 1, 2 or 5 times a power of ten that is at least raw
 export fn mythic_graph_round_step(raw: float64) -> MythicGraphStep {
   var want: float64 = raw * (1.0 - SLACK);
-  var n: int32 = 0;
-  while (n < 300 && power(n) < want) { n = n + 1; }
-  while (n > -300 && power(n - 1) >= want) { n = n - 1; }
-  var s: MythicGraphStep = { size: power(n), decimals: mythic_maxi(0, -n) };
-  var below: MythicGraphStep = { size: power(n - 1), decimals: mythic_maxi(0, 1 - n) };
-  if (below.size * 5.0 >= want) {
-    s.size = below.size * (if (below.size * 2.0 >= want) 2.0 else 5.0);
-    s.decimals = below.decimals;
+  var count: int32 = 0;
+
+  while (count < 300 && power(count) < want) {
+    count = count + 1;
   }
-  return s;
+
+  while (count > -300 && power(count - 1) >= want) {
+    count = count - 1;
+  }
+
+  var step: MythicGraphStep = { size: power(count), decimals: mythic_maxi(0, -count) };
+  var below: MythicGraphStep = { size: power(count - 1), decimals: mythic_maxi(0, 1 - count) };
+
+  if (below.size * 5.0 >= want) {
+    step.size = below.size * (if (below.size * 2.0 >= want) 2.0 else 5.0);
+    step.decimals = below.decimals;
+  }
+
+  return step;
 }
 
 /// round_step for seconds, with quarters of minutes and hours above ten
 export fn mythic_graph_clock_step(raw: float64) -> MythicGraphStep {
-  if (raw <= 0.5) { return mythic_graph_round_step(raw); }
+  if (raw <= 0.5) {
+    return mythic_graph_round_step(raw);
+  }
+
   for i: int32 in 0..13 {
     if (CLOCK[i] >= raw * (1.0 - SLACK)) {
-      var s: MythicGraphStep = { size: CLOCK[i] };
-      return s;
+      var step: MythicGraphStep = { size: CLOCK[i] };
+
+      return step;
     }
   }
+
   var hours: MythicGraphStep = mythic_graph_round_step(raw / 3600.0);
   hours.size = hours.size * 3600.0;
+
   return hours;
 }
 
-/// digits after the point that tell values q apart
-export fn mythic_graph_decimals_for(q: float64) -> int32 {
-  var d: int32 = 0;
-  while (d < MOST_DECIMALS && power(-d) > q * (1.0 + SLACK)) { d = d + 1; }
-  return d;
+/// digits after the point that tell values `scaled` apart
+export fn mythic_graph_decimals_for(scaled: float64) -> int32 {
+  var decimals: int32 = 0;
+
+  while (decimals < MOST_DECIMALS && power(-decimals) > scaled * (1.0 + SLACK)) {
+    decimals = decimals + 1;
+  }
+
+  return decimals;
 }
 
 fn unit(div: float64, name: string) -> MythicGraphUnit {
-  var u: MythicGraphUnit = { div: div };
-  if (div == 0.0) { u.div = 1.0; }
-  u.name = name;
-  return u;
+  var unit: MythicGraphUnit = { div: div };
+
+  if (div == 0.0) {
+    unit.div = 1.0;
+  }
+
+  unit.name = name;
+
+  return unit;
 }
 
 fn bytes_unit(most: float64) -> MythicGraphUnit {
-  if (most < 1000.0) { return unit(1.0, "B"); }
-  if (most < 1024000.0) { return unit(1024.0, "KB"); }
-  if (most < 1048576000.0) { return unit(1048576.0, "MB"); }
-  if (most < 1073741824000.0) { return unit(1073741824.0, "GB"); }
+  if (most < 1000.0) {
+    return unit(1.0, "B");
+  }
+
+  if (most < 1024000.0) {
+    return unit(1024.0, "KB");
+  }
+
+  if (most < 1048576000.0) {
+    return unit(1048576.0, "MB");
+  }
+
+  if (most < 1073741824000.0) {
+    return unit(1073741824.0, "GB");
+  }
+
   return unit(1099511627776.0, "TB");
 }
 
 fn seconds_unit(most: float64) -> MythicGraphUnit {
   if (most >= 60.0) {
-    var u: MythicGraphUnit = unit(1.0, "");
-    u.clock = true;
-    return u;
+    var chosen: MythicGraphUnit = unit(1.0, "");
+    chosen.clock = true;
+
+    return chosen;
   }
-  if (most >= 1.0 || most <= 0.0) { return unit(1.0, "s"); }
-  if (most >= 1e-3) { return unit(1e-3, "ms"); }
-  if (most >= 1e-6) { return unit(1e-6, "µs"); }
+
+  if (most >= 1.0 || most <= 0.0) {
+    return unit(1.0, "s");
+  }
+
+  if (most >= 1e-3) {
+    return unit(1e-3, "ms");
+  }
+
+  if (most >= 1e-6) {
+    return unit(1e-6, "µs");
+  }
+
   return unit(1e-9, "ns");
 }
 
 fn number_unit(most: float64) -> MythicGraphUnit {
-  var u: MythicGraphUnit = unit(1.0, "");
-  if (most < 100000.0) { return u; }
-  u.div = 1000.0;
-  u.tail = "k";
+  var chosen: MythicGraphUnit = unit(1.0, "");
+
+  if (most < 100000.0) {
+    return chosen;
+  }
+
+  chosen.div = 1000.0;
+  chosen.tail = "k";
+
   if (most >= 1e6) {
-    u.div = 1e6;
-    u.tail = "M";
+    chosen.div = 1e6;
+    chosen.tail = "M";
   }
+
   if (most >= 1e9) {
-    u.div = 1e9;
-    u.tail = "G";
+    chosen.div = 1e9;
+    chosen.tail = "G";
   }
+
   if (most >= 1e12) {
-    u.div = 1e12;
-    u.tail = "T";
+    chosen.div = 1e12;
+    chosen.tail = "T";
   }
-  return u;
+
+  return chosen;
 }
 
 /// the unit for values up to most
 export fn mythic_graph_unit_for(kind: int32, most: float64) -> MythicGraphUnit {
-  if (kind == MYTHIC_GRAPH_BYTES) { return bytes_unit(most); }
-  if (kind == MYTHIC_GRAPH_SECONDS) { return seconds_unit(most); }
+  if (kind == MYTHIC_GRAPH_BYTES) {
+    return bytes_unit(most);
+  }
+
+  if (kind == MYTHIC_GRAPH_SECONDS) {
+    return seconds_unit(most);
+  }
+
   return number_unit(most);
 }
 
-fn step_in(u: MythicGraphUnit*, raw: float64, whole: bool) -> MythicGraphStep {
-  if (u->clock) { return mythic_graph_clock_step(raw); }
-  return mythic_graph_round_step(if (whole && u->div == 1.0) mythic_max64(raw, 1.0) else raw);
+fn step_in(unit: MythicGraphUnit*, raw: float64, whole: bool) -> MythicGraphStep {
+  if (unit->clock) {
+    return mythic_graph_clock_step(raw);
+  }
+
+  return mythic_graph_round_step(if (whole && unit->div == 1.0) mythic_max64(raw, 1.0) else raw);
 }
 
-/// how many steps a vertical axis of h logical px has room for
-export fn mythic_graph_steps_in(h: float32) -> int32 {
-  return mythic_maxi(if (h < 32.0) 1 else 2, (int32)(h / mythic_maxf(24.0, h / 6.0)));
+/// how many steps a vertical axis `height` logical px high has room for
+export fn mythic_graph_steps_in(height: float32) -> int32 {
+  return mythic_maxi(
+    if (height < 32.0) 1 else 2,
+    (int32)(height / mythic_maxf(24.0, height / 6.0))
+  );
 }
 
 /// the ticks inside lo to hi, at most `most` steps
@@ -156,40 +226,51 @@ export fn mythic_graph_ticks(
   most: int32,
   whole: bool
 ) -> MythicGraphTicks {
-  var t: MythicGraphTicks;
-  t.unit = mythic_graph_unit_for(kind, mythic_max64(mythic_abs64(lo), mythic_abs64(hi)));
-  var s: MythicGraphStep = step_in(&t.unit, (hi - lo) / t.unit.div / (float64)most, whole);
-  t.size = s.size * t.unit.div;
-  t.decimals = s.decimals;
-  t.first = -mythic_ifloor64(1e-6 - lo / t.size);
-  t.n = (int32)(mythic_ifloor64(hi / t.size + 1e-6) - t.first) + 1;
-  return t;
+  var ticks: MythicGraphTicks;
+  ticks.unit = mythic_graph_unit_for(kind, mythic_max64(mythic_abs64(lo), mythic_abs64(hi)));
+  var step: MythicGraphStep = step_in(
+    &ticks.unit,
+    (hi - lo) / ticks.unit.div / (float64)most,
+    whole
+  );
+  ticks.size = step.size * ticks.unit.div;
+  ticks.decimals = step.decimals;
+  ticks.first = -mythic_ifloor64(1e-6 - lo / ticks.size);
+  ticks.n = (int32)(mythic_ifloor64(hi / ticks.size + 1e-6) - ticks.first) + 1;
+
+  return ticks;
 }
 
-export fn mythic_graph_tick_at(t: MythicGraphTicks*, i: int32) -> float64 {
-  return (float64)(t->first + (int64)i) * t->size;
+export fn mythic_graph_tick_at(ticks: MythicGraphTicks*, tick_index: int32) -> float64 {
+  return (float64)(ticks->first + (int64)tick_index) * ticks->size;
 }
 
 fn round_in(
-  u: MythicGraphUnit*,
+  unit: MythicGraphUnit*,
   lo: float64,
   hi: float64,
   most: int32,
   whole: bool
 ) -> MythicGraphRange {
-  var raw: float64 = (hi - lo) / u->div / (float64)most;
-  var r: MythicGraphRange;
+  var raw: float64 = (hi - lo) / unit->div / (float64)most;
+  var range: MythicGraphRange;
+
   for i: int32 in 0..8 {
-    var s: MythicGraphStep = step_in(u, raw, whole);
-    var size: float64 = s.size * u->div;
-    var a: int64 = mythic_ifloor64(lo / size + SLACK);
-    var b: int64 = -mythic_ifloor64(SLACK - hi / size);
-    r.lo = (float64)a * size;
-    r.hi = (float64)b * size;
-    if (b - a <= (int64)mythic_maxi(most, 2)) { break; }
-    raw = s.size * 1.01;
+    var step: MythicGraphStep = step_in(unit, raw, whole);
+    var size: float64 = step.size * unit->div;
+    var lowest: int64 = mythic_ifloor64(lo / size + SLACK);
+    var highest: int64 = -mythic_ifloor64(SLACK - hi / size);
+    range.lo = (float64)lowest * size;
+    range.hi = (float64)highest * size;
+
+    if (highest - lowest <= (int64)mythic_maxi(most, 2)) {
+      break;
+    }
+
+    raw = step.size * 1.01;
   }
-  return r;
+
+  return range;
 }
 
 /// the smallest range from tick to tick around lo to hi, in at most `most` steps, or two because
@@ -201,163 +282,217 @@ export fn mythic_graph_round_out(
   most: int32,
   whole: bool
 ) -> MythicGraphRange {
-  var a: float64 = lo;
-  var b: float64 = hi;
-  var big: float64 = mythic_max64(mythic_abs64(a), mythic_abs64(b));
-  if (b - a <= big * SLACK) {
-    a = a - big * 0.05;
-    b = if (big == 0.0) 1.0 else b + big * 0.05;
+  var lowest: float64 = lo;
+  var highest: float64 = hi;
+  var big: float64 = mythic_max64(mythic_abs64(lowest), mythic_abs64(highest));
+
+  if (highest - lowest <= big * SLACK) {
+    lowest = lowest - big * 0.05;
+    highest = if (big == 0.0) 1.0 else highest + big * 0.05;
   }
-  big = mythic_max64(mythic_abs64(a), mythic_abs64(b));
-  var u: MythicGraphUnit = mythic_graph_unit_for(kind, big);
-  var r: MythicGraphRange = round_in(&u, a, b, most, whole);
-  big = mythic_max64(mythic_abs64(r.lo), mythic_abs64(r.hi));
+
+  big = mythic_max64(mythic_abs64(lowest), mythic_abs64(highest));
+  var unit: MythicGraphUnit = mythic_graph_unit_for(kind, big);
+  var range: MythicGraphRange = round_in(&unit, lowest, highest, most, whole);
+  big = mythic_max64(mythic_abs64(range.lo), mythic_abs64(range.hi));
   var next: MythicGraphUnit = mythic_graph_unit_for(kind, big);
-  if (next.div != u.div || next.clock != u.clock) { r = round_in(&next, a, b, most, whole); }
-  return r;
+
+  if (next.div != unit.div || next.clock != unit.clock) {
+    range = round_in(&next, lowest, highest, most, whole);
+  }
+
+  return range;
 }
 
-fn text_new(a: MythicArena*, room: int64) -> Text {
-  var t: Text;
-  t.p = (uint8*)mythic_arena_alloc(a, room);
-  return t;
+fn text_new(arena: MythicArena*, room: int64) -> Text {
+  var text: Text;
+  text.p = (uint8*)mythic_arena_alloc(arena, room);
+
+  return text;
 }
 
-fn put(t: Text*, c: int32) {
-  t->p[t->n] = (uint8)c;
-  t->n = t->n + 1;
+fn put(writer: Text*, added_byte: int32) {
+  writer->p[writer->n] = (uint8)added_byte;
+  writer->n = writer->n + 1;
 }
 
-fn put_all(t: Text*, s: string) {
-  for i: int64 in 0..s.length { put(t, (int32)(uint8)s[i]); }
+fn put_all(writer: Text*, text: string) {
+  for i: int64 in 0..text.length {
+    put(writer, (int32)(uint8)text[i]);
+  }
 }
 
-fn done(t: Text*) -> string {
-  t->p[t->n] = (uint8)0;
-  return mythic_str_view(t->p, t->n);
+fn done(writer: Text*) -> string {
+  writer->p[writer->n] = (uint8)0;
+
+  return mythic_str_view(writer->p, writer->n);
 }
 
-// v in at least `least` digits, with commas from 10,000 on
-fn put_whole(t: Text*, v: int64, least: int32) {
+// whole_number in at least `least` digits, with commas from 10,000 on
+fn put_whole(writer: Text*, whole_number: int64, least: int32) {
   var digits: uint8[24];
-  var n: int32 = 0;
-  var left: int64 = v;
-  while (left > 0 || n < least) {
-    digits[n] = (uint8)(48 + (int32)(left % 10));
+  var count: int32 = 0;
+  var left: int64 = whole_number;
+
+  while (left > 0 || count < least) {
+    digits[count] = (uint8)(48 + (int32)(left % 10));
     left = left / 10;
-    n = n + 1;
+    count = count + 1;
   }
-  for i: int32 in 0..n {
-    var place: int32 = n - 1 - i;
-    put(t, (int32)digits[place]);
-    if (n > 4 && place > 0 && place % 3 == 0) { put(t, 44); }
+
+  for i: int32 in 0..count {
+    var place: int32 = count - 1 - i;
+    put(writer, (int32)digits[place]);
+
+    if (count > 4 && place > 0 && place % 3 == 0) {
+      put(writer, 44);
+    }
   }
 }
 
-fn put_fraction(t: Text*, v: int64, digits: int32) {
-  if (digits <= 0) { return; }
-  put(t, 46);
-  put_whole_plain(t, v, digits);
-}
-
-fn put_whole_plain(t: Text*, v: int64, digits: int32) {
-  var left: int64 = v;
-  for i: int32 in 0..digits {
-    t->p[t->n + (int64)(digits - 1 - i)] = (uint8)(48 + (int32)(left % 10));
-    left = left / 10;
-  }
-  t->n = t->n + (int64)digits;
-}
-
-fn put_minus(t: Text*) { put_all(t, "−"); }
-
-fn put_huge(t: Text*, v: float64) {
-  var n: int32 = 0;
-  var left: float64 = v;
-  while (left >= 9.995) {
-    left = left / 10.0;
-    n = n + 1;
-  }
-  put_number(t, left, 2);
-  put(t, 101);
-  put_whole(t, (int64)n, 1);
-}
-
-fn put_number(t: Text*, v: float64, decimals: int32) {
-  var size: float64 = mythic_abs64(v);
-  if (size >= 9e15) {
-    if (v < 0.0) { put_minus(t); }
-    put_huge(t, size);
+fn put_fraction(writer: Text*, fraction_digits: int64, digits: int32) {
+  if (digits <= 0) {
     return;
   }
-  var d: int32 = decimals;
-  while (d > 0 && size * power(d) >= 9e15) { d = d - 1; }
-  var parts: int64 = (int64)power(d);
-  var all: int64 = mythic_ifloor64(size * power(d) + 0.5);
-  if (v < 0.0 && all > 0) { put_minus(t); }
-  put_whole(t, all / parts, 1);
-  put_fraction(t, all % parts, d);
+
+  put(writer, 46);
+  put_whole_plain(writer, fraction_digits, digits);
 }
 
-fn put_clock(t: Text*, v: float64, decimals: int32) {
-  var parts: int64 = (int64)power(decimals);
-  var all: int64 = mythic_ifloor64(mythic_abs64(v) * power(decimals) + 0.5);
-  var secs: int64 = all / parts;
-  if (v < 0.0 && all > 0) { put_minus(t); }
-  if (secs >= 3600) {
-    put_whole(t, secs / 3600, 1);
-    put(t, 58);
+fn put_whole_plain(writer: Text*, whole_number: int64, digits: int32) {
+  var left: int64 = whole_number;
+
+  for i: int32 in 0..digits {
+    writer->p[writer->n + (int64)(digits - 1 - i)] = (uint8)(48 + (int32)(left % 10));
+    left = left / 10;
   }
-  put_whole_plain(t, (secs / 60) % 60, if (secs >= 600) 2 else 1);
-  put(t, 58);
-  put_whole_plain(t, secs % 60, 2);
-  put_fraction(t, all % parts, decimals);
+
+  writer->n = writer->n + (int64)digits;
 }
 
-/// v in unit u without the unit's name
+fn put_minus(writer: Text*) {
+  put_all(writer, "−");
+}
+
+fn put_huge(writer: Text*, value: float64) {
+  var count: int32 = 0;
+  var left: float64 = value;
+
+  while (left >= 9.995) {
+    left = left / 10.0;
+    count = count + 1;
+  }
+
+  put_number(writer, left, 2);
+  put(writer, 101);
+  put_whole(writer, (int64)count, 1);
+}
+
+fn put_number(writer: Text*, value: float64, decimals: int32) {
+  var size: float64 = mythic_abs64(value);
+
+  if (size >= 9e15) {
+    if (value < 0.0) {
+      put_minus(writer);
+    }
+
+    put_huge(writer, size);
+
+    return;
+  }
+
+  var digits: int32 = decimals;
+
+  while (digits > 0 && size * power(digits) >= 9e15) {
+    digits = digits - 1;
+  }
+
+  var parts: int64 = (int64)power(digits);
+  var all: int64 = mythic_ifloor64(size * power(digits) + 0.5);
+
+  if (value < 0.0 && all > 0) {
+    put_minus(writer);
+  }
+
+  put_whole(writer, all / parts, 1);
+  put_fraction(writer, all % parts, digits);
+}
+
+fn put_clock(writer: Text*, value: float64, decimals: int32) {
+  var parts: int64 = (int64)power(decimals);
+  var all: int64 = mythic_ifloor64(mythic_abs64(value) * power(decimals) + 0.5);
+  var secs: int64 = all / parts;
+
+  if (value < 0.0 && all > 0) {
+    put_minus(writer);
+  }
+
+  if (secs >= 3600) {
+    put_whole(writer, secs / 3600, 1);
+    put(writer, 58);
+  }
+
+  put_whole_plain(writer, (secs / 60) % 60, if (secs >= 600) 2 else 1);
+  put(writer, 58);
+  put_whole_plain(writer, secs % 60, 2);
+  put_fraction(writer, all % parts, decimals);
+}
+
+/// value in `unit` without the unit's name
 export fn mythic_graph_number_text(
-  a: MythicArena*,
-  v: float64,
-  u: MythicGraphUnit*,
+  arena: MythicArena*,
+  value: float64,
+  unit: MythicGraphUnit*,
   decimals: int32
 ) -> string {
-  var t: Text = text_new(a, 64);
-  if (u->clock) {
-    put_clock(&t, v, decimals);
+  var text: Text = text_new(arena, 64);
+
+  if (unit->clock) {
+    put_clock(&text, value, decimals);
   } else {
-    put_number(&t, v / u->div, decimals);
-    put_all(&t, u->tail);
+    put_number(&text, value / unit->div, decimals);
+    put_all(&text, unit->tail);
   }
-  return done(&t);
+
+  return done(&text);
 }
 
 fn hugs(name: string) -> bool {
   return name.length > 0 && ((uint8)name[0] == (uint8)37 || name == "°");
 }
 
-/// v in unit u and with a name after it
+/// value in `unit` and with a name after it
 export fn mythic_graph_full_text(
-  a: MythicArena*,
-  v: float64,
-  u: MythicGraphUnit*,
+  arena: MythicArena*,
+  value: float64,
+  unit: MythicGraphUnit*,
   decimals: int32,
   name: string
 ) -> string {
-  var number: string = mythic_graph_number_text(a, v, u, decimals);
-  if (name.length == 0) { return number; }
-  var t: Text = text_new(a, number.length + name.length + 2);
-  put_all(&t, number);
-  if (!hugs(name)) { put(&t, 32); }
-  put_all(&t, name);
-  return done(&t);
+  var number: string = mythic_graph_number_text(arena, value, unit, decimals);
+
+  if (name.length == 0) {
+    return number;
+  }
+
+  var text: Text = text_new(arena, number.length + name.length + 2);
+  put_all(&text, number);
+
+  if (!hugs(name)) {
+    put(&text, 32);
+  }
+
+  put_all(&text, name);
+
+  return done(&text);
 }
 
-/// v as a read-out writes it. width is the height of the axis in values, whole that every value
+/// value as a read-out writes it. width is the height of the axis in values, whole that every value
 /// is a whole number, name the app's unit
 export fn mythic_graph_value_text(
-  a: MythicArena*,
+  arena: MythicArena*,
   kind: int32,
-  v: float64,
+  value: float64,
   width: float64,
   whole: bool,
   name: string
@@ -365,11 +500,17 @@ export fn mythic_graph_value_text(
   if (kind == MYTHIC_GRAPH_NUMBER) {
     var plain: MythicGraphUnit = unit(1.0, "");
     var digits: int32 = if (whole) 0 else mythic_graph_decimals_for(width / 400.0);
-    return mythic_graph_full_text(a, v, &plain, digits, name);
+
+    return mythic_graph_full_text(arena, value, &plain, digits, name);
   }
-  var u: MythicGraphUnit = mythic_graph_unit_for(kind, mythic_abs64(v));
-  var shown: float64 = mythic_abs64(v) / u.div;
-  var d: int32 = if (shown < 10.0) 2 else 1;
-  if (u.clock || (kind == MYTHIC_GRAPH_BYTES && u.div == 1.0) || v == 0.0) { d = 0; }
-  return mythic_graph_full_text(a, v, &u, d, u.name);
+
+  var unit: MythicGraphUnit = mythic_graph_unit_for(kind, mythic_abs64(value));
+  var shown: float64 = mythic_abs64(value) / unit.div;
+  var decimals: int32 = if (shown < 10.0) 2 else 1;
+
+  if (unit.clock || (kind == MYTHIC_GRAPH_BYTES && unit.div == 1.0) || value == 0.0) {
+    decimals = 0;
+  }
+
+  return mythic_graph_full_text(arena, value, &unit, decimals, unit.name);
 }

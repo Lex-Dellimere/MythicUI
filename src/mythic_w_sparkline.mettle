@@ -28,55 +28,72 @@ struct Spark {
   color: uint32;
 }
 
-fn view_of(k: Spark*, w: int32) -> MythicGraphView {
-  var to: float64 = mythic_graph_x(&k->line, k->line.count - 1);
-  var from: float64 = mythic_graph_x(&k->line, 0);
-  if (k->o.seconds <= 0.0) { return mythic_graph_view_between(from, to, w); }
-  var v: MythicGraphView = { size: k->o.seconds / (float64)w, w: w };
-  v.first = mythic_ifloor64(to / v.size) - (int64)w + 1;
-  return v;
+fn view_of(spark: Spark*, pixel_width: int32) -> MythicGraphView {
+  var to: float64 = mythic_graph_x(&spark->line, spark->line.count - 1);
+  var from: float64 = mythic_graph_x(&spark->line, 0);
+
+  if (spark->o.seconds <= 0.0) {
+    return mythic_graph_view_between(from, to, pixel_width);
+  }
+
+  var view: MythicGraphView = { size: spark->o.seconds / (float64)pixel_width, w: pixel_width };
+  view.first = mythic_ifloor64(to / view.size) - (int64)pixel_width + 1;
+
+  return view;
 }
 
-fn paint_spark(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var k: Spark* = (Spark*)data;
-  var area: MythicRect = mythic_paint_dev_rect(p, r);
-  var inset: float32 = mythic_roundf(INSET * p->scale);
+fn paint_spark(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var spark: Spark* = (Spark*)data;
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+  var inset: float32 = mythic_roundf(INSET * painter->scale);
   area.y = area.y + inset;
   area.h = area.h - 2.0 * inset;
-  if (k->line.count <= 0 || area.w < 1.0 || area.h < 1.0) { return; }
-  var v: MythicGraphView = view_of(k, (int32)area.w);
-  var room: int64 = (int64)(v.w + 3) * sizeof(MythicGraphColumn);
+
+  if (spark->line.count <= 0 || area.w < 1.0 || area.h < 1.0) {
+    return;
+  }
+
+  var view: MythicGraphView = view_of(spark, (int32)area.w);
+  var room: int64 = (int64)(view.w + 3) * sizeof(MythicGraphColumn);
   var cols: MythicGraphColumn* = (MythicGraphColumn*)mythic_arena_alloc(ui->arena, room);
-  var n: int32 = mythic_graph_columns(&k->line, v, cols);
-  if (n == 0) { return; }
-  var s: MythicGraphScale = { area: area, lo: k->o.y_min, hi: k->o.y_max };
-  if (s.hi <= s.lo) {
-    s.lo = cols[0].lo;
-    s.hi = cols[0].hi;
-    for i: int32 in 1..n {
-      s.lo = mythic_min64(s.lo, cols[i].lo);
-      s.hi = mythic_max64(s.hi, cols[i].hi);
+  var count: int32 = mythic_graph_columns(&spark->line, view, cols);
+
+  if (count == 0) {
+    return;
+  }
+
+  var scale: MythicGraphScale = { area: area, lo: spark->o.y_min, hi: spark->o.y_max };
+
+  if (scale.hi <= scale.lo) {
+    scale.lo = cols[0].lo;
+    scale.hi = cols[0].hi;
+
+    for i: int32 in 1..count {
+      scale.lo = mythic_min64(scale.lo, cols[i].lo);
+      scale.hi = mythic_max64(scale.hi, cols[i].hi);
     }
   }
-  if (s.hi <= s.lo) {
-    var half: float64 = mythic_max64(mythic_abs64(s.lo), 1.0);
-    s.lo = s.lo - half;
-    s.hi = s.hi + half;
+
+  if (scale.hi <= scale.lo) {
+    var half: float64 = mythic_max64(mythic_abs64(scale.lo), 1.0);
+    scale.lo = scale.lo - half;
+    scale.hi = scale.hi + half;
   }
-  mythic_graph_draw_line(p, &s, cols, n, WIDTH * p->scale, inset, k->color);
+
+  mythic_graph_draw_line(painter, &scale, cols, count, WIDTH * painter->scale, inset, spark->color);
 }
 
 /// line without axes or a read-out. Its samples are read until the frame is drawn
-export fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, o: MythicSparklineOpts) {
+export fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, options: MythicSparklineOpts) {
   var box: MythicBox = {
-    width: mythic_graph_size_or(o.width, mythic_grow()),
-    height: mythic_graph_size_or(o.height, mythic_fixed(HEIGHT))
+    width: mythic_graph_size_or(options.width, mythic_grow()),
+    height: mythic_graph_size_or(options.height, mythic_fixed(HEIGHT))
   };
   mythic_box_begin(ui, box);
   mythic_end(ui);
-  var k: Spark* = (Spark*)mythic_arena_alloc_zero(ui->arena, sizeof(Spark));
-  k->line = line;
-  k->o = o;
-  k->color = if (line.color != 0) line.color else mythic_graph_palette(mythic_theme(ui), 0);
-  mythic_node_paint(ui, &paint_spark, (rawptr)k);
+  var spark: Spark* = (Spark*)mythic_arena_alloc_zero(ui->arena, sizeof(Spark));
+  spark->line = line;
+  spark->o = options;
+  spark->color = if (line.color != 0) line.color else mythic_graph_palette(mythic_theme(ui), 0);
+  mythic_node_paint(ui, &paint_spark, (rawptr)spark);
 }

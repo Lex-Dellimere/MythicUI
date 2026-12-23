@@ -9,40 +9,63 @@ export const MYTHIC_X11_RBUF = 65536;
 export const MYTHIC_X11_RQCAP = 1024;            // parked raw event packets (32 bytes each)
 export const MYTHIC_X11_EQCAP = 4096;            // translated MythicEvents
 
-export fn mythic_x11_rd8(b: uint8*, o: int64) -> int64 { return (int64)b[o]; }
-export fn mythic_x11_rd16(b: uint8*, o: int64) -> int64 {
-  return (int64)b[o] | ((int64)b[o + 1] << 8);
+export fn mythic_x11_rd8(bytes: uint8*, byte_offset: int64) -> int64 {
+  return (int64)bytes[byte_offset];
 }
-export fn mythic_x11_rds16(b: uint8*, o: int64) -> int64 {
-  var v: int64 = mythic_x11_rd16(b, o);
-  if (v >= 32768) {
-    v = v - 65536;
+
+export fn mythic_x11_rd16(bytes: uint8*, byte_offset: int64) -> int64 {
+  return (int64)bytes[byte_offset] | ((int64)bytes[byte_offset + 1] << 8);
+}
+
+export fn mythic_x11_rds16(bytes: uint8*, byte_offset: int64) -> int64 {
+  var value: int64 = mythic_x11_rd16(bytes, byte_offset);
+
+  if (value >= 32768) {
+    value = value - 65536;
   }
-  return v;
+
+  return value;
 }
-export fn mythic_x11_rd32(b: uint8*, o: int64) -> int64 {
-  return (int64)b[o] | ((int64)b[o + 1] << 8) | ((int64)b[o + 2] << 16) | ((int64)b[o + 3] << 24);
+
+export fn mythic_x11_rd32(bytes: uint8*, byte_offset: int64) -> int64 {
+  return (int64)bytes[byte_offset] | ((int64)bytes[byte_offset + 1] << 8)
+      | ((int64)bytes[byte_offset + 2] << 16) | ((int64)bytes[byte_offset + 3] << 24);
 }
-export fn mythic_x11_rdbe16(b: uint8*, o: int64) -> int64 {
-  return ((int64)b[o] << 8) | (int64)b[o + 1];
+
+export fn mythic_x11_rdbe16(bytes: uint8*, byte_offset: int64) -> int64 {
+  return ((int64)bytes[byte_offset] << 8) | (int64)bytes[byte_offset + 1];
 }
-export fn mythic_x11_wr8(b: uint8*, o: int64, v: int64) { b[o] = (uint8)(v & 255); }
-export fn mythic_x11_wr16(b: uint8*, o: int64, v: int64) {
-  b[o] = (uint8)(v & 255);
-  b[o + 1] = (uint8)((v >> 8) & 255);
+
+export fn mythic_x11_wr8(bytes: uint8*, byte_offset: int64, raw_value: int64) {
+  bytes[byte_offset] = (uint8)(raw_value & 255);
 }
-export fn mythic_x11_wr32(b: uint8*, o: int64, v: int64) {
-  b[o] = (uint8)(v & 255);
-  b[o + 1] = (uint8)((v >> 8) & 255);
-  b[o + 2] = (uint8)((v >> 16) & 255);
-  b[o + 3] = (uint8)((v >> 24) & 255);
+
+export fn mythic_x11_wr16(bytes: uint8*, byte_offset: int64, raw_value: int64) {
+  bytes[byte_offset] = (uint8)(raw_value & 255);
+  bytes[byte_offset + 1] = (uint8)((raw_value >> 8) & 255);
 }
-export fn mythic_x11_pad4(n: int64) -> int64 { return (n + 3) & ~3; }
-export fn mythic_x11_zero(b: uint8*, n: int64) { for i: int64 in 0..n { b[i] = (uint8)0; } }
+
+export fn mythic_x11_wr32(bytes: uint8*, byte_offset: int64, raw_value: int64) {
+  bytes[byte_offset] = (uint8)(raw_value & 255);
+  bytes[byte_offset + 1] = (uint8)((raw_value >> 8) & 255);
+  bytes[byte_offset + 2] = (uint8)((raw_value >> 16) & 255);
+  bytes[byte_offset + 3] = (uint8)((raw_value >> 24) & 255);
+}
+
+export fn mythic_x11_pad4(byte_count: int64) -> int64 {
+  return (byte_count + 3) & ~3;
+}
+
+export fn mythic_x11_zero(bytes: uint8*, byte_count: int64) {
+  for i: int64 in 0..byte_count {
+    bytes[i] = (uint8)0;
+  }
+}
 
 export fn mythic_x11_now_mono_us() -> int64 {
   var ts: int64[2];
   syscall(228, 1, &ts[0]);       // clock_gettime(CLOCK_MONOTONIC)
+
   return ts[0] * 1000000 + ts[1] / 1000;
 }
 
@@ -52,46 +75,60 @@ export fn mythic_x11_err_str(msg: string) {
   print_err("\n");
 }
 
-fn poll_out(x: MythicX11*) {
+fn poll_out(x11: MythicX11*) {
   var pfd: uint8[8];
   // POLLOUT
-  mythic_x11_wr32(&pfd[0], 0, (int64)x->fd);
+  mythic_x11_wr32(&pfd[0], 0, (int64)x11->fd);
   mythic_x11_wr16(&pfd[0], 4, 4);
   mythic_x11_wr16(&pfd[0], 6, 0);
   syscall(7, &pfd[0], 1, 100);
 }
 
-export fn mythic_x11_write_all(x: MythicX11*, p: uint8*, n: int64) -> bool {
-  if (x->dead) { return false; }
+export fn mythic_x11_write_all(x11: MythicX11*, bytes: uint8*, byte_count: int64) -> bool {
+  if (x11->dead) {
+    return false;
+  }
+
   var done: int64 = 0;
-  while (done < n) {
+
+  while (done < byte_count) {
     // sendto(..., MSG_NOSIGNAL): a vanished server yields EPIPE instead of a fatal SIGPIPE
-    var r: int64 = syscall(44, x->fd, &p[done], n - done, 0x4000, 0, 0);
-    if (r == -4) { continue; }
-    if (r == -11) {
-      poll_out(x);
+    var sent: int64 = syscall(44, x11->fd, &bytes[done], byte_count - done, 0x4000, 0, 0);
+
+    if (sent == -4) {
       continue;
     }
-    if (r <= 0) {
-      x->dead = true;
+
+    if (sent == -11) {
+      poll_out(x11);
+      continue;
+    }
+
+    if (sent <= 0) {
+      x11->dead = true;
+
       return false;
     }
-    done = done + r;
+
+    done = done + sent;
   }
+
   return true;
 }
 
-export fn mythic_x11_send_req(x: MythicX11*, p: uint8*, n: int64) -> int64 {
-  mythic_x11_write_all(x, p, n);
-  x->seq = (x->seq + 1) & 65535;
-  return x->seq;
+export fn mythic_x11_send_req(x11: MythicX11*, bytes: uint8*, byte_count: int64) -> int64 {
+  mythic_x11_write_all(x11, bytes, byte_count);
+  x11->seq = (x11->seq + 1) & 65535;
+
+  return x11->seq;
 }
 
-export fn mythic_x11_poll_fd(x: MythicX11*, timeout_ms: int64) -> int64 {
+export fn mythic_x11_poll_fd(x11: MythicX11*, timeout_ms: int64) -> int64 {
   var pfd: uint8[8];
-  mythic_x11_wr32(&pfd[0], 0, (int64)x->fd);
+  mythic_x11_wr32(&pfd[0], 0, (int64)x11->fd);
   mythic_x11_wr16(&pfd[0], 4, 1);
   mythic_x11_wr16(&pfd[0], 6, 0);
+
   return syscall(7, &pfd[0], 1, timeout_ms);
 }
 
@@ -99,204 +136,320 @@ const POLLIN: int64 = 1;
 const POLLOUT: int64 = 4;
 const POLLNVAL: int64 = 32;
 
-fn push_wake(x: MythicX11*) {
+fn push_wake(x11: MythicX11*) {
   var ev: MythicEvent = { kind: MYTHIC_EV_WAKE };
-  mythic_x11_push_ev(x, ev);
+  mythic_x11_push_ev(x11, ev);
 }
 
-fn drain_wake_fd(x: MythicX11*) {
+fn drain_wake_fd(x11: MythicX11*) {
   var count: uint8[8];
-  syscall(0, x->wake_fd, &count[0], 8);
+  syscall(0, x11->wake_fd, &count[0], 8);
 }
 
-fn put_fd(pfd: uint8*, i: int64, fd: int64, events: int64) {
-  mythic_x11_wr32(pfd, i * 8, fd);
-  mythic_x11_wr16(pfd, i * 8 + 4, events);
-  mythic_x11_wr16(pfd, i * 8 + 6, 0);
+fn put_fd(pfd: uint8*, poll_index: int64, fd: int64, events: int64) {
+  mythic_x11_wr32(pfd, poll_index * 8, fd);
+  mythic_x11_wr16(pfd, poll_index * 8 + 4, events);
+  mythic_x11_wr16(pfd, poll_index * 8 + 6, 0);
 }
 
-fn put_set(pfd: uint8*, from: int64, s: MythicWatchSet*, events: int64) {
-  for i: int64 in 0..(int64)s->n { put_fd(pfd, from + i, s->handles[i], events); }
+fn put_set(pfd: uint8*, from: int64, set: MythicWatchSet*, events: int64) {
+  for i: int64 in 0..(int64)set->n {
+    put_fd(pfd, from + i, set->handles[i], events);
+  }
 }
 
 // marks what is ready and returns whether anything is
-fn take_set(pfd: uint8*, from: int64, s: MythicWatchSet*) -> bool {
+fn take_set(pfd: uint8*, from: int64, set: MythicWatchSet*) -> bool {
   var any: bool = false;
-  var n: int64 = (int64)s->n;
-  for i: int64 in 0..n {
-    if (mythic_x11_rd16(pfd, (from + i) * 8 + 6) == 0) { continue; }
-    s->ready[i] = true;
+  var count: int64 = (int64)set->n;
+
+  for i: int64 in 0..count {
+    if (mythic_x11_rd16(pfd, (from + i) * 8 + 6) == 0) {
+      continue;
+    }
+
+    set->ready[i] = true;
     any = true;
   }
+
   // a closed fd would never stop polling ready
-  for i: int64 in 0..n {
+  for i: int64 in 0..count {
     if ((mythic_x11_rd16(pfd, (from + i) * 8 + 6) & POLLNVAL) != 0) {
-      mythic_watch_set_remove(s, mythic_x11_rd32(pfd, (from + i) * 8));
+      mythic_watch_set_remove(set, mythic_x11_rd32(pfd, (from + i) * 8));
     }
   }
+
   return any;
 }
 
 // waits for the socket, the wake fd or a watched fd. true when the socket has data. ready watches
 // and wakes queue one WAKE event
-export fn mythic_x11_poll_all(x: MythicX11*, timeout_ms: int64, err: int64*) -> bool {
+export fn mythic_x11_poll_all(x11: MythicX11*, timeout_ms: int64, err: int64*) -> bool {
   var pfd: uint8[528];  // 66 pollfds: socket, wake fd, watches, spaces
-  var spaces: int64 = 2 + (int64)x->watches.n;
-  put_fd(&pfd[0], 0, (int64)x->fd, POLLIN);
-  put_fd(&pfd[0], 1, x->wake_fd, POLLIN);
-  put_set(&pfd[0], 2, &x->watches, POLLIN);
-  put_set(&pfd[0], spaces, &x->spaces, POLLOUT);
-  var hits: int64 = syscall(7, &pfd[0], spaces + (int64)x->spaces.n, timeout_ms);
+  var spaces: int64 = 2 + (int64)x11->watches.n;
+  put_fd(&pfd[0], 0, (int64)x11->fd, POLLIN);
+  put_fd(&pfd[0], 1, x11->wake_fd, POLLIN);
+  put_set(&pfd[0], 2, &x11->watches, POLLIN);
+  put_set(&pfd[0], spaces, &x11->spaces, POLLOUT);
+  var hits: int64 = syscall(7, &pfd[0], spaces + (int64)x11->spaces.n, timeout_ms);
   *err = hits;
-  if (hits <= 0) { return false; }
+
+  if (hits <= 0) {
+    return false;
+  }
+
   var woken: bool = mythic_x11_rd16(&pfd[0], 14) != 0;
-  if (woken) { drain_wake_fd(x); }
-  if (take_set(&pfd[0], 2, &x->watches)) { woken = true; }
-  if (take_set(&pfd[0], spaces, &x->spaces)) { woken = true; }
-  if (woken) { push_wake(x); }
+
+  if (woken) {
+    drain_wake_fd(x11);
+  }
+
+  if (take_set(&pfd[0], 2, &x11->watches)) {
+    woken = true;
+  }
+
+  if (take_set(&pfd[0], spaces, &x11->spaces)) {
+    woken = true;
+  }
+
+  if (woken) {
+    push_wake(x11);
+  }
+
   return mythic_x11_rd16(&pfd[0], 6) != 0;
 }
 
-export fn mythic_x11_read_exact(x: MythicX11*, dst: uint8*, n: int64) -> bool {
+export fn mythic_x11_read_exact(x11: MythicX11*, dst: uint8*, byte_count: int64) -> bool {
   var got: int64 = 0;
-  while (got < n) {
-    if (x->dead) { return false; }
-    if (x->rpos == x->rlen) {
-      x->rpos = 0;
-      x->rlen = 0;
-      var r: int64 = syscall(0, x->fd, x->rbuf, MYTHIC_X11_RBUF);
-      if (r == -4 || r == -11) { continue; }
-      if (r <= 0) {
-        x->dead = true;
+
+  while (got < byte_count) {
+    if (x11->dead) {
+      return false;
+    }
+
+    if (x11->rpos == x11->rlen) {
+      x11->rpos = 0;
+      x11->rlen = 0;
+      var received: int64 = syscall(0, x11->fd, x11->rbuf, MYTHIC_X11_RBUF);
+
+      if (received == -4 || received == -11) {
+        continue;
+      }
+
+      if (received <= 0) {
+        x11->dead = true;
+
         return false;
       }
-      x->rlen = r;
+
+      x11->rlen = received;
     }
-    var take: int64 = x->rlen - x->rpos;
-    if (take > n - got) { take = n - got; }
-    for i: int64 in 0..take { dst[got + i] = x->rbuf[x->rpos + i]; }
-    x->rpos = x->rpos + take;
+
+    var take: int64 = x11->rlen - x11->rpos;
+
+    if (take > byte_count - got) {
+      take = byte_count - got;
+    }
+
+    for i: int64 in 0..take {
+      dst[got + i] = x11->rbuf[x11->rpos + i];
+    }
+
+    x11->rpos = x11->rpos + take;
     got = got + take;
   }
+
   return true;
 }
 
 // reads 32 bytes into hdr and returns a malloc'd copy of a whole reply
-export fn mythic_x11_read_packet(x: MythicX11*, hdr: uint8*) -> uint8* {
-  if (!mythic_x11_read_exact(x, hdr, 32)) { return 0; }
+export fn mythic_x11_read_packet(x11: MythicX11*, hdr: uint8*) -> uint8* {
+  if (!mythic_x11_read_exact(x11, hdr, 32)) {
+    return 0;
+  }
+
   var generic: bool = (mythic_x11_rd8(hdr, 0) & 127) == 35;
-  if (hdr[0] != (uint8)1 && !generic) { return 0; }
+
+  if (hdr[0] != (uint8)1 && !generic) {
+    return 0;
+  }
+
   var extra: int64 = mythic_x11_rd32(hdr, 4) * 4;
-  var p: uint8* = (uint8*)mythic_malloc(32 + extra);
-  for i: int64 in 0..32 { p[i] = hdr[i]; }
-  if (extra > 0) { mythic_x11_read_exact(x, &p[32], extra); }
-  if (generic) { x->long_event_cb(x, p); }
-  return p;
+  var bytes: uint8* = (uint8*)mythic_malloc(32 + extra);
+
+  for i: int64 in 0..32 {
+    bytes[i] = hdr[i];
+  }
+
+  if (extra > 0) {
+    mythic_x11_read_exact(x11, &bytes[32], extra);
+  }
+
+  if (generic) {
+    x11->long_event_cb(x11, bytes);
+  }
+
+  return bytes;
 }
 
-fn rq_push(x: MythicX11*, e: uint8*) {
-  if (x->rq_tail - x->rq_head >= MYTHIC_X11_RQCAP) { return; }
-  var slot: int64 = (x->rq_tail % MYTHIC_X11_RQCAP) * 32;
-  for i: int64 in 0..32 { x->rq[slot + i] = e[i]; }
-  x->rq_tail = x->rq_tail + 1;
+fn rq_push(x11: MythicX11*, event: uint8*) {
+  if (x11->rq_tail - x11->rq_head >= MYTHIC_X11_RQCAP) {
+    return;
+  }
+
+  var slot: int64 = (x11->rq_tail % MYTHIC_X11_RQCAP) * 32;
+
+  for i: int64 in 0..32 {
+    x11->rq[slot + i] = event[i];
+  }
+
+  x11->rq_tail = x11->rq_tail + 1;
 }
 
-export fn mythic_x11_rq_pop(x: MythicX11*, e: uint8*) -> bool {
-  if (x->rq_head == x->rq_tail) { return false; }
-  var slot: int64 = (x->rq_head % MYTHIC_X11_RQCAP) * 32;
-  for i: int64 in 0..32 { e[i] = x->rq[slot + i]; }
-  x->rq_head = x->rq_head + 1;
+export fn mythic_x11_rq_pop(x11: MythicX11*, event: uint8*) -> bool {
+  if (x11->rq_head == x11->rq_tail) {
+    return false;
+  }
+
+  var slot: int64 = (x11->rq_head % MYTHIC_X11_RQCAP) * 32;
+
+  for i: int64 in 0..32 {
+    event[i] = x11->rq[slot + i];
+  }
+
+  x11->rq_head = x11->rq_head + 1;
+
   return true;
 }
 
-fn print_xerror(x: MythicX11*, e: uint8*) {
-  var code: int64 = mythic_x11_rd8(e, 1);
-  var es: int64 = mythic_x11_rd16(e, 2);
-  x->err_seq = es;
-  x->err_code = code;
-  if (es == x->quiet_seq || x->take_packet_cb(x, e)) { return; }
-  print_err("MythicUI: X error code={code} seq={es} bad={mythic_x11_rd32(e, 4)}");
-  print_err(" major={mythic_x11_rd8(e, 10)} minor={mythic_x11_rd16(e, 8)}\n");
+fn print_xerror(x11: MythicX11*, event: uint8*) {
+  var code: int64 = mythic_x11_rd8(event, 1);
+  var es: int64 = mythic_x11_rd16(event, 2);
+  x11->err_seq = es;
+  x11->err_code = code;
+
+  if (es == x11->quiet_seq || x11->take_packet_cb(x11, event)) {
+    return;
+  }
+
+  print_err("MythicUI: X error code={code} seq={es} bad={mythic_x11_rd32(event, 4)}");
+  print_err(" major={mythic_x11_rd8(event, 10)} minor={mythic_x11_rd16(event, 8)}\n");
 }
 
 // errors are reported, ShmCompletion clears the pending flag and the clipboard takes its own
 // packets. anything else is parked
-export fn mythic_x11_park(x: MythicX11*, e: uint8*) {
-  var t: int64 = mythic_x11_rd8(e, 0) & 127;
-  if (t == 0) {
-    print_xerror(x, e);
+export fn mythic_x11_park(x11: MythicX11*, event: uint8*) {
+  var kind: int64 = mythic_x11_rd8(event, 0) & 127;
+
+  if (kind == 0) {
+    print_xerror(x11, event);
+
     return;
   }
-  if (x->shm_ok && t == x->shm_event) {
-    x->shm_pending = false;
+
+  if (x11->shm_ok && kind == x11->shm_event) {
+    x11->shm_pending = false;
+
     return;
   }
-  if (!x->take_packet_cb(x, e)) { rq_push(x, e); }
+
+  if (!x11->take_packet_cb(x11, event)) {
+    rq_push(x11, event);
+  }
 }
 
-export fn mythic_x11_wait_reply(x: MythicX11*, seq: int64) -> uint8* {
+export fn mythic_x11_wait_reply(x11: MythicX11*, seq: int64) -> uint8* {
   var hdr: uint8[32];
-  while (!x->dead) {
-    var p: uint8* = mythic_x11_read_packet(x, &hdr[0]);
-    if (x->dead) { break; }
-    if (p != 0) {
-      if (mythic_x11_rd8(p, 0) == 1 && mythic_x11_rd16(p, 2) == seq) { return p; }
-      free(p);
+
+  while (!x11->dead) {
+    var packet: uint8* = mythic_x11_read_packet(x11, &hdr[0]);
+
+    if (x11->dead) {
+      break;
+    }
+
+    if (packet != 0) {
+      if (mythic_x11_rd8(packet, 0) == 1 && mythic_x11_rd16(packet, 2) == seq) {
+        return packet;
+      }
+
+      free(packet);
     } else {
-      var t: int64 = mythic_x11_rd8(&hdr[0], 0);
-      mythic_x11_park(x, &hdr[0]);
-      if (t == 0 && mythic_x11_rd16(&hdr[0], 2) == seq) { return 0; }
+      var kind: int64 = mythic_x11_rd8(&hdr[0], 0);
+      mythic_x11_park(x11, &hdr[0]);
+
+      if (kind == 0 && mythic_x11_rd16(&hdr[0], 2) == seq) {
+        return 0;
+      }
     }
   }
+
   return 0;
 }
 
-export fn mythic_x11_xsync(x: MythicX11*) {
-  var r: uint8[4];
+export fn mythic_x11_xsync(x11: MythicX11*) {
+  var request: uint8[4];
   // GetInputFocus
-  mythic_x11_wr8(&r[0], 0, 43);
-  mythic_x11_wr8(&r[0], 1, 0);
-  mythic_x11_wr16(&r[0], 2, 1);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 4));
-  if (p != 0) { free(p); }
+  mythic_x11_wr8(&request[0], 0, 43);
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 1);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 4));
+
+  if (reply != 0) {
+    free(reply);
+  }
 }
 
-export fn mythic_x11_new_id(x: MythicX11*) -> int64 {
-  var id: int64 = x->id_base | (x->id_next & x->id_mask);
-  x->id_next = x->id_next + 1;
+export fn mythic_x11_new_id(x11: MythicX11*) -> int64 {
+  var id: int64 = x11->id_base | (x11->id_next & x11->id_mask);
+  x11->id_next = x11->id_next + 1;
+
   return id;
 }
 
-export fn mythic_x11_intern_atom(x: MythicX11*, name: string, only_if_exists: bool) -> int64 {
-  var n: int64 = (int64)name.length;
-  var len: int64 = 8 + mythic_x11_pad4(n);
-  var r: uint8[96];
-  mythic_x11_zero(&r[0], 96);
-  mythic_x11_wr8(&r[0], 0, 16);
-  if (only_if_exists) { mythic_x11_wr8(&r[0], 1, 1); }
-  mythic_x11_wr16(&r[0], 2, len / 4);
-  mythic_x11_wr16(&r[0], 4, n);
-  for i: int64 in 0..n { r[8 + i] = name.chars[i]; }
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], len));
-  if (p == 0) { return 0; }
-  var atom: int64 = mythic_x11_rd32(p, 8);
-  free(p);
+export fn mythic_x11_intern_atom(x11: MythicX11*, name: string, only_if_exists: bool) -> int64 {
+  var count: int64 = (int64)name.length;
+  var len: int64 = 8 + mythic_x11_pad4(count);
+  var request: uint8[96];
+  mythic_x11_zero(&request[0], 96);
+  mythic_x11_wr8(&request[0], 0, 16);
+
+  if (only_if_exists) {
+    mythic_x11_wr8(&request[0], 1, 1);
+  }
+
+  mythic_x11_wr16(&request[0], 2, len / 4);
+  mythic_x11_wr16(&request[0], 4, count);
+
+  for i: int64 in 0..count {
+    request[8 + i] = name.chars[i];
+  }
+
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], len));
+
+  if (reply == 0) {
+    return 0;
+  }
+
+  var atom: int64 = mythic_x11_rd32(reply, 8);
+  free(reply);
+
   return atom;
 }
 
 export fn mythic_x11_change_property(
-  x: MythicX11*,
+  x11: MythicX11*,
   prop: int64,
   ptype: int64,
   format: int64,
   data: uint8*,
   nbytes: int64
 ) {
-  mythic_x11_change_property_on(x, x->win, prop, ptype, format, data, nbytes);
+  mythic_x11_change_property_on(x11, x11->win, prop, ptype, format, data, nbytes);
 }
 
 export fn mythic_x11_change_property_on(
-  x: MythicX11*,
+  x11: MythicX11*,
   win: int64,
   prop: int64,
   ptype: int64,
@@ -305,89 +458,125 @@ export fn mythic_x11_change_property_on(
   nbytes: int64
 ) {
   var len: int64 = 24 + mythic_x11_pad4(nbytes);
-  var r: uint8* = (uint8*)mythic_malloc(len);
-  mythic_x11_zero(r, len);
-  mythic_x11_wr8(r, 0, 18);
-  mythic_x11_wr8(r, 1, 0);
-  mythic_x11_wr16(r, 2, len / 4);
-  mythic_x11_wr32(r, 4, win);
-  mythic_x11_wr32(r, 8, prop);
-  mythic_x11_wr32(r, 12, ptype);
-  mythic_x11_wr8(r, 16, format);
-  mythic_x11_wr32(r, 20, nbytes / (format / 8));
-  for i: int64 in 0..nbytes { r[24 + i] = data[i]; }
-  mythic_x11_send_req(x, r, len);
-  free(r);
+  var bytes: uint8* = (uint8*)mythic_malloc(len);
+  mythic_x11_zero(bytes, len);
+  mythic_x11_wr8(bytes, 0, 18);
+  mythic_x11_wr8(bytes, 1, 0);
+  mythic_x11_wr16(bytes, 2, len / 4);
+  mythic_x11_wr32(bytes, 4, win);
+  mythic_x11_wr32(bytes, 8, prop);
+  mythic_x11_wr32(bytes, 12, ptype);
+  mythic_x11_wr8(bytes, 16, format);
+  mythic_x11_wr32(bytes, 20, nbytes / (format / 8));
+
+  for i: int64 in 0..nbytes {
+    bytes[24 + i] = data[i];
+  }
+
+  mythic_x11_send_req(x11, bytes, len);
+  free(bytes);
 }
 
-export fn mythic_x11_query_extension(x: MythicX11*, name: string, first_event: int64*) -> int64 {
-  var n: int64 = (int64)name.length;
-  var len: int64 = 8 + mythic_x11_pad4(n);
-  var r: uint8[64];
-  mythic_x11_zero(&r[0], 64);
-  mythic_x11_wr8(&r[0], 0, 98);
-  mythic_x11_wr16(&r[0], 2, len / 4);
-  mythic_x11_wr16(&r[0], 4, n);
-  for i: int64 in 0..n { r[8 + i] = name.chars[i]; }
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], len));
-  if (p == 0) { return 0; }
-  var present: int64 = mythic_x11_rd8(p, 8);
-  var major: int64 = mythic_x11_rd8(p, 9);
-  *first_event = mythic_x11_rd8(p, 10);
-  free(p);
-  if (present == 0) { return 0; }
+export fn mythic_x11_query_extension(x11: MythicX11*, name: string, first_event: int64*) -> int64 {
+  var count: int64 = (int64)name.length;
+  var len: int64 = 8 + mythic_x11_pad4(count);
+  var request: uint8[64];
+  mythic_x11_zero(&request[0], 64);
+  mythic_x11_wr8(&request[0], 0, 98);
+  mythic_x11_wr16(&request[0], 2, len / 4);
+  mythic_x11_wr16(&request[0], 4, count);
+
+  for i: int64 in 0..count {
+    request[8 + i] = name.chars[i];
+  }
+
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], len));
+
+  if (reply == 0) {
+    return 0;
+  }
+
+  var present: int64 = mythic_x11_rd8(reply, 8);
+  var major: int64 = mythic_x11_rd8(reply, 9);
+  *first_event = mythic_x11_rd8(reply, 10);
+  free(reply);
+
+  if (present == 0) {
+    return 0;
+  }
+
   return major;
 }
 
-export fn mythic_x11_push_ev(x: MythicX11*, ev: MythicEvent) {
-  var e: MythicEvent = ev;
-  e.time_us = mythic_x11_now_mono_us();
-  if (e.kind == MYTHIC_EV_MOUSE_MOVE && x->eq_tail > x->eq_head) {
-    var last: MythicEvent* = &x->eq[(x->eq_tail - 1) % MYTHIC_X11_EQCAP];
+export fn mythic_x11_push_ev(x11: MythicX11*, ev: MythicEvent) {
+  var event: MythicEvent = ev;
+  event.time_us = mythic_x11_now_mono_us();
+
+  if (event.kind == MYTHIC_EV_MOUSE_MOVE && x11->eq_tail > x11->eq_head) {
+    var last: MythicEvent* = &x11->eq[(x11->eq_tail - 1) % MYTHIC_X11_EQCAP];
+
     if (last->kind == MYTHIC_EV_MOUSE_MOVE) {
-      *last = e;
+      *last = event;
+
       return;
     }
   }
-  if (x->eq_tail - x->eq_head >= MYTHIC_X11_EQCAP) { return; }
-  x->eq[x->eq_tail % MYTHIC_X11_EQCAP] = e;
-  x->eq_tail = x->eq_tail + 1;
+
+  if (x11->eq_tail - x11->eq_head >= MYTHIC_X11_EQCAP) {
+    return;
+  }
+
+  x11->eq[x11->eq_tail % MYTHIC_X11_EQCAP] = event;
+  x11->eq_tail = x11->eq_tail + 1;
 }
 
-export fn mythic_x11_delete_property(x: MythicX11*, prop: int64) {
-  var r: uint8[12];
-  mythic_x11_wr8(&r[0], 0, 19);
-  mythic_x11_wr8(&r[0], 1, 0);
-  mythic_x11_wr16(&r[0], 2, 3);
-  mythic_x11_wr32(&r[0], 4, x->win);
-  mythic_x11_wr32(&r[0], 8, prop);
-  mythic_x11_send_req(x, &r[0], 12);
+export fn mythic_x11_delete_property(x11: MythicX11*, prop: int64) {
+  var request: uint8[12];
+  mythic_x11_wr8(&request[0], 0, 19);
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 3);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, prop);
+  mythic_x11_send_req(x11, &request[0], 12);
 }
 
-export fn mythic_x11_bytes_append(b: MythicBytes*, cap: int64*, src: uint8*, n: int64) {
-  if (b->len + n + 1 > *cap) {
+export fn mythic_x11_bytes_append(
+  bytes: MythicBytes*,
+  cap: int64*,
+  src: uint8*,
+  byte_count: int64
+) {
+  if (bytes->len + byte_count + 1 > *cap) {
     var nc: int64 = *cap * 2;
-    if (nc < b->len + n + 1) { nc = b->len + n + 1; }
-    b->data = (uint8*)mythic_realloc((rawptr)b->data, nc);
+
+    if (nc < bytes->len + byte_count + 1) {
+      nc = bytes->len + byte_count + 1;
+    }
+
+    bytes->data = (uint8*)mythic_realloc((rawptr)bytes->data, nc);
     *cap = nc;
   }
-  for i: int64 in 0..n { b->data[b->len + i] = src[i]; }
-  b->len = b->len + n;
-  b->data[b->len] = (uint8)0;
+
+  for i: int64 in 0..byte_count {
+    bytes->data[bytes->len + i] = src[i];
+  }
+
+  bytes->len = bytes->len + byte_count;
+  bytes->data[bytes->len] = (uint8)0;
 }
 
 // reads a whole property of our window (in 4 MB pieces). Malloc'd, nul-terminated.
 export fn mythic_x11_read_property(
-  x: MythicX11*,
+  x11: MythicX11*,
   prop: int64,
   out: MythicBytes*,
   ptype: int64*
 ) -> bool {
-  return mythic_x11_read_property_of(x, x->win, prop, out, ptype);
+  return mythic_x11_read_property_of(x11, x11->win, prop, out, ptype);
 }
 
 export fn mythic_x11_read_property_of(
-  x: MythicX11*,
+  x11: MythicX11*,
   win: int64,
   prop: int64,
   out: MythicBytes*,
@@ -398,40 +587,49 @@ export fn mythic_x11_read_property_of(
   out->data[0] = (uint8)0;
   out->len = 0;
   var off: int64 = 0;
+
   while (true) {
-    var r: uint8[24];
-    mythic_x11_wr8(&r[0], 0, 20);
-    mythic_x11_wr8(&r[0], 1, 0);
-    mythic_x11_wr16(&r[0], 2, 6);
-    mythic_x11_wr32(&r[0], 4, win);
-    mythic_x11_wr32(&r[0], 8, prop);
-    mythic_x11_wr32(&r[0], 12, 0);
-    mythic_x11_wr32(&r[0], 16, off);
-    mythic_x11_wr32(&r[0], 20, 1048576);
-    var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 24));
-    if (p == 0) {
+    var request: uint8[24];
+    mythic_x11_wr8(&request[0], 0, 20);
+    mythic_x11_wr8(&request[0], 1, 0);
+    mythic_x11_wr16(&request[0], 2, 6);
+    mythic_x11_wr32(&request[0], 4, win);
+    mythic_x11_wr32(&request[0], 8, prop);
+    mythic_x11_wr32(&request[0], 12, 0);
+    mythic_x11_wr32(&request[0], 16, off);
+    mythic_x11_wr32(&request[0], 20, 1048576);
+    var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 24));
+
+    if (reply == 0) {
       free(out->data);
       out->data = (uint8*)0;
+
       return false;
     }
-    *ptype = mythic_x11_rd32(p, 8);
-    var n: int64 = mythic_x11_rd32(p, 16) * (mythic_x11_rd8(p, 1) / 8);
-    mythic_x11_bytes_append(out, &cap, &p[32], n);
-    var after: int64 = mythic_x11_rd32(p, 12);
-    free(p);
-    if (after == 0 || n == 0) { break; }
-    off = off + n / 4;
+
+    *ptype = mythic_x11_rd32(reply, 8);
+    var length: int64 = mythic_x11_rd32(reply, 16) * (mythic_x11_rd8(reply, 1) / 8);
+    mythic_x11_bytes_append(out, &cap, &reply[32], length);
+    var after: int64 = mythic_x11_rd32(reply, 12);
+    free(reply);
+
+    if (after == 0 || length == 0) {
+      break;
+    }
+
+    off = off + length / 4;
   }
+
   return true;
 }
 
-export fn mythic_x11_select_events(x: MythicX11*, win: int64, mask: int64) {
-  var r: uint8[16];
-  mythic_x11_wr8(&r[0], 0, 2);                // ChangeWindowAttributes
-  mythic_x11_wr8(&r[0], 1, 0);
-  mythic_x11_wr16(&r[0], 2, 4);
-  mythic_x11_wr32(&r[0], 4, win);
-  mythic_x11_wr32(&r[0], 8, 0x800);           // event mask
-  mythic_x11_wr32(&r[0], 12, mask);
-  mythic_x11_send_req(x, &r[0], 16);
+export fn mythic_x11_select_events(x11: MythicX11*, win: int64, mask: int64) {
+  var request: uint8[16];
+  mythic_x11_wr8(&request[0], 0, 2);                // ChangeWindowAttributes
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 4);
+  mythic_x11_wr32(&request[0], 4, win);
+  mythic_x11_wr32(&request[0], 8, 0x800);           // event mask
+  mythic_x11_wr32(&request[0], 12, mask);
+  mythic_x11_send_req(x11, &request[0], 16);
 }

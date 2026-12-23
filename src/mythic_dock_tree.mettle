@@ -11,409 +11,626 @@ export fn mythic_dock_tree_key_of(name: string) -> uint64 {
   return mythic_hash_str(0x646F636B, name) | (uint64)1;
 }
 
-export fn mythic_dock_tree_pane_at(d: MythicDock*, i: int32) -> MythicDockPane* {
-  return &d->panes.data[i];
+export fn mythic_dock_tree_pane_at(dock: MythicDock*, pane_index: int32) -> MythicDockPane* {
+  return &dock->panes.data[pane_index];
 }
 
-export fn mythic_dock_tree_new_pane(d: MythicDock*, kind: int32) -> int32 {
+export fn mythic_dock_tree_new_pane(dock: MythicDock*, kind: int32) -> int32 {
   var fresh: MythicDockPane = { used: true, kind: kind };
-  for i: int64 in 1..d->panes.len {
-    if (d->panes.data[i].used) { continue; }
-    d->panes.data[i] = fresh;
+
+  for i: int64 in 1..dock->panes.len {
+    if (dock->panes.data[i].used) {
+      continue;
+    }
+
+    dock->panes.data[i] = fresh;
+
     return (int32)i;
   }
-  mythic_vec_push<MythicDockPane>(&d->panes, fresh);
-  return (int32)d->panes.len - 1;
+
+  mythic_vec_push<MythicDockPane>(&dock->panes, fresh);
+
+  return (int32)dock->panes.len - 1;
 }
 
 /// gives a zeroed dock its middle
-export fn mythic_dock_tree_ready(d: MythicDock*) {
-  if (d->root != 0) { return; }
+export fn mythic_dock_tree_ready(dock: MythicDock*) {
+  if (dock->root != 0) {
+    return;
+  }
+
   var none: MythicDockPane;
-  if (d->panes.len == 0) { mythic_vec_push<MythicDockPane>(&d->panes, none); }
-  d->root = mythic_dock_tree_new_pane(d, MYTHIC_PANE_STACK);
-  mythic_dock_tree_pane_at(d, d->root)->stays = true;
+
+  if (dock->panes.len == 0) {
+    mythic_vec_push<MythicDockPane>(&dock->panes, none);
+  }
+
+  dock->root = mythic_dock_tree_new_pane(dock, MYTHIC_PANE_STACK);
+  mythic_dock_tree_pane_at(dock, dock->root)->stays = true;
 }
 
-fn free_pane(d: MythicDock*, i: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, i);
-  for k: int64 in 0..p->tabs.len { free((rawptr)p->tabs.data[k].name); }
-  mythic_vec_free<MythicDockTab>(&p->tabs);
-  p->used = false;
+fn free_pane(dock: MythicDock*, pane_index: int32) {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane_index);
+
+  for k: int64 in 0..pane->tabs.len {
+    free((rawptr)pane->tabs.data[k].name);
+  }
+
+  mythic_vec_free<MythicDockTab>(&pane->tabs);
+  pane->used = false;
 }
 
-export fn mythic_dock_tree_free_all(d: MythicDock*) {
-  for i: int64 in 0..d->panes.len { free_pane(d, (int32)i); }
-  mythic_vec_free<MythicDockPane>(&d->panes);
+export fn mythic_dock_tree_free_all(dock: MythicDock*) {
+  for i: int64 in 0..dock->panes.len {
+    free_pane(dock, (int32)i);
+  }
+
+  mythic_vec_free<MythicDockPane>(&dock->panes);
   var empty: MythicDock;
-  *d = empty;
+  *dock = empty;
 }
 
-export fn mythic_dock_tree_find(d: MythicDock*, key: uint64) -> MythicDockPlace {
+export fn mythic_dock_tree_find(dock: MythicDock*, key: uint64) -> MythicDockPlace {
   var at: MythicDockPlace;
-  for i: int64 in 1..d->panes.len {
-    var p: MythicDockPane* = &d->panes.data[i];
-    if (!p->used || p->kind != MYTHIC_PANE_STACK) { continue; }
-    for k: int64 in 0..p->tabs.len {
-      if (p->tabs.data[k].key != key) { continue; }
+
+  for i: int64 in 1..dock->panes.len {
+    var pane: MythicDockPane* = &dock->panes.data[i];
+
+    if (!pane->used || pane->kind != MYTHIC_PANE_STACK) {
+      continue;
+    }
+
+    for k: int64 in 0..pane->tabs.len {
+      if (pane->tabs.data[k].key != key) {
+        continue;
+      }
+
       at.pane = (int32)i;
       at.tab = (int32)k;
+
       return at;
     }
   }
+
   return at;
 }
 
-export fn mythic_dock_tree_tab_at(d: MythicDock*, at: MythicDockPlace) -> MythicDockTab* {
-  return &mythic_dock_tree_pane_at(d, at.pane)->tabs.data[at.tab];
+export fn mythic_dock_tree_tab_at(dock: MythicDock*, at: MythicDockPlace) -> MythicDockTab* {
+  return &mythic_dock_tree_pane_at(dock, at.pane)->tabs.data[at.tab];
 }
 
 export fn mythic_dock_tree_make_tab(name: string) -> MythicDockTab {
-  var t: MythicDockTab = { len: (int64)name.length, open: true };
-  t.key = mythic_dock_tree_key_of(name);
-  t.name = (uint8*)mythic_malloc(t.len + 1);
-  memcpy((rawptr)t.name, (rawptr)name.chars, t.len);
-  return t;
+  var tab: MythicDockTab = { len: (int64)name.length, open: true };
+  tab.key = mythic_dock_tree_key_of(name);
+  tab.name = (uint8*)mythic_malloc(tab.len + 1);
+  memcpy((rawptr)tab.name, (rawptr)name.chars, tab.len);
+
+  return tab;
 }
 
-export fn mythic_dock_tree_put_tab(d: MythicDock*, pane: int32, at: int32, t: MythicDockTab) {
-  var tabs: MythicVec<MythicDockTab>* = &mythic_dock_tree_pane_at(d, pane)->tabs;
-  mythic_vec_push<MythicDockTab>(tabs, t);
+export fn mythic_dock_tree_put_tab(dock: MythicDock*, pane: int32, at: int32, tab: MythicDockTab) {
+  var tabs: MythicVec<MythicDockTab>* = &mythic_dock_tree_pane_at(dock, pane)->tabs;
+  mythic_vec_push<MythicDockTab>(tabs, tab);
   var i: int64 = tabs->len - 1;
   var to: int64 = (int64)mythic_clampi(at, 0, (int32)i);
+
   while (i > to) {
     tabs->data[i] = tabs->data[i - 1];
     i = i - 1;
   }
-  tabs->data[to] = t;
+
+  tabs->data[to] = tab;
 }
 
-export fn mythic_dock_tree_is_shown(t: MythicDockTab*) -> bool {
-  return t->open && !t->hidden && t->listed > 0;
+export fn mythic_dock_tree_is_shown(tab: MythicDockTab*) -> bool {
+  return tab->open && !tab->hidden && tab->listed > 0;
 }
 
 /// the tab a stack shows, -1 for none: the one in front, else the nearest that can be seen
-export fn mythic_dock_tree_front(p: MythicDockPane*) -> int32 {
+export fn mythic_dock_tree_front(pane: MythicDockPane*) -> int32 {
   var front: int32 = 0;
-  for i: int64 in 0..p->tabs.len { if (p->tabs.data[i].key == p->front) { front = (int32)i; } }
-  var best: int32 = -1;
-  for i: int32 in 0..(int32)p->tabs.len {
-    if (!mythic_dock_tree_is_shown(&p->tabs.data[i])) { continue; }
-    if (best < 0 || far(i, front) < far(best, front)) { best = i; }
+
+  for i: int64 in 0..pane->tabs.len {
+    if (pane->tabs.data[i].key == pane->front) {
+      front = (int32)i;
+    }
   }
+
+  var best: int32 = -1;
+
+  for i: int32 in 0..(int32)pane->tabs.len {
+    if (!mythic_dock_tree_is_shown(&pane->tabs.data[i])) {
+      continue;
+    }
+
+    if (best < 0 || far(i, front) < far(best, front)) {
+      best = i;
+    }
+  }
+
   return best;
 }
 
-fn far(a: int32, b: int32) -> int32 { return if (a < b) b - a else a - b; }
+fn far(first_place: int32, second_place: int32) -> int32 {
+  return if (first_place < second_place) second_place - first_place else first_place - second_place;
+}
 
-fn take_tab(d: MythicDock*, at: MythicDockPlace) -> MythicDockTab {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, at.pane);
-  var t: MythicDockTab = p->tabs.data[at.tab];
-  for i: int64 in (int64)at.tab + 1..p->tabs.len { p->tabs.data[i - 1] = p->tabs.data[i]; }
-  p->tabs.len = p->tabs.len - 1;
-  if (p->front == t.key && p->tabs.len > 0) {
-    p->front = p->tabs.data[mythic_mini(at.tab, (int32)p->tabs.len - 1)].key;
+fn take_tab(dock: MythicDock*, at: MythicDockPlace) -> MythicDockTab {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, at.pane);
+  var tab: MythicDockTab = pane->tabs.data[at.tab];
+
+  for i: int64 in (int64)at.tab + 1..pane->tabs.len {
+    pane->tabs.data[i - 1] = pane->tabs.data[i];
   }
-  return t;
+
+  pane->tabs.len = pane->tabs.len - 1;
+
+  if (pane->front == tab.key && pane->tabs.len > 0) {
+    pane->front = pane->tabs.data[mythic_mini(at.tab, (int32)pane->tabs.len - 1)].key;
+  }
+
+  return tab;
 }
 
 // hangs pane under parent behind pane after, or first when after is 0
-fn hang(d: MythicDock*, pane: int32, parent: int32, after: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, pane);
-  p->parent = parent;
+fn hang(dock: MythicDock*, pane: int32, parent: int32, after: int32) {
+  var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+  found->parent = parent;
+
   if (after == 0) {
-    p->next = mythic_dock_tree_pane_at(d, parent)->first;
-    mythic_dock_tree_pane_at(d, parent)->first = pane;
+    found->next = mythic_dock_tree_pane_at(dock, parent)->first;
+    mythic_dock_tree_pane_at(dock, parent)->first = pane;
+
     return;
   }
-  p->next = mythic_dock_tree_pane_at(d, after)->next;
-  mythic_dock_tree_pane_at(d, after)->next = pane;
+
+  found->next = mythic_dock_tree_pane_at(dock, after)->next;
+  mythic_dock_tree_pane_at(dock, after)->next = pane;
 }
 
-export fn mythic_dock_tree_add_child(d: MythicDock*, parent: int32, pane: int32) {
-  var last: int32 = mythic_dock_tree_pane_at(d, parent)->first;
+export fn mythic_dock_tree_add_child(dock: MythicDock*, parent: int32, pane: int32) {
+  var last: int32 = mythic_dock_tree_pane_at(dock, parent)->first;
   var next: int32 = last;
+
   while (next != 0) {
     last = next;
-    next = mythic_dock_tree_pane_at(d, next)->next;
+    next = mythic_dock_tree_pane_at(dock, next)->next;
   }
-  hang(d, pane, parent, last);
+
+  hang(dock, pane, parent, last);
 }
 
-fn before(d: MythicDock*, pane: int32) -> int32 {
-  var parent: int32 = mythic_dock_tree_pane_at(d, pane)->parent;
-  var k: int32 = if (parent == 0) 0 else mythic_dock_tree_pane_at(d, parent)->first;
-  if (k == pane) { return 0; }
-  while (k != 0 && mythic_dock_tree_pane_at(d, k)->next != pane) {
-    k = mythic_dock_tree_pane_at(d, k)->next;
+fn before(dock: MythicDock*, pane: int32) -> int32 {
+  var parent: int32 = mythic_dock_tree_pane_at(dock, pane)->parent;
+  var k: int32 = if (parent == 0) 0 else mythic_dock_tree_pane_at(dock, parent)->first;
+
+  if (k == pane) {
+    return 0;
   }
+
+  while (k != 0 && mythic_dock_tree_pane_at(dock, k)->next != pane) {
+    k = mythic_dock_tree_pane_at(dock, k)->next;
+  }
+
   return k;
 }
 
-fn unhang(d: MythicDock*, pane: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, pane);
-  var left: int32 = before(d, pane);
-  if (left != 0) { mythic_dock_tree_pane_at(d, left)->next = p->next; }
-  else if (p->parent != 0) { mythic_dock_tree_pane_at(d, p->parent)->first = p->next; }
-  p->next = 0;
-  p->parent = 0;
+fn unhang(dock: MythicDock*, pane: int32) {
+  var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+  var left: int32 = before(dock, pane);
+
+  if (left != 0) {
+    mythic_dock_tree_pane_at(dock, left)->next = found->next;
+  } else if (found->parent != 0) {
+    mythic_dock_tree_pane_at(dock, found->parent)->first = found->next;
+  }
+
+  found->next = 0;
+  found->parent = 0;
 }
 
 // puts fresh where pane is
-fn stand_in(d: MythicDock*, pane: int32, fresh: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, pane);
-  mythic_dock_tree_pane_at(d, fresh)->size = p->size;
-  if (pane == d->root) {
-    d->root = fresh;
+fn stand_in(dock: MythicDock*, pane: int32, fresh: int32) {
+  var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+  mythic_dock_tree_pane_at(dock, fresh)->size = found->size;
+
+  if (pane == dock->root) {
+    dock->root = fresh;
+
     return;
   }
-  var parent: int32 = p->parent;
-  var left: int32 = before(d, pane);
-  unhang(d, pane);
-  hang(d, fresh, parent, left);
+
+  var parent: int32 = found->parent;
+  var left: int32 = before(dock, pane);
+  unhang(dock, pane);
+  hang(dock, fresh, parent, left);
 }
 
-export fn mythic_dock_tree_has_files(p: MythicDockPane*) -> bool {
-  for i: int64 in 0..p->tabs.len { if (p->tabs.data[i].file) { return true; } }
+export fn mythic_dock_tree_has_files(pane: MythicDockPane*) -> bool {
+  for i: int64 in 0..pane->tabs.len {
+    if (pane->tabs.data[i].file) {
+      return true;
+    }
+  }
+
   return false;
 }
 
 // another stack with files, which can be the middle from now on
-fn other_middle(d: MythicDock*, pane: int32) -> int32 {
-  for i: int64 in 1..d->panes.len {
-    var p: MythicDockPane* = &d->panes.data[i];
-    if (p->used && (int32)i != pane && mythic_dock_tree_has_files(p)) { return (int32)i; }
+fn other_middle(dock: MythicDock*, pane: int32) -> int32 {
+  for i: int64 in 1..dock->panes.len {
+    var other: MythicDockPane* = &dock->panes.data[i];
+
+    if (other->used && (int32)i != pane && mythic_dock_tree_has_files(other)) {
+      return (int32)i;
+    }
   }
+
   return 0;
 }
 
 // a split with one pane left becomes that pane, and one that runs the same way as its parent
 // gives its panes to it
-fn tidy_split(d: MythicDock*, split: int32) {
-  var s: MythicDockPane* = mythic_dock_tree_pane_at(d, split);
-  if (split == 0 || s->kind == MYTHIC_PANE_STACK) { return; }
-  var only: int32 = s->first;
-  if (only != 0 && mythic_dock_tree_pane_at(d, only)->next == 0) {
-    unhang(d, only);
-    stand_in(d, split, only);
-    s->used = false;
-    split = only;
-    s = mythic_dock_tree_pane_at(d, split);
+fn tidy_split(dock: MythicDock*, split: int32) {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, split);
+
+  if (split == 0 || pane->kind == MYTHIC_PANE_STACK) {
+    return;
   }
-  var parent: int32 = s->parent;
-  if (parent == 0 || s->kind != mythic_dock_tree_pane_at(d, parent)->kind) { return; }
+
+  var only: int32 = pane->first;
+
+  if (only != 0 && mythic_dock_tree_pane_at(dock, only)->next == 0) {
+    unhang(dock, only);
+    stand_in(dock, split, only);
+    pane->used = false;
+    split = only;
+    pane = mythic_dock_tree_pane_at(dock, split);
+  }
+
+  var parent: int32 = pane->parent;
+
+  if (parent == 0 || pane->kind != mythic_dock_tree_pane_at(dock, parent)->kind) {
+    return;
+  }
+
   var after: int32 = split;
-  while (s->first != 0) {
-    var child: int32 = s->first;
-    unhang(d, child);
-    hang(d, child, parent, after);
+
+  while (pane->first != 0) {
+    var child: int32 = pane->first;
+    unhang(dock, child);
+    hang(dock, child, parent, after);
     after = child;
   }
-  unhang(d, split);
-  s->used = false;
+
+  unhang(dock, split);
+  pane->used = false;
 }
 
-fn tidy(d: MythicDock*, pane: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, pane);
-  if (p->tabs.len > 0) { return; }
-  if (p->stays) {
-    var other: int32 = other_middle(d, pane);
-    if (other == 0) { return; }
-    mythic_dock_tree_pane_at(d, other)->stays = true;
+fn tidy(dock: MythicDock*, pane: int32) {
+  var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+
+  if (found->tabs.len > 0) {
+    return;
   }
-  if (pane == d->root) { return; }
-  var parent: int32 = p->parent;
-  unhang(d, pane);
-  free_pane(d, pane);
-  tidy_split(d, parent);
+
+  if (found->stays) {
+    var other: int32 = other_middle(dock, pane);
+
+    if (other == 0) {
+      return;
+    }
+
+    mythic_dock_tree_pane_at(dock, other)->stays = true;
+  }
+
+  if (pane == dock->root) {
+    return;
+  }
+
+  var parent: int32 = found->parent;
+  unhang(dock, pane);
+  free_pane(dock, pane);
+  tidy_split(dock, parent);
 }
 
 fn runs_along(side: int32) -> int32 {
-  if (side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_RIGHT) { return MYTHIC_PANE_ROW; }
+  if (side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_RIGHT) {
+    return MYTHIC_PANE_ROW;
+  }
+
   return MYTHIC_PANE_COLUMN;
 }
 
-export fn mythic_dock_tree_extent(r: MythicRect, kind: int32) -> float32 {
-  return if (kind == MYTHIC_PANE_ROW) r.w else r.h;
+export fn mythic_dock_tree_extent(rect: MythicRect, kind: int32) -> float32 {
+  return if (kind == MYTHIC_PANE_ROW) rect.w else rect.h;
 }
 
 // a new stack at a side of target, which gives the room when it does not share it anyway
-fn grow_stack(d: MythicDock*, target: int32, side: int32, size: float32) -> int32 {
-  var fresh: int32 = mythic_dock_tree_new_pane(d, MYTHIC_PANE_STACK);
+fn grow_stack(dock: MythicDock*, target: int32, side: int32, size: float32) -> int32 {
+  var fresh: int32 = mythic_dock_tree_new_pane(dock, MYTHIC_PANE_STACK);
   var along: int32 = runs_along(side);
   var first: bool = side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_TOP;
-  mythic_dock_tree_pane_at(d, fresh)->size = size;
-  if (mythic_dock_tree_pane_at(d, target)->kind == along) {
-    if (first) { hang(d, fresh, target, 0); } else { mythic_dock_tree_add_child(d, target, fresh); }
+  mythic_dock_tree_pane_at(dock, fresh)->size = size;
+
+  if (mythic_dock_tree_pane_at(dock, target)->kind == along) {
+    if (first) {
+      hang(dock, fresh, target, 0);
+    } else {
+      mythic_dock_tree_add_child(dock, target, fresh);
+    }
+
     return fresh;
   }
-  var parent: int32 = mythic_dock_tree_pane_at(d, target)->parent;
-  var room: float32 = mythic_dock_tree_extent(mythic_dock_tree_pane_at(d, target)->rect, along);
-  if (parent == 0 || mythic_dock_tree_pane_at(d, parent)->kind != along) {
-    parent = mythic_dock_tree_new_pane(d, along);
-    stand_in(d, target, parent);
-    hang(d, target, parent, 0);
+
+  var parent: int32 = mythic_dock_tree_pane_at(dock, target)->parent;
+  var room: float32 = mythic_dock_tree_extent(mythic_dock_tree_pane_at(dock, target)->rect, along);
+
+  if (parent == 0 || mythic_dock_tree_pane_at(dock, parent)->kind != along) {
+    parent = mythic_dock_tree_new_pane(dock, along);
+    stand_in(dock, target, parent);
+    hang(dock, target, parent, 0);
   }
-  if (room > size) { mythic_dock_tree_pane_at(d, target)->size = room - size; }
-  hang(d, fresh, parent, if (first) before(d, target) else target);
+
+  if (room > size) {
+    mythic_dock_tree_pane_at(dock, target)->size = room - size;
+  }
+
+  hang(dock, fresh, parent, if (first) before(dock, target) else target);
+
   return fresh;
 }
 
 /// room a panel gets at a side of target: what it had along that way, at most half of the target
 export fn mythic_dock_tree_drop_size(
-  d: MythicDock*,
+  dock: MythicDock*,
   key: uint64,
   target: int32,
   side: int32
 ) -> float32 {
   var along: int32 = runs_along(side);
-  var room: float32 = mythic_dock_tree_extent(mythic_dock_tree_pane_at(d, target)->rect, along);
-  var at: MythicDockPlace = mythic_dock_tree_find(d, key);
+  var room: float32 = mythic_dock_tree_extent(mythic_dock_tree_pane_at(dock, target)->rect, along);
+  var at: MythicDockPlace = mythic_dock_tree_find(dock, key);
   var size: float32 = room / 3.0;
-  if (at.pane != 0 && !mythic_dock_tree_pane_at(d, at.pane)->grows) {
-    var parent: int32 = mythic_dock_tree_pane_at(d, at.pane)->parent;
-    var had: float32 = mythic_dock_tree_extent(mythic_dock_tree_pane_at(d, at.pane)->rect, along);
-    if (parent != 0 && mythic_dock_tree_pane_at(d, parent)->kind == along && had > 0.0) {
+
+  if (at.pane != 0 && !mythic_dock_tree_pane_at(dock, at.pane)->grows) {
+    var parent: int32 = mythic_dock_tree_pane_at(dock, at.pane)->parent;
+    var had: float32 = mythic_dock_tree_extent(
+      mythic_dock_tree_pane_at(dock, at.pane)->rect,
+      along
+    );
+
+    if (parent != 0 && mythic_dock_tree_pane_at(dock, parent)->kind == along && had > 0.0) {
       size = had;
     }
-  } else if (at.pane != 0) { size = room / 2.0; }
-  if (room <= 0.0) { return if (along == MYTHIC_PANE_ROW) SIDE_WIDTH else SIDE_HEIGHT; }
+  } else if (at.pane != 0) {
+    size = room / 2.0;
+  }
+
+  if (room <= 0.0) {
+    return if (along == MYTHIC_PANE_ROW) SIDE_WIDTH else SIDE_HEIGHT;
+  }
+
   return mythic_roundf(mythic_minf(size, room / 2.0));
 }
 
 /// moves a panel to a side of pane target, or into it at tab place at for MYTHIC_SIDE_MIDDLE
 export fn mythic_dock_tree_place(
-  d: MythicDock*,
+  dock: MythicDock*,
   key: uint64,
   target: int32,
   side: int32,
   at: int32
 ) {
-  var from: MythicDockPlace = mythic_dock_tree_find(d, key);
-  if (from.pane == 0 || target == 0) { return; }
-  var to: int32 = target;
-  if (side != MYTHIC_SIDE_MIDDLE) {
-    var alone: bool = mythic_dock_tree_pane_at(d, from.pane)->tabs.len == 1;
-    if (from.pane == target && alone) { return; }
-    var size: float32 = mythic_dock_tree_drop_size(d, key, target, side);
-    to = grow_stack(d, target, side, size);
+  var from: MythicDockPlace = mythic_dock_tree_find(dock, key);
+
+  if (from.pane == 0 || target == 0) {
+    return;
   }
-  var t: MythicDockTab = take_tab(d, from);
-  t.open = true;
-  mythic_dock_tree_put_tab(d, to, at, t);
-  mythic_dock_tree_pane_at(d, to)->front = key;
-  if (to != from.pane) { tidy(d, from.pane); }
-  d->active = key;
-  d->filled = 0;
-  d->changes = d->changes + 1;
+
+  var to: int32 = target;
+
+  if (side != MYTHIC_SIDE_MIDDLE) {
+    var alone: bool = mythic_dock_tree_pane_at(dock, from.pane)->tabs.len == 1;
+
+    if (from.pane == target && alone) {
+      return;
+    }
+
+    var size: float32 = mythic_dock_tree_drop_size(dock, key, target, side);
+    to = grow_stack(dock, target, side, size);
+  }
+
+  var tab: MythicDockTab = take_tab(dock, from);
+  tab.open = true;
+  mythic_dock_tree_put_tab(dock, to, at, tab);
+  mythic_dock_tree_pane_at(dock, to)->front = key;
+
+  if (to != from.pane) {
+    tidy(dock, from.pane);
+  }
+
+  dock->active = key;
+  dock->filled = 0;
+  dock->changes = dock->changes + 1;
 }
 
 /// the stack that new files go to: that of the file used last, else the one that stays
-export fn mythic_dock_tree_middle(d: MythicDock*) -> int32 {
-  var at: MythicDockPlace = mythic_dock_tree_find(d, d->active);
-  if (at.pane != 0 && mythic_dock_tree_tab_at(d, at)->file) { return at.pane; }
-  for i: int64 in 1..d->panes.len {
-    if (d->panes.data[i].used && d->panes.data[i].stays) { return (int32)i; }
+export fn mythic_dock_tree_middle(dock: MythicDock*) -> int32 {
+  var at: MythicDockPlace = mythic_dock_tree_find(dock, dock->active);
+
+  if (at.pane != 0 && mythic_dock_tree_tab_at(dock, at)->file) {
+    return at.pane;
   }
+
+  for i: int64 in 1..dock->panes.len {
+    if (dock->panes.data[i].used && dock->panes.data[i].stays) {
+      return (int32)i;
+    }
+  }
+
   return 0;
 }
 
 // a stack that already holds a panel of this side, 0 for none
-fn stack_of_side(d: MythicDock*, side: int32) -> int32 {
-  for i: int64 in 1..d->panes.len {
-    var p: MythicDockPane* = &d->panes.data[i];
-    if (!p->used) { continue; }
-    for k: int64 in 0..p->tabs.len {
-      if (!p->tabs.data[k].file && p->tabs.data[k].side == side) { return (int32)i; }
+fn stack_of_side(dock: MythicDock*, side: int32) -> int32 {
+  for i: int64 in 1..dock->panes.len {
+    var pane: MythicDockPane* = &dock->panes.data[i];
+
+    if (!pane->used) {
+      continue;
+    }
+
+    for k: int64 in 0..pane->tabs.len {
+      if (!pane->tabs.data[k].file && pane->tabs.data[k].side == side) {
+        return (int32)i;
+      }
     }
   }
+
   return 0;
 }
 
 /// gives a panel that has no place one: files beside the file in front, others at their side
-export fn mythic_dock_tree_settle(d: MythicDock*, t: MythicDockTab) {
+export fn mythic_dock_tree_settle(dock: MythicDock*, tab: MythicDockTab) {
   var pane: int32 = 0;
-  if (t.file || t.side == MYTHIC_SIDE_MIDDLE) { pane = mythic_dock_tree_middle(d); }
-  else {
-    pane = stack_of_side(d, t.side);
+
+  if (tab.file || tab.side == MYTHIC_SIDE_MIDDLE) {
+    pane = mythic_dock_tree_middle(dock);
+  } else {
+    pane = stack_of_side(dock, tab.side);
+
     if (pane == 0) {
-      var size: float32 = if (runs_along(t.side) == MYTHIC_PANE_ROW) SIDE_WIDTH else SIDE_HEIGHT;
-      pane = grow_stack(d, d->root, t.side, size);
+      var size: float32 = if (runs_along(tab.side) == MYTHIC_PANE_ROW) SIDE_WIDTH else SIDE_HEIGHT;
+      pane = grow_stack(dock, dock->root, tab.side, size);
     }
   }
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, pane);
-  var at: int32 = (int32)p->tabs.len;
-  for i: int64 in 0..p->tabs.len {
-    if (t.file && p->tabs.data[i].key == p->front) { at = (int32)i + 1; }
+
+  var found: MythicDockPane* = mythic_dock_tree_pane_at(dock, pane);
+  var at: int32 = (int32)found->tabs.len;
+
+  for i: int64 in 0..found->tabs.len {
+    if (tab.file && found->tabs.data[i].key == found->front) {
+      at = (int32)i + 1;
+    }
   }
-  mythic_dock_tree_put_tab(d, pane, at, t);
-  p = mythic_dock_tree_pane_at(d, pane);
-  if (p->tabs.len == 1) { p->front = t.key; }
-  if (t.open) { d->changes = d->changes + 1; }
+
+  mythic_dock_tree_put_tab(dock, pane, at, tab);
+  found = mythic_dock_tree_pane_at(dock, pane);
+
+  if (found->tabs.len == 1) {
+    found->front = tab.key;
+  }
+
+  if (tab.open) {
+    dock->changes = dock->changes + 1;
+  }
 }
 
 /// closes a panel, which keeps its place
-export fn mythic_dock_tree_close(d: MythicDock*, at: MythicDockPlace) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, at.pane);
-  var key: uint64 = p->tabs.data[at.tab].key;
-  p->tabs.data[at.tab].open = false;
-  var next: int32 = mythic_dock_tree_front(p);
-  if (next >= 0) { p->front = p->tabs.data[next].key; }
-  if (d->filled == key) { d->filled = 0; }
-  if (d->active == key) { d->active = if (next >= 0) p->front else 0; }
-  d->changes = d->changes + 1;
+export fn mythic_dock_tree_close(dock: MythicDock*, at: MythicDockPlace) {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, at.pane);
+  var key: uint64 = pane->tabs.data[at.tab].key;
+  pane->tabs.data[at.tab].open = false;
+  var next: int32 = mythic_dock_tree_front(pane);
+
+  if (next >= 0) {
+    pane->front = pane->tabs.data[next].key;
+  }
+
+  if (dock->filled == key) {
+    dock->filled = 0;
+  }
+
+  if (dock->active == key) {
+    dock->active = if (next >= 0) pane->front else 0;
+  }
+
+  dock->changes = dock->changes + 1;
 }
 
 /// makes a panel fill the whole room, or puts it back when it does
-export fn mythic_dock_tree_fill(d: MythicDock*, key: uint64) {
-  if (d->filled == key) {
-    d->filled = 0;
+export fn mythic_dock_tree_fill(dock: MythicDock*, key: uint64) {
+  if (dock->filled == key) {
+    dock->filled = 0;
+
     return;
   }
-  mythic_dock_tree_show(d, key);
-  d->filled = key;
+
+  mythic_dock_tree_show(dock, key);
+  dock->filled = key;
 }
 
-export fn mythic_dock_tree_drop(d: MythicDock*, at: MythicDockPlace) {
-  var t: MythicDockTab = take_tab(d, at);
-  if (d->filled == t.key) { d->filled = 0; }
-  if (d->active == t.key) { d->active = mythic_dock_tree_pane_at(d, at.pane)->front; }
-  free((rawptr)t.name);
-  tidy(d, at.pane);
-  d->changes = d->changes + 1;
+export fn mythic_dock_tree_drop(dock: MythicDock*, at: MythicDockPlace) {
+  var tab: MythicDockTab = take_tab(dock, at);
+
+  if (dock->filled == tab.key) {
+    dock->filled = 0;
+  }
+
+  if (dock->active == tab.key) {
+    dock->active = mythic_dock_tree_pane_at(dock, at.pane)->front;
+  }
+
+  free((rawptr)tab.name);
+  tidy(dock, at.pane);
+  dock->changes = dock->changes + 1;
 }
 
 /// forgets files the app does not list
-export fn mythic_dock_tree_drop_lost_files(d: MythicDock*) { drop_files(d, 0); }
+export fn mythic_dock_tree_drop_lost_files(dock: MythicDock*) {
+  drop_files(dock, 0);
+}
 
 /// forgets files the app listed in the last frame and left out in this one
-export fn mythic_dock_tree_drop_closed_files(d: MythicDock*) { drop_files(d, -1); }
+export fn mythic_dock_tree_drop_closed_files(dock: MythicDock*) {
+  drop_files(dock, -1);
+}
 
-fn drop_files(d: MythicDock*, listed: int32) {
-  for i: int64 in 1..d->panes.len {
-    var k: int32 = (int32)d->panes.data[i].tabs.len - 1;
-    while (k >= 0 && d->panes.data[i].used) {
-      var t: MythicDockTab* = &d->panes.data[i].tabs.data[k];
+fn drop_files(dock: MythicDock*, listed: int32) {
+  for i: int64 in 1..dock->panes.len {
+    var k: int32 = (int32)dock->panes.data[i].tabs.len - 1;
+
+    while (k >= 0 && dock->panes.data[i].used) {
+      var tab: MythicDockTab* = &dock->panes.data[i].tabs.data[k];
       var at: MythicDockPlace = { pane: (int32)i, tab: k };
-      if (t->file && (t->listed == listed || t->listed < 0)) { mythic_dock_tree_drop(d, at); }
-      else if (t->listed < 0) { t->listed = 0; }
+
+      if (tab->file && (tab->listed == listed || tab->listed < 0)) {
+        mythic_dock_tree_drop(dock, at);
+      } else if (tab->listed < 0) {
+        tab->listed = 0;
+      }
+
       k = k - 1;
     }
   }
 }
 
-export fn mythic_dock_tree_show(d: MythicDock*, key: uint64) {
-  var at: MythicDockPlace = mythic_dock_tree_find(d, key);
+export fn mythic_dock_tree_show(dock: MythicDock*, key: uint64) {
+  var at: MythicDockPlace = mythic_dock_tree_find(dock, key);
+
   if (at.pane == 0) {
-    d->asked = key;
+    dock->asked = key;
+
     return;
   }
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(d, at.pane);
-  var t: MythicDockTab* = mythic_dock_tree_tab_at(d, at);
-  if (t->open && p->front == key && d->active == key) { return; }
-  if (!t->open || p->front != key) { d->changes = d->changes + 1; }
-  t->open = true;
-  p->front = key;
-  d->active = key;
-  if (d->filled != 0 && d->filled != key) { d->filled = 0; }
+
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, at.pane);
+  var tab: MythicDockTab* = mythic_dock_tree_tab_at(dock, at);
+
+  if (tab->open && pane->front == key && dock->active == key) {
+    return;
+  }
+
+  if (!tab->open || pane->front != key) {
+    dock->changes = dock->changes + 1;
+  }
+
+  tab->open = true;
+  pane->front = key;
+  dock->active = key;
+
+  if (dock->filled != 0 && dock->filled != key) {
+    dock->filled = 0;
+  }
 }

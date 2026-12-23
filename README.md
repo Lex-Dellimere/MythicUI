@@ -15,18 +15,25 @@ Without mbuild, put `mythic=path/to/MythicUI/src` in a `mettle.deps` file next t
 ```mettle
 import "mythic/mythic";
 
-struct App { count: int32; }
+struct App {
+  count: int32;
+}
 
-fn frame(ui: MythicUi*, ud: rawptr) {
-  var app: App* = (App*)ud;
+fn frame(ui: MythicUi*, data: rawptr) {
+  var app: App* = (App*)data;
   mythic_column_begin(ui, { pad: mythic_pad(24), gap: 12 });
-    if (mythic_button(ui, "Click me")) { app->count += 1; }
-    mythic_label(ui, "Clicked {app->count} times");
+
+  if (mythic_button(ui, "Click me")) {
+    app->count += 1;
+  }
+
+  mythic_label(ui, "Clicked {app->count} times");
   mythic_end(ui);
 }
 
 fn main() -> int32 {
   var app: App;
+
   return mythic_run({ title: "Hello", width: 480, height: 320 }, &frame, (rawptr)&app);
 }
 ```

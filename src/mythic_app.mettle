@@ -72,90 +72,168 @@ export struct MythicApp {
 // while hidden, timer frames come at most this often and draw nothing. Input still runs a frame.
 const MYTHIC_HIDDEN_FRAME_MS: int32 = 100;
 
-fn gl_on(app: MythicApp*) -> bool { return app->gl != 0 && app->gl_ready; }
+fn gl_on(app: MythicApp*) -> bool {
+  return app->gl != 0 && app->gl_ready;
+}
 
-fn gl_pending(app: MythicApp*) -> bool { return app->gl_due || (app->gl != 0 && !app->gl_ready); }
+fn gl_pending(app: MythicApp*) -> bool {
+  return app->gl_due || (app->gl != 0 && !app->gl_ready);
+}
 
 // test hook for the GL handoff and fallback: MYTHIC_GL_TEST=wait=N,lost=N,fail
-fn env_int(b: MythicBytes, key: string) -> int32 {
+fn env_int(bytes: MythicBytes, key: string) -> int32 {
   var k: int64 = (int64)key.length;
   var i: int64 = 0;
-  while (i + k <= b.len) {
+
+  while (i + k <= bytes.len) {
     var hit: bool = true;
-    if (i > 0) { hit = b.data[i - 1] == (uint8)44; }               // ','
-    if (hit) { for j: int64 in 0..k { if (b.data[i + j] != (uint8)key[j]) { hit = false; } } }
+
+    if (i > 0) {  // ','
+      hit = bytes.data[i - 1] == (uint8)44;
+    }
+
     if (hit) {
-      var v: int32 = 0;
-      var p: int64 = i + k;
-      if (p < b.len && b.data[p] == (uint8)61) {                    // '='
-        p = p + 1;
-        while (p < b.len && b.data[p] >= (uint8)48 && b.data[p] <= (uint8)57) {
-          v = v * 10 + (int32)(b.data[p] - (uint8)48);
-          p = p + 1;
+      for j: int64 in 0..k {
+        if (bytes.data[i + j] != (uint8)key[j]) {
+          hit = false;
         }
-        return v;
       }
+    }
+
+    if (hit) {
+      var value: int32 = 0;
+      var place: int64 = i + k;
+
+      if (place < bytes.len && bytes.data[place] == (uint8)61) {                    // '='
+        place = place + 1;
+
+        while (place < bytes.len && bytes.data[place] >= (uint8)48
+            && bytes.data[place] <= (uint8)57) {
+          value = value * 10 + (int32)(bytes.data[place] - (uint8)48);
+          place = place + 1;
+        }
+
+        return value;
+      }
+
       return 1;
     }
+
     i = i + 1;
   }
+
   return 0;
 }
 
 fn gl_test_env(app: MythicApp*) {
   var name: string = "MYTHIC_GL_TEST";
-  var b: MythicBytes;
-  if (!mythic_plat_env((uint8*)name.chars, (int64)name.length, &b)) { return; }
-  mythic_gl_test_hook(app->gl, env_int(b, "wait"), env_int(b, "lost"), env_int(b, "fail") != 0);
-  free((rawptr)b.data);
+  var bytes: MythicBytes;
+
+  if (!mythic_plat_env((uint8*)name.chars, (int64)name.length, &bytes)) {
+    return;
+  }
+
+  mythic_gl_test_hook(
+    app->gl,
+    env_int(bytes, "wait"),
+    env_int(bytes, "lost"),
+    env_int(bytes, "fail") != 0
+  );
+  free((rawptr)bytes.data);
 }
 
-fn env_is_1(p: MythicPlatform*, name: string) -> bool {
-  var mythic_getenv_cb: fn(rawptr, uint8*, int64, MythicBytes*) -> bool = p->getenv;
-  if (mythic_getenv_cb == 0) { return false; }
-  var b: MythicBytes;
-  if (!mythic_getenv_cb(p->self, (uint8*)name.chars, (int64)name.length, &b)) { return false; }
-  var on: bool = b.len > 0 && b.data[0] != (uint8)48;
-  if (b.data != 0) { free((rawptr)b.data); }
+fn env_is_1(platform: MythicPlatform*, name: string) -> bool {
+  var mythic_getenv_cb: fn(rawptr, uint8*, int64, MythicBytes*) -> bool = platform->getenv;
+
+  if (mythic_getenv_cb == 0) {
+    return false;
+  }
+
+  var bytes: MythicBytes;
+
+  if (!mythic_getenv_cb(platform->self, (uint8*)name.chars, (int64)name.length, &bytes)) {
+    return false;
+  }
+
+  var on: bool = bytes.len > 0 && bytes.data[0] != (uint8)48;
+
+  if (bytes.data != 0) {
+    free((rawptr)bytes.data);
+  }
+
   return on;
 }
 
 fn env_eq(name: string, want: string) -> bool {
-  var b: MythicBytes;
-  if (!mythic_plat_env((uint8*)name.chars, (int64)name.length, &b)) { return false; }
-  var same: bool = b.len == (int64)want.length;
-  if (same) { for i: int64 in 0..b.len { if (b.data[i] != (uint8)want[i]) { same = false; } } }
-  free((rawptr)b.data);
+  var bytes: MythicBytes;
+
+  if (!mythic_plat_env((uint8*)name.chars, (int64)name.length, &bytes)) {
+    return false;
+  }
+
+  var same: bool = bytes.len == (int64)want.length;
+
+  if (same) {
+    for i: int64 in 0..bytes.len {
+      if (bytes.data[i] != (uint8)want[i]) {
+        same = false;
+      }
+    }
+  }
+
+  free((rawptr)bytes.data);
+
   return same;
 }
 
-fn trace_cstr(c: cstring) {
-  var n: int64 = 0;
-  while (c != 0 && c[n] != (uint8)0 && n < 300) { n = n + 1; }
-  if (n > 0) { fwrite(c, 1, n, get_stdout()); }
+fn trace_cstr(text: cstring) {
+  var count: int64 = 0;
+
+  while (text != 0 && text[count] != (uint8)0 && count < 300) {
+    count = count + 1;
+  }
+
+  if (count > 0) {
+    fwrite(text, 1, count, get_stdout());
+  }
 }
 
 fn renderer_line(app: MythicApp*, why: cstring, asked: bool) {
   var ui: MythicUi* = app->ui;
+
   if (app->gl != 0) {
-    if (!ui->trace) { return; }
+    if (!ui->trace) {
+      return;
+    }
+
     print("trace: renderer gl (");
     print(glint_backend_name(app->glctx));
     print(", ");
     trace_cstr(glGetString(GL_RENDERER));
     print(", ");
     trace_cstr(glGetString(GL_VERSION));
-    if (app->glctx->robust_ctx) { print(", robust"); }
+
+    if (app->glctx->robust_ctx) {
+      print(", robust");
+    }
+
     println(")");
+
     return;
   }
+
   if (asked) {
     print_err("MythicUI: OpenGL unavailable, using the CPU renderer: ");
-    var n: int64 = 0;
-    while (why[n] != (uint8)0 && n < 300) { n = n + 1; }
-    fwrite(why, 1, n, get_stderr());
+    var count: int64 = 0;
+
+    while (why[count] != (uint8)0 && count < 300) {
+      count = count + 1;
+    }
+
+    fwrite(why, 1, count, get_stderr());
     print_err("\n");
   }
+
   if (ui->trace) {
     print("trace: renderer cpu (");
     trace_cstr(why);
@@ -165,7 +243,10 @@ fn renderer_line(app: MythicApp*, why: cstring, asked: bool) {
 }
 
 fn gl_drop(app: MythicApp*) {
-  if (app->gl_ready && !app->headless) { mythic_plat_gl_active(app->plat, false); }
+  if (app->gl_ready && !app->headless) {
+    mythic_plat_gl_active(app->plat, false);
+  }
+
   mythic_gl_destroy(app->gl);
   glint_close(app->glctx);
   app->gl = (MythicGLRenderer*)0;
@@ -174,20 +255,30 @@ fn gl_drop(app: MythicApp*) {
   app->force_full = true;
 }
 
-fn has_text(c: cstring, part: string) -> bool {
+fn has_text(text: cstring, part: string) -> bool {
   var from: int64 = 0;
-  while (c != 0 && c[from] != 0) {
-    var n: int64 = 0;
-    while (n < part.length && c[from + n] == part.chars[n]) { n = n + 1; }
-    if (n == part.length) { return true; }
+
+  while (text != 0 && text[from] != 0) {
+    var count: int64 = 0;
+
+    while (count < part.length && text[from + count] == part.chars[count]) {
+      count = count + 1;
+    }
+
+    if (count == part.length) {
+      return true;
+    }
+
     from = from + 1;
   }
+
   return false;
 }
 
 // Mesa's processor drivers are slower than our own renderer and hold over 100 MB
 fn gl_on_processor() -> bool {
   var name: cstring = glGetString(GL_RENDERER);
+
   return has_text(name, "llvmpipe") || has_text(name, "softpipe") || has_text(name, "swrast")
       || has_text(name, "Software Rasterizer");
 }
@@ -201,63 +292,101 @@ fn gl_close_context(app: MythicApp*) {
 fn gl_open(app: MythicApp*) {
   var why: cstring = "";
   var ui: MythicUi* = app->ui;
-  if (app->headless) { app->glctx = glint_open_headless(ui->dev_w, ui->dev_h, &app->gl_cfg); }
-  else { app->glctx = glint_open_existing(mythic_plat_gl_handle(app->plat), &app->gl_cfg); }
-  if (app->glctx == 0) { why = glint_error(); }
-  else if (!app->gl_asked && gl_on_processor()) {
+
+  if (app->headless) {
+    app->glctx = glint_open_headless(ui->dev_w, ui->dev_h, &app->gl_cfg);
+  } else {
+    app->glctx = glint_open_existing(mythic_plat_gl_handle(app->plat), &app->gl_cfg);
+  }
+
+  if (app->glctx == 0) {
+    why = glint_error();
+  } else if (!app->gl_asked && gl_on_processor()) {
     why = "this OpenGL draws on the processor";
     gl_close_context(app);
-  }
-  else {
+  } else {
     app->gl = mythic_gl_create_async(app->glctx, app->fonts, app->images, app->headless);
+
     if (app->gl == 0) {
       why = mythic_gl_error();
       gl_close_context(app);
+    } else {
+      gl_test_env(app);
     }
-    else { gl_test_env(app); }
   }
+
   renderer_line(app, why, app->gl_asked);
-  if (app->gl != 0 && ui->trace) { println("trace: gl program compiling"); }
+
+  if (app->gl != 0 && ui->trace) {
+    println("trace: gl program compiling");
+  }
 }
 
 // true when GL just took over from the CPU renderer, so a full frame is due
 fn gl_poll(app: MythicApp*) -> bool {
   if (app->gl_due) {
-    if (app->frames == 0) { return false; }
+    if (app->frames == 0) {
+      return false;
+    }
+
     app->gl_due = false;
     gl_open(app);
   }
-  if (app->gl == 0 || app->gl_ready) { return false; }
+
+  if (app->gl == 0 || app->gl_ready) {
+    return false;
+  }
+
   // headless has no window to keep alive, so wait
   var st: int32 = mythic_gl_poll(app->gl, app->headless);
-  if (st == 0) { return false; }
+
+  if (st == 0) {
+    return false;
+  }
+
   if (st > 0) {
     var warm_ms: float32 = 0.0;
+
     if (!app->headless) {
       // the driver compiles on the first draw (llvmpipe ~150 ms), so show a CPU frame,
       // draw one GL frame unseen, then switch
-      if (app->frames == 0) { return false; }
+      if (app->frames == 0) {
+        return false;
+      }
+
       var t0: int64 = app->plat->now_us(app->plat->self);
+
       if (!mythic_gl_warm(app->gl, &app->dl, app->fb_w, app->fb_h)) {
         gl_fail(app);
+
         return true;
       }
+
       warm_ms = (float32)(app->plat->now_us(app->plat->self) - t0) / 1000.0;
     }
+
     app->gl_ready = true;
     app->force_full = true;                 // the back buffer holds nothing yet: draw it all
+
     // the CPU frame under Expose is stale
-    if (!app->headless) { mythic_plat_gl_active(app->plat, true); }
+    if (!app->headless) {
+      mythic_plat_gl_active(app->plat, true);
+    }
+
     mythic_renderer_destroy(app->renderer);
     app->renderer = (MythicRenderer*)0;
+
     if (app->ui->trace) {
       println("trace: gl program ready after {app->frames} cpu frames (warm-up {warm_ms} ms)");
     }
+
     return true;
   }
+
   var why: cstring = mythic_gl_error();
   gl_drop(app);
   renderer_line(app, why, app->gl_asked);
+
   return true;
 }
 
@@ -267,45 +396,80 @@ fn app_create_on(
   headless: bool,
   scale: float32
 ) -> MythicApp* {
-  if (plat == 0) { return 0; }
-  var w: float32 = desc.width;
-  var h: float32 = desc.height;
-  if (w <= 0.0) { w = 960.0; }
-  if (h <= 0.0) { h = 640.0; }
+  if (plat == 0) {
+    return 0;
+  }
+
+  var width: float32 = desc.width;
+  var height: float32 = desc.height;
+
+  if (width <= 0.0) {
+    width = 960.0;
+  }
+
+  if (height <= 0.0) {
+    height = 640.0;
+  }
+
   var mw: float32 = desc.min_width;
   var mh: float32 = desc.min_height;
-  if (mw <= 0.0) { mw = mythic_minf(480.0, w); }
-  if (mh <= 0.0) { mh = mythic_minf(360.0, h); }
+
+  if (mw <= 0.0) {
+    mw = mythic_minf(480.0, width);
+  }
+
+  if (mh <= 0.0) {
+    mh = mythic_minf(360.0, height);
+  }
+
   var wd: MythicWindowDesc = {
     title: (uint8*)desc.title.chars,
     title_len: (int64)desc.title.length,
-    width: mythic_iround(w),
-    height: mythic_iround(h),
+    width: mythic_iround(width),
+    height: mythic_iround(height),
     min_width: mythic_iround(mw),
     min_height: mythic_iround(mh),
     resizable: true
   };
   // the env var wins over the desc
   var mode: int32 = desc.renderer;
-  if (env_eq("MYTHIC_RENDERER", "cpu")) { mode = MYTHIC_RENDERER_CPU; }
-  else if (env_eq("MYTHIC_RENDERER", "gl")) { mode = MYTHIC_RENDERER_GL; }
+
+  if (env_eq("MYTHIC_RENDERER", "cpu")) {
+    mode = MYTHIC_RENDERER_CPU;
+  } else if (env_eq("MYTHIC_RENDERER", "gl")) {
+    mode = MYTHIC_RENDERER_GL;
+  }
+
   var asked: bool = mode == MYTHIC_RENDERER_GL;
   var want_gl: bool = asked || (mode == MYTHIC_RENDERER_AUTO && !headless);
   var why: cstring = "asked for";
-  if (mode == MYTHIC_RENDERER_AUTO && headless) { why = "headless default"; }
+
+  if (mode == MYTHIC_RENDERER_AUTO && headless) {
+    why = "headless default";
+  }
+
   var cfg: GlintConfig = mythic_gl_config();
+
   if (want_gl && !headless) {
     var vid: int64 = 0;
     var depth: int32 = 0;
     mythic_plat_gl_connect(plat);               // X11 must connect before Glint's probe
     glint_x11_visual(&cfg, &vid, &depth);       // Windows needs no visual
+
     if (!mythic_plat_gl_prepare(plat, vid, depth)) {
       want_gl = false;
       why = glint_error();
-      if (why[0] == (uint8)0) { why = "the platform has no GL surface"; }
+
+      if (why[0] == (uint8)0) {
+        why = "the platform has no GL surface";
+      }
     }
   }
-  if (plat->open(plat->self, &wd) != 0) { return 0; }
+
+  if (plat->open(plat->self, &wd) != 0) {
+    return 0;
+  }
+
   var app: MythicApp* = new MythicApp;
   app->plat = plat;
   app->headless = headless;
@@ -315,11 +479,15 @@ fn app_create_on(
   var ui: MythicUi* = mythic_ctx_create(plat, app->fonts, app->images, &app->dl);
   app->ui = ui;
   ui->scale = scale;
-  ui->dev_w = mythic_iround(w * scale);
-  ui->dev_h = mythic_iround(h * scale);
+  ui->dev_w = mythic_iround(width * scale);
+  ui->dev_h = mythic_iround(height * scale);
   ui->size.x = (float32)ui->dev_w / scale;
   ui->size.y = (float32)ui->dev_h / scale;
-  if (desc.dark) { ui->theme = mythic_theme_dark(); }
+
+  if (desc.dark) {
+    ui->theme = mythic_theme_dark();
+  }
+
   ui->reduced_motion = desc.reduced_motion || env_is_1(plat, "MYTHIC_REDUCED_MOTION");
   ui->trace = env_is_1(plat, "MYTHIC_TRACE");
   ui->debug = env_is_1(plat, "MYTHIC_DEBUG");
@@ -327,18 +495,26 @@ fn app_create_on(
   app->renderer = mythic_renderer_create(app->fonts, app->images);
   app->gl_asked = asked;
   app->gl_cfg = cfg;
-  if (want_gl && headless) { gl_open(app); }
-  else if (want_gl) {
+
+  if (want_gl && headless) {
+    gl_open(app);
+  } else if (want_gl) {
     app->gl_due = true;
-    if (ui->trace) { println("trace: renderer cpu until gl starts"); }
+
+    if (ui->trace) {
+      println("trace: renderer cpu until gl starts");
+    }
+  } else if (asked || ui->trace) {
+    renderer_line(app, why, asked);
   }
-  else if (asked || ui->trace) { renderer_line(app, why, asked); }
+
   app->running = true;
   app->first = true;
   app->force_full = true;
   app->cursor_sent = MYTHIC_CURSOR_ARROW;
   plat->refresh = &app_refresh;
   plat->refresh_ud = (rawptr)app;
+
   return app;
 }
 
@@ -352,39 +528,62 @@ fn run_frame(
   var plat: MythicPlatform* = app->plat;
   mythic_ctx_frame_begin(ui, now);
   mythic_fonts_frame_begin(app->fonts, ui->frame);
+
   if (gl_on(app)) {
     ui->renderer = MYTHIC_RENDERER_GL;
   } else {
     ui->renderer = MYTHIC_RENDERER_CPU;
   }
+
   while (true) {
     mythic_ctx_pass_begin(ui);
-    if (mythic_frame_cb != 0) { mythic_frame_cb(ui, ud); }
+
+    if (mythic_frame_cb != 0) {
+      mythic_frame_cb(ui, ud);
+    }
+
     mythic_lay_run(ui);
-    if (!mythic_ctx_pass_end(ui)) { break; }
+
+    if (!mythic_ctx_pass_end(ui)) {
+      break;
+    }
   }
-  if (ui->close_requested && (!ui->close_cancelled || ui->close_forced)) { app->running = false; }
-  if (ui->close_forced) { app->running = false; }
-  if (ui->quit) { app->running = false; }
+
+  if (ui->close_requested && (!ui->close_cancelled || ui->close_forced)) {
+    app->running = false;
+  }
+
+  if (ui->close_forced) {
+    app->running = false;
+  }
+
+  if (ui->quit) {
+    app->running = false;
+  }
+
   mythic_ctx_frame_end(ui);
 
   // a GL window draws to its surface, CPU and headless GL go through the framebuffer
   var fb: MythicFramebuffer;
+
   if (gl_on(app) && !app->headless) {
     fb.w = mythic_maxi(ui->dev_w, 1);
     fb.h = mythic_maxi(ui->dev_h, 1);
   } else {
     fb = plat->framebuffer(plat->self);
   }
+
   if (fb.w != app->fb_w || fb.h != app->fb_h) {
     app->force_full = true;
     app->fb_w = fb.w;
     app->fb_h = fb.h;
   }
+
   if (fb.w > 0) {
     ui->dev_w = fb.w;
     ui->dev_h = fb.h;
   }
+
   mythic_dl_clear(&app->dl, fb.w, fb.h);
   var painter: MythicPainter = {
     dl: &app->dl,
@@ -394,45 +593,67 @@ fn run_frame(
     arena: ui->arena
   };
   mythic_lay_paint(ui, &painter);
-  if (mythic_fonts_busy(app->fonts)) { mythic_request_frame_in(ui, 1); }
-  var n: int32 = 0;
+
+  if (mythic_fonts_busy(app->fonts)) {
+    mythic_request_frame_in(ui, 1);
+  }
+
+  var count: int32 = 0;
   var skip: bool = app->hidden;               // draw nothing, then all of it once visible
   app->hidden_skipped = skip;
+
   if (gl_on(app) && !skip) {
-    n = mythic_gl_render(app->gl, &app->dl, fb.w, fb.h, app->force_full);
-    if (n < 0) {
+    count = mythic_gl_render(app->gl, &app->dl, fb.w, fb.h, app->force_full);
+
+    if (count < 0) {
       gl_fail(app);
       fb = plat->framebuffer(plat->self);
-      n = 0;
-    } else if (n > 0 && app->headless) {
+      count = 0;
+    } else if (count > 0 && app->headless) {
       if (app->force_full) {
         mythic_gl_read(app->gl, fb, (MythicRectI*)0, 0);
         plat->present(plat->self, (MythicRectI*)0, 0);
       } else {
-        mythic_gl_read(app->gl, fb, mythic_gl_dirty(app->gl), n);
-        plat->present(plat->self, mythic_gl_dirty(app->gl), n);
+        mythic_gl_read(app->gl, fb, mythic_gl_dirty(app->gl), count);
+        plat->present(plat->self, mythic_gl_dirty(app->gl), count);
       }
     }
   }
+
   if (!gl_on(app) && fb.px != 0 && !skip) {
-    n = mythic_renderer_render(app->renderer, &app->dl, fb, app->force_full);
-    if (app->force_full) { plat->present(plat->self, (MythicRectI*)0, 0); }
-    else if (n > 0) { plat->present(plat->self, mythic_renderer_dirty(app->renderer), n); }
+    count = mythic_renderer_render(app->renderer, &app->dl, fb, app->force_full);
+
+    if (app->force_full) {
+      plat->present(plat->self, (MythicRectI*)0, 0);
+    } else if (count > 0) {
+      plat->present(plat->self, mythic_renderer_dirty(app->renderer), count);
+    }
   }
+
   app->force_full = skip;
   app->first = false;
-  app->last_dirty = n;
+  app->last_dirty = count;
+
   if (ui->cursor != app->cursor_sent) {
     plat->set_cursor(plat->self, ui->cursor);
     app->cursor_sent = ui->cursor;
   }
+
   app->frames = app->frames + 1;
   var us: int64 = plat->now_us(plat->self) - now;
   var ms: float32 = (float32)us / 1000.0;
-  if (n > 0) { ui->frame_ms = ms; }
+
+  if (count > 0) {
+    ui->frame_ms = ms;
+  }
+
   if (ui->trace) {
-    if (skip) { println("trace: frame {app->frames} dirty=0 ms={ms} hidden"); }
-    else { println("trace: frame {app->frames} dirty={n} ms={ms}"); }
+    if (skip) {
+      println("trace: frame {app->frames} dirty=0 ms={ms} hidden");
+    } else {
+      println("trace: frame {app->frames} dirty={count} ms={ms}");
+    }
+
     fflush(get_stdout());   // buffered when it goes to a file
   }
 }
@@ -443,38 +664,62 @@ fn pump(app: MythicApp*) -> bool {
   var need: bool = app->first;
   var expose: bool = false;
   mythic_ctx_input_begin(ui);
+
   if (app->has_held) {
     if (mythic_ctx_feed(ui, &app->held)) {
       app->has_held = false;
       need = true;
     }
   }
+
   while (!app->has_held) {
     var ev: MythicEvent;
-    if (!plat->next_event(plat->self, &ev)) { break; }
+
+    if (!plat->next_event(plat->self, &ev)) {
+      break;
+    }
+
     if (ev.kind == MYTHIC_EV_EXPOSE) {
       expose = true;
       continue;
     }
-    if (ev.kind == MYTHIC_EV_RESIZE || ev.kind == MYTHIC_EV_SCALE) { app->force_full = true; }
+
+    if (ev.kind == MYTHIC_EV_RESIZE || ev.kind == MYTHIC_EV_SCALE) {
+      app->force_full = true;
+    }
+
     if (!mythic_ctx_feed(ui, &ev)) {
       app->held = ev;
       app->has_held = true;
     }
+
     need = true;
   }
+
   var now: int64 = plat->now_us(plat->self);
-  if (ui->next_frame_us > 0 && now >= ui->next_frame_us) { need = true; }
-  if (expose && app->hidden_skipped) { need = true; }   // frames were skipped while hidden
+
+  if (ui->next_frame_us > 0 && now >= ui->next_frame_us) {
+    need = true;
+  }
+
+  if (expose && app->hidden_skipped) {  // frames were skipped while hidden
+    need = true;
+  }
+
   // GL presents only damage, so a frame due on Expose draws it all
-  if (expose && need && gl_on(app)) { app->force_full = true; }
+  if (expose && need && gl_on(app)) {
+    app->force_full = true;
+  }
+
   if (!need && expose) {
-    if (!gl_on(app) || app->headless) { plat->present(plat->self, (MythicRectI*)0, 0); }
-    else if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) < 0) {
+    if (!gl_on(app) || app->headless) {
+      plat->present(plat->self, (MythicRectI*)0, 0);
+    } else if (mythic_gl_render(app->gl, &app->dl, app->fb_w, app->fb_h, true) < 0) {
       gl_fail(app);
       need = true;
     }
   }
+
   return need;
 }
 
@@ -482,22 +727,35 @@ fn pump(app: MythicApp*) -> bool {
 fn gl_fail(app: MythicApp*) {
   var why: cstring = mythic_gl_error();
   print_err("MythicUI: an OpenGL frame failed (");
-  var n: int64 = 0;
-  while (why[n] != (uint8)0 && n < 300) { n = n + 1; }
-  fwrite(why, 1, n, get_stderr());
+  var count: int64 = 0;
+
+  while (why[count] != (uint8)0 && count < 300) {
+    count = count + 1;
+  }
+
+  fwrite(why, 1, count, get_stderr());
   print_err("), using the CPU renderer\n");
+
   if (app->ui->trace) {
     print("trace: renderer cpu (a GL frame failed: ");
     trace_cstr(why);
     println(")");
   }
+
   gl_drop(app);
-  if (app->renderer == 0) { app->renderer = mythic_renderer_create(app->fonts, app->images); }
+
+  if (app->renderer == 0) {
+    app->renderer = mythic_renderer_create(app->fonts, app->images);
+  }
 }
 
-fn app_refresh(p: rawptr) {
-  var app: MythicApp* = (MythicApp*)p;
-  if (app == 0 || !app->running) { return; }
+fn app_refresh(pointer: rawptr) {
+  var app: MythicApp* = (MythicApp*)pointer;
+
+  if (app == 0 || !app->running) {
+    return;
+  }
+
   gl_poll(app);
   pump(app);
   app->force_full = true;
@@ -511,15 +769,24 @@ export fn mythic_run(
   ud: rawptr
 ) -> int32 {
   var app: MythicApp* = mythic_app_create(desc);
-  if (app == 0) { return 1; }
+
+  if (app == 0) {
+    return 1;
+  }
+
   while (mythic_app_step(app, mythic_frame_cb, ud, true)) { }
+
   var code: int32 = app->exit_code;
   mythic_app_destroy(app);
+
   return code;
 }
 
 fn owning_plat(app: MythicApp*) -> MythicApp* {
-  if (app != 0) { app->owns_plat = true; }
+  if (app != 0) {
+    app->owns_plat = true;
+  }
+
   return app;
 }
 
@@ -538,15 +805,31 @@ export fn mythic_app_create(desc: MythicAppDesc) -> MythicApp* {
 
 /// virtual clock, with scale in device px per logical px
 export fn mythic_app_create_headless(desc: MythicAppDesc, scale: float32) -> MythicApp* {
-  var s: float32 = scale;
-  if (s <= 0.0) { s = 1.0; }
-  var w: float32 = desc.width;
-  var h: float32 = desc.height;
-  if (w <= 0.0) { w = 960.0; }
-  if (h <= 0.0) { h = 640.0; }
+  var factor: float32 = scale;
+
+  if (factor <= 0.0) {
+    factor = 1.0;
+  }
+
+  var width: float32 = desc.width;
+  var height: float32 = desc.height;
+
+  if (width <= 0.0) {
+    width = 960.0;
+  }
+
+  if (height <= 0.0) {
+    height = 640.0;
+  }
+
   var plat: MythicPlatform* =
-      mythic_plat_headless_create(mythic_iround(w * s), mythic_iround(h * s), s);
-  return owning_plat(app_create_on(desc, plat, true, s));
+      mythic_plat_headless_create(
+        mythic_iround(width * factor),
+        mythic_iround(height * factor),
+        factor
+      );
+
+  return owning_plat(app_create_on(desc, plat, true, factor));
 }
 
 /// one loop iteration. With wait it blocks while idle. Returns false once the app should exit.
@@ -556,80 +839,132 @@ export fn mythic_app_step(
   ud: rawptr,
   wait: bool
 ) -> bool {
-  if (app == 0 || !app->running) { return false; }
+  if (app == 0 || !app->running) {
+    return false;
+  }
+
   var ui: MythicUi* = app->ui;
   var plat: MythicPlatform* = app->plat;
   app->frame_fn = mythic_frame_cb;
   app->ud = ud;
   var timeout: int32 = -1;
-  if (!wait || app->has_held || app->first) { timeout = 0; }
-  else if (ui->next_frame_us > 0) {
+
+  if (!wait || app->has_held || app->first) {
+    timeout = 0;
+  } else if (ui->next_frame_us > 0) {
     var dt: int64 = ui->next_frame_us - plat->now_us(plat->self);
+
     if (dt <= 0) {
       timeout = 0;
     } else {
       timeout = (int32)((dt + 999) / 1000);
     }
   }
+
   // poll the shader build again soon
-  if (gl_pending(app) && (timeout < 0 || timeout > 4)) { timeout = 4; }
+  if (gl_pending(app) && (timeout < 0 || timeout > 4)) {
+    timeout = 4;
+  }
+
   // while hidden, timer frames slow down but input and the first frame go at once
   if (app->hidden && timeout >= 0 && timeout < MYTHIC_HIDDEN_FRAME_MS && !app->has_held
       && !app->first) {
     timeout = MYTHIC_HIDDEN_FRAME_MS;
   }
+
   plat->wait(plat->self, timeout);
   app->hidden = !app->headless && mythic_plat_hidden(plat);
   var switched: bool = gl_poll(app);
+
   // shown again
   if (app->hidden_skipped && !app->hidden) {
     switched = true;
     app->force_full = true;
   }
-  if (pump(app) || switched) { run_frame(app, mythic_frame_cb, ud, plat->now_us(plat->self)); }
+
+  if (pump(app) || switched) {
+    run_frame(app, mythic_frame_cb, ud, plat->now_us(plat->self));
+  }
+
   return app->running;
 }
 
-export fn mythic_app_platform(app: MythicApp*) -> MythicPlatform* { return app->plat; }
-export fn mythic_app_ui(app: MythicApp*) -> MythicUi* { return app->ui; }
-export fn mythic_app_frames(app: MythicApp*) -> int64 { return app->frames; }
+export fn mythic_app_platform(app: MythicApp*) -> MythicPlatform* {
+  return app->plat;
+}
+
+export fn mythic_app_ui(app: MythicApp*) -> MythicUi* {
+  return app->ui;
+}
+
+export fn mythic_app_frames(app: MythicApp*) -> int64 {
+  return app->frames;
+}
+
 export fn mythic_app_framebuffer(app: MythicApp*) -> MythicFramebuffer {
   return app->plat->framebuffer(app->plat->self);
 }
+
 export fn mythic_app_save_png(app: MythicApp*, path: string) -> bool {
   if (gl_on(app) && !app->headless) {
-    var w: int32 = app->fb_w;
-    var h: int32 = app->fb_h;
-    if (w <= 0 || h <= 0) { return false; }
-    var px: uint32* = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
-    var shot: MythicFramebuffer = { px: px, w: w, h: h, stride: w };
+    var width: int32 = app->fb_w;
+    var height: int32 = app->fb_h;
+
+    if (width <= 0 || height <= 0) {
+      return false;
+    }
+
+    var px: uint32* = (uint32*)mythic_malloc((int64)width * (int64)height * 4);
+    var shot: MythicFramebuffer = { px: px, w: width, h: height, stride: width };
     mythic_gl_snapshot(app->gl, &app->dl, shot);
-    var ok: bool = mythic_png_write(path, px, w, h, w);
+    var ok: bool = mythic_png_write(path, px, width, height, width);
     free((rawptr)px);
+
     return ok;
   }
+
   var fb: MythicFramebuffer = mythic_app_framebuffer(app);
-  if (fb.px == 0) { return false; }
+
+  if (fb.px == 0) {
+    return false;
+  }
+
   return mythic_png_write(path, fb.px, fb.w, fb.h, fb.stride);
 }
 
 /// CPU while GL shaders still compile at start-up.
 export fn mythic_app_renderer(app: MythicApp*) -> int32 {
-  if (gl_on(app)) { return MYTHIC_RENDERER_GL; }
+  if (gl_on(app)) {
+    return MYTHIC_RENDERER_GL;
+  }
+
   return MYTHIC_RENDERER_CPU;
 }
 
 /// test hook: polls says "compiling" that many times, lost_after loses the context on that frame,
 /// fail fails the shader build.
 export fn mythic_app_gl_test(app: MythicApp*, polls: int32, lost_after: int32, fail: bool) {
-  if (app->gl != 0) { mythic_gl_test_hook(app->gl, polls, lost_after, fail); }
+  if (app->gl != 0) {
+    mythic_gl_test_hook(app->gl, polls, lost_after, fail);
+  }
 }
+
 export fn mythic_app_destroy(app: MythicApp*) {
-  if (app == 0) { return; }
+  if (app == 0) {
+    return;
+  }
+
   // before the window goes, since Glint frees only part of it after the X server dies
-  if (app->gl != 0) { gl_drop(app); }
+  if (app->gl != 0) {
+    gl_drop(app);
+  }
+
   app->plat->close(app->plat->self);
-  if (app->owns_plat) { free(app->plat->self); }
+
+  if (app->owns_plat) {
+    free(app->plat->self);
+  }
+
   mythic_ctx_destroy(app->ui);
   mythic_renderer_destroy(app->renderer);
   mythic_fonts_destroy(app->fonts);

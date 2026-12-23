@@ -12,148 +12,223 @@ const SCROLL_CLASS: int64 = 3;
 const ALL_MASTERS: int64 = 1;
 const AXES: int32 = 16;
 
-fn fp3232(p: uint8*, at: int64) -> float64 {
-  var whole: float64 = (float64)(int32)mythic_x11_rd32(p, at);
-  return whole + (float64)mythic_x11_rd32(p, at + 4) / 4294967296.0;
+fn fp3232(bytes: uint8*, at: int64) -> float64 {
+  var whole: float64 = (float64)(int32)mythic_x11_rd32(bytes, at);
+
+  return whole + (float64)mythic_x11_rd32(bytes, at + 4) / 4294967296.0;
 }
 
-export fn mythic_x11_pad_init(x: MythicX11*) {
-  var s: MythicX11Scroll* = &x->scroll;
+export fn mythic_x11_pad_init(x11: MythicX11*) {
+  var scroll: MythicX11Scroll* = &x11->scroll;
   var first: int64 = 0;
-  s->major = mythic_x11_query_extension(x, "XInputExtension", &first);
-  if (s->major == 0) { return; }
-  var r: uint8[8];
-  mythic_x11_wr8(&r[0], 0, s->major);
-  mythic_x11_wr8(&r[0], 1, QUERY_VERSION);
-  mythic_x11_wr16(&r[0], 2, 2);
-  mythic_x11_wr16(&r[0], 4, 2);
-  mythic_x11_wr16(&r[0], 6, 2);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 8));
-  // scroll axes came with 2.1
-  var major: int64 = if (p == 0) 0 else mythic_x11_rd16(p, 8);
-  if (major < 2 || (major == 2 && mythic_x11_rd16(p, 10) < 1)) {
-    s->major = 0;
+  scroll->major = mythic_x11_query_extension(x11, "XInputExtension", &first);
+
+  if (scroll->major == 0) {
+    return;
   }
-  if (p != 0) { free(p); }
+
+  var request: uint8[8];
+  mythic_x11_wr8(&request[0], 0, scroll->major);
+  mythic_x11_wr8(&request[0], 1, QUERY_VERSION);
+  mythic_x11_wr16(&request[0], 2, 2);
+  mythic_x11_wr16(&request[0], 4, 2);
+  mythic_x11_wr16(&request[0], 6, 2);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 8));
+  // scroll axes came with 2.1
+  var major: int64 = if (reply == 0) 0 else mythic_x11_rd16(reply, 8);
+
+  if (major < 2 || (major == 2 && mythic_x11_rd16(reply, 10) < 1)) {
+    scroll->major = 0;
+  }
+
+  if (reply != 0) {
+    free(reply);
+  }
 }
 
 /// raw motion comes from the whole desktop, so it is only selected while the pointer is inside
-export fn mythic_x11_pad_listen(x: MythicX11*, on: bool) {
-  if (x->scroll.major == 0 || x->scroll.on == on) { return; }
-  x->scroll.on = on;
-  var r: uint8[20];
-  mythic_x11_zero(&r[0], 20);
-  mythic_x11_wr8(&r[0], 0, x->scroll.major);
-  mythic_x11_wr8(&r[0], 1, SELECT_EVENTS);
-  mythic_x11_wr16(&r[0], 2, 5);
-  mythic_x11_wr32(&r[0], 4, x->root);
-  mythic_x11_wr16(&r[0], 8, 1);
-  mythic_x11_wr16(&r[0], 12, ALL_MASTERS);
-  mythic_x11_wr16(&r[0], 14, 1);
-  if (on) { mythic_x11_wr32(&r[0], 16, (int64)1 << RAW_MOTION); }
-  mythic_x11_send_req(x, &r[0], 20);
+export fn mythic_x11_pad_listen(x11: MythicX11*, on: bool) {
+  if (x11->scroll.major == 0 || x11->scroll.on == on) {
+    return;
+  }
+
+  x11->scroll.on = on;
+  var request: uint8[20];
+  mythic_x11_zero(&request[0], 20);
+  mythic_x11_wr8(&request[0], 0, x11->scroll.major);
+  mythic_x11_wr8(&request[0], 1, SELECT_EVENTS);
+  mythic_x11_wr16(&request[0], 2, 5);
+  mythic_x11_wr32(&request[0], 4, x11->root);
+  mythic_x11_wr16(&request[0], 8, 1);
+  mythic_x11_wr16(&request[0], 12, ALL_MASTERS);
+  mythic_x11_wr16(&request[0], 14, 1);
+
+  if (on) {
+    mythic_x11_wr32(&request[0], 16, (int64)1 << RAW_MOTION);
+  }
+
+  mythic_x11_send_req(x11, &request[0], 20);
 }
 
 /// reads the scroll axes out of an XIQueryDevice reply
-export fn mythic_x11_pad_read_axes(s: MythicX11Scroll*, p: uint8*) {
-  s->axis_count = 0;
+export fn mythic_x11_pad_read_axes(scroll: MythicX11Scroll*, reply: uint8*) {
+  scroll->axis_count = 0;
   var at: int64 = 32;
-  for d: int64 in 0..mythic_x11_rd16(p, 8) {
-    var device: int64 = mythic_x11_rd16(p, at);
-    var classes: int64 = mythic_x11_rd16(p, at + 6);
-    at = at + 12 + mythic_x11_pad4(mythic_x11_rd16(p, at + 8));
-    for c: int64 in 0..classes {
-      if (mythic_x11_rd16(p, at) == SCROLL_CLASS && s->axis_count < AXES) {
-        var a: MythicX11Axis* = &s->axes[s->axis_count];
-        a->device = device;
-        a->valuator = mythic_x11_rd16(p, at + 6);
-        a->sideways = mythic_x11_rd16(p, at + 8) == 2;
-        a->notch = fp3232(p, at + 16);
-        if (a->notch != 0.0) { s->axis_count = s->axis_count + 1; }
+
+  for device_index: int64 in 0..mythic_x11_rd16(reply, 8) {
+    var device: int64 = mythic_x11_rd16(reply, at);
+    var classes: int64 = mythic_x11_rd16(reply, at + 6);
+    at = at + 12 + mythic_x11_pad4(mythic_x11_rd16(reply, at + 8));
+
+    for class: int64 in 0..classes {
+      if (mythic_x11_rd16(reply, at) == SCROLL_CLASS && scroll->axis_count < AXES) {
+        var axis: MythicX11Axis* = &scroll->axes[scroll->axis_count];
+        axis->device = device;
+        axis->valuator = mythic_x11_rd16(reply, at + 6);
+        axis->sideways = mythic_x11_rd16(reply, at + 8) == 2;
+        axis->notch = fp3232(reply, at + 16);
+
+        if (axis->notch != 0.0) {
+          scroll->axis_count = scroll->axis_count + 1;
+        }
       }
-      at = at + mythic_x11_rd16(p, at + 2) * 4;
+
+      at = at + mythic_x11_rd16(reply, at + 2) * 4;
     }
   }
 }
 
-fn knows(s: MythicX11Scroll*, device: int64) -> bool {
-  if (device == s->plain) { return true; }
-  for i: int32 in 0..s->axis_count { if (s->axes[i].device == device) { return true; } }
+fn knows(scroll: MythicX11Scroll*, device: int64) -> bool {
+  if (device == scroll->plain) {
+    return true;
+  }
+
+  for i: int32 in 0..scroll->axis_count {
+    if (scroll->axes[i].device == device) {
+      return true;
+    }
+  }
+
   return false;
 }
 
 /// asks about a device that moved for the first time. it waits for a reply, so it must not run
 /// while a packet is read: a wait inside another wait loses the outer reply
-export fn mythic_x11_pad_learn(x: MythicX11*) {
-  var s: MythicX11Scroll* = &x->scroll;
-  if (s->unknown == 0) { return; }
-  query_axes(x);
-  if (!knows(s, s->unknown)) { s->plain = s->unknown; }
-  s->unknown = 0;
+export fn mythic_x11_pad_learn(x11: MythicX11*) {
+  var scroll: MythicX11Scroll* = &x11->scroll;
+
+  if (scroll->unknown == 0) {
+    return;
+  }
+
+  query_axes(x11);
+
+  if (!knows(scroll, scroll->unknown)) {
+    scroll->plain = scroll->unknown;
+  }
+
+  scroll->unknown = 0;
 }
 
-fn query_axes(x: MythicX11*) {
-  var r: uint8[8];
-  mythic_x11_zero(&r[0], 8);
-  mythic_x11_wr8(&r[0], 0, x->scroll.major);
-  mythic_x11_wr8(&r[0], 1, QUERY_DEVICE);
-  mythic_x11_wr16(&r[0], 2, 2);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 8));
-  if (p == 0) { return; }
-  mythic_x11_pad_read_axes(&x->scroll, p);
-  free(p);
+fn query_axes(x11: MythicX11*) {
+  var request: uint8[8];
+  mythic_x11_zero(&request[0], 8);
+  mythic_x11_wr8(&request[0], 0, x11->scroll.major);
+  mythic_x11_wr8(&request[0], 1, QUERY_DEVICE);
+  mythic_x11_wr16(&request[0], 2, 2);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 8));
+
+  if (reply == 0) {
+    return;
+  }
+
+  mythic_x11_pad_read_axes(&x11->scroll, reply);
+  free(reply);
 }
 
 /// how far a raw motion packet scrolls, in notches, +y down. false when it is no part of a notch
-export fn mythic_x11_pad_notches(s: MythicX11Scroll*, e: uint8*, out: MythicVec2*) -> bool {
-  var device: int64 = mythic_x11_rd16(e, 20);
-  var mask_bytes: int64 = mythic_x11_rd16(e, 22) * 4;
+export fn mythic_x11_pad_notches(
+  scroll: MythicX11Scroll*,
+  event: uint8*,
+  out: MythicVec2*
+) -> bool {
+  var device: int64 = mythic_x11_rd16(event, 20);
+  var mask_bytes: int64 = mythic_x11_rd16(event, 22) * 4;
   var value: int64 = 32 + mask_bytes;
   var smooth: bool = false;
-  for v: int64 in 0..mask_bytes * 8 {
-    if (((mythic_x11_rd8(e, 32 + v / 8) >> (v % 8)) & 1) == 0) { continue; }
-    for i: int32 in 0..s->axis_count {
-      var a: MythicX11Axis* = &s->axes[i];
-      if (a->device != device || a->valuator != v) { continue; }
-      var n: float64 = fp3232(e, value) / a->notch;
-      if (n != (float64)(int64)n) { smooth = true; }
-      if (a->sideways) {
-        out->x = (float32)n;
+
+  for valuator: int64 in 0..mask_bytes * 8 {
+    if (((mythic_x11_rd8(event, 32 + valuator / 8) >> (valuator % 8)) & 1) == 0) {
+      continue;
+    }
+
+    for i: int32 in 0..scroll->axis_count {
+      var axis: MythicX11Axis* = &scroll->axes[i];
+
+      if (axis->device != device || axis->valuator != valuator) {
+        continue;
+      }
+
+      var notches: float64 = fp3232(event, value) / axis->notch;
+
+      if (notches != (float64)(int64)notches) {
+        smooth = true;
+      }
+
+      if (axis->sideways) {
+        out->x = (float32)notches;
       } else {
-        out->y = (float32)n;
+        out->y = (float32)notches;
       }
     }
+
     value = value + 8;
   }
+
   return smooth;
 }
 
-/// true when e, a GenericEvent, was raw motion. a part of a notch becomes a pixel scroll
-export fn mythic_x11_pad_raw_motion(x: MythicX11*, e: uint8*) -> bool {
-  var s: MythicX11Scroll* = &x->scroll;
-  if (s->major == 0 || mythic_x11_rd8(e, 1) != s->major) { return false; }
-  if (mythic_x11_rd16(e, 8) != RAW_MOTION) { return false; }
-  var device: int64 = mythic_x11_rd16(e, 20);
-  if (!knows(s, device)) {
-    s->unknown = device;
+/// true when event, a GenericEvent, was raw motion. a part of a notch becomes a pixel scroll
+export fn mythic_x11_pad_raw_motion(x11: MythicX11*, event: uint8*) -> bool {
+  var scroll: MythicX11Scroll* = &x11->scroll;
+
+  if (scroll->major == 0 || mythic_x11_rd8(event, 1) != scroll->major) {
+    return false;
+  }
+
+  if (mythic_x11_rd16(event, 8) != RAW_MOTION) {
+    return false;
+  }
+
+  var device: int64 = mythic_x11_rd16(event, 20);
+
+  if (!knows(scroll, device)) {
+    scroll->unknown = device;
+
     return true;
   }
+
   var turn: MythicVec2;
-  if (!mythic_x11_pad_notches(s, e, &turn)) { return true; }
-  s->time = mythic_x11_rd32(e, 12);
-  var px: float32 = MYTHIC_WHEEL_NOTCH * x->scale;
+
+  if (!mythic_x11_pad_notches(scroll, event, &turn)) {
+    return true;
+  }
+
+  scroll->time = mythic_x11_rd32(event, 12);
+  var px: float32 = MYTHIC_WHEEL_NOTCH * x11->scale;
   var ev: MythicEvent = {
     kind: MYTHIC_EV_WHEEL,
     precise: true,
     wheel_x: turn.x * px,
     wheel_y: -turn.y * px,
-    mods: x->mods
+    mods: x11->mods
   };
-  mythic_x11_push_ev(x, ev);
+  mythic_x11_push_ev(x11, ev);
+
   return true;
 }
 
 /// the server also sends a wheel button for each full notch of smooth scrolling, at the same time
-export fn mythic_x11_pad_repeats(x: MythicX11*, button_time: int64) -> bool {
-  return x->scroll.time != 0 && x->scroll.time == button_time;
+export fn mythic_x11_pad_repeats(x11: MythicX11*, button_time: int64) -> bool {
+  return x11->scroll.time != 0 && x11->scroll.time == button_time;
 }

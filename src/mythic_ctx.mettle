@@ -37,6 +37,7 @@ export fn mythic_ctx_create(
   ui->opacity = 1.0;
   ui->opacity_base = 1.0;
   ui->arena = &ui->arenas[0];
+
   return ui;
 }
 
@@ -61,15 +62,21 @@ export fn mythic_ctx_destroy(ui: MythicUi*) {
   mythic_vec_free<uint64>(&ui->wheel_claims_a);
   mythic_vec_free<uint64>(&ui->wheel_claims_b);
   mythic_ctx_popup_free(ui);
-  if (ui->files != 0) { ui->mythic_files_free_cb(ui->files); }
+
+  if (ui->files != 0) {
+    ui->mythic_files_free_cb(ui->files);
+  }
+
   mythic_edit_clear(ui);
   mythic_ctx_input_begin(ui);
   free((rawptr)ui);
 }
 
 var g_gc_cut: int64 = 0;
-fn gc_keep(p: rawptr) -> bool {
-  var lf: int64* = (int64*)p;
+
+fn gc_keep(pointer: rawptr) -> bool {
+  var lf: int64* = (int64*)pointer;
+
   return *lf >= g_gc_cut;
 }
 
@@ -77,14 +84,21 @@ fn gc_keep(p: rawptr) -> bool {
 export fn mythic_ctx_frame_begin(ui: MythicUi*, now_us: int64) {
   ui->frame = ui->frame + 1;
   ui->arena = &ui->arenas[ui->frame & 1];
-  var t: MythicVec<MythicHit>* = ui->hits_prev;
+  var list: MythicVec<MythicHit>* = ui->hits_prev;
   ui->hits_prev = ui->hits_cur;
-  ui->hits_cur = t;
+  ui->hits_cur = list;
   ui->time_us = now_us;
   var dt_us: int64 = now_us - ui->last_time_us;
+
   // after idle, the first animation step is one nominal frame, not the idle gap
-  if (!ui->anim_prev || ui->last_time_us == 0 || dt_us <= 0) { dt_us = 16667; }
-  if (dt_us > 50000) { dt_us = 50000; }
+  if (!ui->anim_prev || ui->last_time_us == 0 || dt_us <= 0) {
+    dt_us = 16667;
+  }
+
+  if (dt_us > 50000) {
+    dt_us = 50000;
+  }
+
   ui->dt = (float32)dt_us / 1000000.0;
   ui->last_time_us = now_us;
   ui->anim_prev = false;
@@ -106,6 +120,7 @@ export fn mythic_ctx_frame_begin(ui: MythicUi*, now_us: int64) {
   mythic_ctx_popup_input(ui);
   mythic_ctx_scroll_route(ui);
   mythic_ctx_focus_keys(ui);
+
   if (ui->frame % 60 == 0 && ui->frame > 600) {
     g_gc_cut = ui->frame - 600;
     mythic_map_sweep<MythicWState>(&ui->states, &gc_keep);
@@ -134,18 +149,18 @@ export fn mythic_ctx_pass_begin(ui: MythicUi*) {
   mythic_vec_clear<MythicNode*>(&ui->floats);
   ui->float_order = (MythicNode**)0;
   mythic_ctx_popup_pass_begin(ui);
-  var r: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
-  r->box.width.mode = MYTHIC_FIXED;
-  r->box.width.value = ui->size.x;
-  r->box.height.mode = MYTHIC_FIXED;
-  r->box.height.value = ui->size.y;
-  r->nid = (uint64)1;
-  r->opacity = 1.0;
-  ui->root = r;
-  ui->cur = r;
+  var node: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
+  node->box.width.mode = MYTHIC_FIXED;
+  node->box.width.value = ui->size.x;
+  node->box.height.mode = MYTHIC_FIXED;
+  node->box.height.value = ui->size.y;
+  node->nid = (uint64)1;
+  node->opacity = 1.0;
+  ui->root = node;
+  ui->cur = node;
   ui->last_node = 0;
-  var z: MythicResp;
-  ui->last = z;
+  var response: MythicResp;
+  ui->last = response;
 }
 
 /// returns true when the frame callback must run again (a settle pass, at most 2)
@@ -158,23 +173,41 @@ export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
   mythic_ctx_drop_hidden_focus(ui);
   mythic_ctx_popup_pass_end(ui);
   var nh: uint64 = mythic_ctx_hit_test(ui, ui->hits_cur);
-  if (mythic_ctx_popup_blocks(ui, ui->hits_cur)) { nh = 0; }
+
+  if (mythic_ctx_popup_blocks(ui, ui->hits_cur)) {
+    nh = 0;
+  }
+
   if (ui->pass == 0) {
     // only the first pass consumes input, so clicks never double-fire
-    if (ui->in.mouse_pressed[1] && !ui->focus_claimed) { ui->focus_id = ui->pop.pressed; }
+    if (ui->in.mouse_pressed[1] && !ui->focus_claimed) {
+      ui->focus_id = ui->pop.pressed;
+    }
+
     if (ui->in.mouse_released[1] || !ui->in.mouse_down[1]) {
       // this pass still reported the drag, so settle without it
-      if (ui->active_id != 0 && ui->drag_on) { ui->repass = true; }
+      if (ui->active_id != 0 && ui->drag_on) {
+        ui->repass = true;
+      }
+
       ui->active_id = 0;
     }
+
     // Escape that no widget consumed clears focus
-    if (mythic_key_pressed(ui, MYTHIC_KEY_ESCAPE, -1)) { ui->focus_id = 0; }
+    if (mythic_key_pressed(ui, MYTHIC_KEY_ESCAPE, -1)) {
+      ui->focus_id = 0;
+    }
+
     // widgets before a focus change drew the old focus, so settle
-    if (ui->focus_id != ui->pass_focus) { ui->repass = true; }
+    if (ui->focus_id != ui->pass_focus) {
+      ui->repass = true;
+    }
+
     for i: int32 in 0..4 {
       ui->in.mouse_pressed[i] = false;
       ui->in.mouse_released[i] = false;
     }
+
     mythic_vec_clear<MythicKeyEvent>(&ui->in.keys);
     mythic_vec_clear<uint32>(&ui->in.text);
     ui->in.wheel.x = 0.0;
@@ -185,258 +218,439 @@ export fn mythic_ctx_pass_end(ui: MythicUi*) -> bool {
     var still: MythicVec2;
     ui->drag_delta = still;
   }
+
   var again: bool = nh != ui->hovered_id || ui->repass || (ui->frame == 1 && ui->pass == 0);
-  if (ui->pass >= 2) { again = false; }
+
+  if (ui->pass >= 2) {
+    again = false;
+  }
+
   ui->hovered_id = nh;
   ui->pass = ui->pass + 1;
+
   return again;
 }
 
 /// drops focus and active IDs whose widgets were not declared
 export fn mythic_ctx_frame_end(ui: MythicUi*) {
-  if (ui->active_id != 0 && !ui->active_seen) { ui->active_id = 0; }
-  if (ui->focus_id != 0 && !ui->focus_seen) { ui->focus_id = 0; }
+  if (ui->active_id != 0 && !ui->active_seen) {
+    ui->active_id = 0;
+  }
+
+  if (ui->focus_id != 0 && !ui->focus_seen) {
+    ui->focus_id = 0;
+  }
+
   ui->anim_prev = ui->anim_active;
   ui->close_requested = false;
   ui->close_cancelled = false;
 }
 
 export fn mythic_ctx_node_add(ui: MythicUi*, kind: int32) -> MythicNode* {
-  var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
-  n->kind = kind;
-  n->opacity = ui->opacity;
-  var p: MythicNode* = ui->cur;
-  n->parent = p;
-  if (p->last == 0) {
-    p->first = n;
+  var node: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
+  node->kind = kind;
+  node->opacity = ui->opacity;
+  var parent: MythicNode* = ui->cur;
+  node->parent = parent;
+
+  if (parent->last == 0) {
+    parent->first = node;
   } else {
-    p->last->next = n;
+    parent->last->next = node;
   }
-  p->last = n;
-  n->nid = mythic_hash_u64(p->nid, (uint64)p->child_count);
-  p->child_count = p->child_count + 1;
-  ui->last_node = n;
-  return n;
+
+  parent->last = node;
+  node->nid = mythic_hash_u64(parent->nid, (uint64)parent->child_count);
+  parent->child_count = parent->child_count + 1;
+  ui->last_node = node;
+
+  return node;
 }
 
 /// takes the ID scope and opacity of where it is declared, but stays out of its parent's layout
 export fn mythic_ctx_float_add(ui: MythicUi*) -> MythicNode* {
-  var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
-  n->opacity = ui->opacity;
-  var p: MythicNode* = ui->cur;
-  n->parent = p;
+  var node: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
+  node->opacity = ui->opacity;
+  var parent: MythicNode* = ui->cur;
+  node->parent = parent;
   // no child index, so a tooltip coming and going keeps its siblings' IDs
-  var k: int64 = 0;
+  var last: int64 = 0;
+
   for i: int64 in 0..ui->floats.len {
-    if (ui->floats.data[i]->parent == p && ui->floats.data[i]->box.id == 0) { k = k + 1; }
+    if (ui->floats.data[i]->parent == parent && ui->floats.data[i]->box.id == 0) {
+      last = last + 1;
+    }
   }
-  n->nid = mythic_hash_u64(p->nid ^ (uint64)0x666C6F6174, (uint64)k);
-  mythic_vec_push<MythicNode*>(&ui->floats, n);
-  ui->last_node = n;
-  return n;
+
+  node->nid = mythic_hash_u64(parent->nid ^ (uint64)0x666C6F6174, (uint64)last);
+  mythic_vec_push<MythicNode*>(&ui->floats, node);
+  ui->last_node = node;
+
+  return node;
 }
 
 export fn mythic_ctx_overlay_add(ui: MythicUi*) -> MythicNode* {
-  var n: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
-  n->opacity = ui->opacity;
-  var p: MythicNode* = ui->cur;
-  n->parent = p;
-  n->nid = mythic_hash_u64(p->nid, (uint64)p->child_count);
-  p->child_count = p->child_count + 1;
-  if (p->over == 0) { p->over = n; } else {
-    var o: MythicNode* = p->over;
-    while (o->next != 0) { o = o->next; }
-    o->next = n;
+  var node: MythicNode* = (MythicNode*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicNode));
+  node->opacity = ui->opacity;
+  var parent: MythicNode* = ui->cur;
+  node->parent = parent;
+  node->nid = mythic_hash_u64(parent->nid, (uint64)parent->child_count);
+  parent->child_count = parent->child_count + 1;
+
+  if (parent->over == 0) {
+    parent->over = node;
+  } else {
+    var sibling: MythicNode* = parent->over;
+
+    while (sibling->next != 0) {
+      sibling = sibling->next;
+    }
+
+    sibling->next = node;
   }
-  ui->last_node = n;
-  return n;
+
+  ui->last_node = node;
+
+  return node;
 }
 
-export fn mythic_quit(ui: MythicUi*) { ui->quit = true; }
-export fn mythic_close_requested(ui: MythicUi*) -> bool { return ui->close_requested; }
+export fn mythic_quit(ui: MythicUi*) {
+  ui->quit = true;
+}
+
+export fn mythic_close_requested(ui: MythicUi*) -> bool {
+  return ui->close_requested;
+}
+
 /// call in the frame that got the close request
-export fn mythic_cancel_close(ui: MythicUi*) { ui->close_cancelled = true; }
+export fn mythic_cancel_close(ui: MythicUi*) {
+  ui->close_cancelled = true;
+}
+
 /// the window's title. calling it every frame costs nothing while the text stays the same
 export fn mythic_set_title(ui: MythicUi*, title: string) {
   var hash: uint64 = mythic_hash_str(0, title);
-  if (ui->plat == 0 || ui->title_hash == hash) { return; }
+
+  if (ui->plat == 0 || ui->title_hash == hash) {
+    return;
+  }
+
   ui->title_hash = hash;
   ui->plat->set_title(ui->plat->self, (uint8*)title.chars, (int64)title.length);
 }
+
 /// seconds since the previous frame (one nominal frame after idle)
-export fn mythic_dt(ui: MythicUi*) -> float32 { return ui->dt; }
+export fn mythic_dt(ui: MythicUi*) -> float32 {
+  return ui->dt;
+}
+
 /// 0 before the first frame.
-export fn mythic_renderer(ui: MythicUi*) -> int32 { return ui->renderer; }
+export fn mythic_renderer(ui: MythicUi*) -> int32 {
+  return ui->renderer;
+}
+
 /// from input to present, for the last frame that drew
-export fn mythic_frame_ms(ui: MythicUi*) -> float32 { return ui->frame_ms; }
-export fn mythic_time_us(ui: MythicUi*) -> int64 { return ui->time_us; }
-export fn mythic_scale(ui: MythicUi*) -> float32 { return ui->scale; }
+export fn mythic_frame_ms(ui: MythicUi*) -> float32 {
+  return ui->frame_ms;
+}
+
+export fn mythic_time_us(ui: MythicUi*) -> int64 {
+  return ui->time_us;
+}
+
+export fn mythic_scale(ui: MythicUi*) -> float32 {
+  return ui->scale;
+}
+
 /// 0.5 to 8 device px per logical px from the next frame on, or 0 for the monitor's own scale.
 /// the window keeps its size. calling it every frame costs nothing while the scale stays the same
 export fn mythic_set_scale(ui: MythicUi*, scale: float32) {
   var asked: float32 = if (scale > 0.0) mythic_clampf(scale, 0.5, 8.0) else 0.0;
-  if (ui->plat == 0 || ui->plat->set_scale == 0 || asked == ui->scale_asked) { return; }
+
+  if (ui->plat == 0 || ui->plat->set_scale == 0 || asked == ui->scale_asked) {
+    return;
+  }
+
   ui->scale_asked = asked;
   ui->plat->set_scale(ui->plat->self, asked);
 }
+
 /// logical px
-export fn mythic_window_size(ui: MythicUi*) -> MythicVec2 { return ui->size; }
-/// the loop wakes at the earliest request
-export fn mythic_request_frame_in(ui: MythicUi*, ms: int32) {
-  var t: int64 = ui->time_us + (int64)ms * 1000;
-  if (ui->next_frame_us == 0 || t < ui->next_frame_us) { ui->next_frame_us = t; }
-}
-/// runs the frame callback once more before presenting (max 2 extra passes)
-export fn mythic_request_repass(ui: MythicUi*) { ui->repass = true; }
-export fn mythic_set_cursor(ui: MythicUi*, cursor: int32) { ui->cursor = cursor; }
-/// marks the window in the task bar until the user goes to it. nothing while it has the keyboard
-export fn mythic_ask_attention(ui: MythicUi*) {
-  if (!ui->deactivated || ui->plat == 0 || ui->plat->ask_attention == 0) { return; }
-  ui->plat->ask_attention(ui->plat->self);
-}
-export fn mythic_clipboard_set(ui: MythicUi*, s: string) {
-  if (ui->plat != 0) { ui->plat->clipboard_set(ui->plat->self, (uint8*)s.chars, (int64)s.length); }
-}
-/// copied into the frame arena, "" when there is no text or its owner gave no answer
-export fn mythic_clipboard_get(ui: MythicUi*) -> string {
-  var b: MythicBytes;
-  if (ui->plat == 0 || !ui->plat->clipboard_get(ui->plat->self, &b)) { return ""; }
-  return into_arena(ui, &b);
+export fn mythic_window_size(ui: MythicUi*) -> MythicVec2 {
+  return ui->size;
 }
 
-fn into_arena(ui: MythicUi*, b: MythicBytes*) -> string {
-  var v: string;
-  v.chars = (cstring)b->data;
-  v.length = (int64)b->len;
-  var out: string = mythic_arena_str(ui->arena, v);
-  if (b->data != 0) { free((rawptr)b->data); }
+/// the loop wakes at the earliest request
+export fn mythic_request_frame_in(ui: MythicUi*, ms: int32) {
+  var wake_us: int64 = ui->time_us + (int64)ms * 1000;
+
+  if (ui->next_frame_us == 0 || wake_us < ui->next_frame_us) {
+    ui->next_frame_us = wake_us;
+  }
+}
+
+/// runs the frame callback once more before presenting (max 2 extra passes)
+export fn mythic_request_repass(ui: MythicUi*) {
+  ui->repass = true;
+}
+
+export fn mythic_set_cursor(ui: MythicUi*, cursor: int32) {
+  ui->cursor = cursor;
+}
+
+/// marks the window in the task bar until the user goes to it. nothing while it has the keyboard
+export fn mythic_ask_attention(ui: MythicUi*) {
+  if (!ui->deactivated || ui->plat == 0 || ui->plat->ask_attention == 0) {
+    return;
+  }
+
+  ui->plat->ask_attention(ui->plat->self);
+}
+
+export fn mythic_clipboard_set(ui: MythicUi*, text: string) {
+  if (ui->plat != 0) {
+    ui->plat->clipboard_set(ui->plat->self, (uint8*)text.chars, (int64)text.length);
+  }
+}
+
+/// copied into the frame arena, "" when there is no text or its owner gave no answer
+export fn mythic_clipboard_get(ui: MythicUi*) -> string {
+  var bytes: MythicBytes;
+
+  if (ui->plat == 0 || !ui->plat->clipboard_get(ui->plat->self, &bytes)) {
+    return "";
+  }
+
+  return into_arena(ui, &bytes);
+}
+
+fn into_arena(ui: MythicUi*, bytes: MythicBytes*) -> string {
+  var text: string;
+  text.chars = (cstring)bytes->data;
+  text.length = (int64)bytes->len;
+  var out: string = mythic_arena_str(ui->arena, text);
+
+  if (bytes->data != 0) {
+    free((rawptr)bytes->data);
+  }
+
   return out;
 }
 
 /// tells other programs which text is chosen here, for their middle mouse button. only on Linux.
 /// call it when the choice is made, at the end of a drag for example. "" keeps the last one
-export fn mythic_primary_set(ui: MythicUi*, s: string) {
-  if (ui->plat == 0 || ui->plat->primary_set == 0 || s.length == 0) { return; }
-  ui->plat->primary_set(ui->plat->self, (uint8*)s.chars, (int64)s.length);
+export fn mythic_primary_set(ui: MythicUi*, text: string) {
+  if (ui->plat == 0 || ui->plat->primary_set == 0 || text.length == 0) {
+    return;
+  }
+
+  ui->plat->primary_set(ui->plat->self, (uint8*)text.chars, (int64)text.length);
 }
+
 /// the text chosen last in any program, copied into the frame arena. "" on Windows, and when there
 /// is none or its owner gave no answer
 export fn mythic_primary_get(ui: MythicUi*) -> string {
-  var b: MythicBytes;
-  if (ui->plat == 0 || ui->plat->primary_get == 0) { return ""; }
-  if (!ui->plat->primary_get(ui->plat->self, &b)) { return ""; }
-  return into_arena(ui, &b);
+  var bytes: MythicBytes;
+
+  if (ui->plat == 0 || ui->plat->primary_get == 0) {
+    return "";
+  }
+
+  if (!ui->plat->primary_get(ui->plat->self, &bytes)) {
+    return "";
+  }
+
+  return into_arena(ui, &bytes);
 }
 
 /// copied text stays available after the program ends. false ends copies made from now on with it,
 /// for a password
 export fn mythic_clipboard_keep(ui: MythicUi*, on: bool) {
-  if (ui->plat == 0 || ui->plat->clipboard_keep == 0) { return; }
+  if (ui->plat == 0 || ui->plat->clipboard_keep == 0) {
+    return;
+  }
+
   ui->plat->clipboard_keep(ui->plat->self, on);
 }
+
 /// true when the last mythic_clipboard_get or mythic_primary_get gave up on the program that holds
 /// the text
 export fn mythic_clipboard_failed(ui: MythicUi*) -> bool {
-  if (ui->plat == 0 || ui->plat->clipboard_failed == 0) { return false; }
+  if (ui->plat == 0 || ui->plat->clipboard_failed == 0) {
+    return false;
+  }
+
   return ui->plat->clipboard_failed(ui->plat->self);
 }
 
 fn id_top(ui: MythicUi*) -> uint64 {
-  if (ui->id_stack.len == 0) { return 0; }
+  if (ui->id_stack.len == 0) {
+    return 0;
+  }
+
   return ui->id_stack.data[ui->id_stack.len - 1];
 }
+
 /// hashes the whole label, "##..." included, under the current ID scope
 export fn mythic_id(ui: MythicUi*, label: string) -> uint64 {
   return mythic_hash_str(id_top(ui), label);
 }
-export fn mythic_push_id_str(ui: MythicUi*, s: string) {
-  mythic_vec_push<uint64>(&ui->id_stack, mythic_hash_str(id_top(ui), s));
+
+export fn mythic_push_id_str(ui: MythicUi*, text: string) {
+  mythic_vec_push<uint64>(&ui->id_stack, mythic_hash_str(id_top(ui), text));
 }
-export fn mythic_push_id_int(ui: MythicUi*, i: int64) {
-  mythic_vec_push<uint64>(&ui->id_stack, mythic_hash_u64(id_top(ui), (uint64)i));
+
+export fn mythic_push_id_int(ui: MythicUi*, row_number: int64) {
+  mythic_vec_push<uint64>(&ui->id_stack, mythic_hash_u64(id_top(ui), (uint64)row_number));
 }
+
 export fn mythic_pop_id(ui: MythicUi*) {
-  if (ui->id_stack.len > 1) { ui->id_stack.len = ui->id_stack.len - 1; }
+  if (ui->id_stack.len > 1) {
+    ui->id_stack.len = ui->id_stack.len - 1;
+  }
 }
+
 /// bytes before "##". Returns a length because returning a string view leaks (Mettle#88).
-export fn mythic_label_len(s: string) -> int64 {
-  var n: int64 = (int64)s.length;
+export fn mythic_label_len(text: string) -> int64 {
+  var count: int64 = (int64)text.length;
   var i: int64 = 0;
-  while (i + 1 < n) {
-    if (s.chars[i] == (uint8)35 && s.chars[i + 1] == (uint8)35) { return i; }
+
+  while (i + 1 < count) {
+    if (text.chars[i] == (uint8)35 && text.chars[i + 1] == (uint8)35) {
+      return i;
+    }
+
     i = i + 1;
   }
-  return n;
+
+  return count;
 }
 
 /// A light/dark change mid-frame re-runs the frame callback.
-export fn mythic_set_theme(ui: MythicUi*, t: MythicTheme) {
-  if (t.dark != ui->theme.dark || t.reduced_motion != ui->theme.reduced_motion) {
+export fn mythic_set_theme(ui: MythicUi*, theme: MythicTheme) {
+  if (theme.dark != ui->theme.dark || theme.reduced_motion != ui->theme.reduced_motion) {
     ui->repass = true;
   }
-  ui->theme = t;
+
+  ui->theme = theme;
 }
+
 export fn mythic_theme(ui: MythicUi*) -> MythicTheme* {
-  if (ui->theme_stack.len > 0) { return ui->theme_stack.data[ui->theme_stack.len - 1]; }
+  if (ui->theme_stack.len > 0) {
+    return ui->theme_stack.data[ui->theme_stack.len - 1];
+  }
+
   return &ui->theme;
 }
-export fn mythic_theme_push(ui: MythicUi*, t: MythicTheme) {
-  var c: MythicTheme* = (MythicTheme*)mythic_arena_alloc(ui->arena, sizeof(MythicTheme));
-  *c = t;
-  mythic_vec_push<MythicTheme*>(&ui->theme_stack, c);
+
+export fn mythic_theme_push(ui: MythicUi*, theme: MythicTheme) {
+  var copy: MythicTheme* = (MythicTheme*)mythic_arena_alloc(ui->arena, sizeof(MythicTheme));
+  *copy = theme;
+  mythic_vec_push<MythicTheme*>(&ui->theme_stack, copy);
 }
+
 export fn mythic_theme_pop(ui: MythicUi*) {
-  if (ui->theme_stack.len > 0) { ui->theme_stack.len = ui->theme_stack.len - 1; }
+  if (ui->theme_stack.len > 0) {
+    ui->theme_stack.len = ui->theme_stack.len - 1;
+  }
 }
+
 /// true when movement should snap (theme.reduced_motion or the app flag)
 export fn mythic_reduced_motion(ui: MythicUi*) -> bool {
   return ui->reduced_motion || mythic_theme(ui)->reduced_motion;
 }
-/// spacing step n of the 4 px grid (mythic_sp(ui, 3) = 12)
-export fn mythic_sp(ui: MythicUi*, n: float32) -> float32 { return n * mythic_theme(ui)->space; }
+
+/// spacing of `steps` on the 4 px grid (mythic_sp(ui, 3) = 12)
+export fn mythic_sp(ui: MythicUi*, steps: float32) -> float32 {
+  return steps * mythic_theme(ui)->space;
+}
 
 /// zeroed on first use, alive while something touches it each frame
 export fn mythic_state(ui: MythicUi*, id: uint64) -> MythicWState* {
-  var w: MythicWState* = mythic_map_get<MythicWState>(&ui->states, id, true);
-  if (w != 0) { w->last_frame = ui->frame; }
-  return w;
+  var state: MythicWState* = mythic_map_get<MythicWState>(&ui->states, id, true);
+
+  if (state != 0) {
+    state->last_frame = ui->frame;
+  }
+
+  return state;
 }
+
 fn opacity_update(ui: MythicUi*) {
-  var b: float32 = 1.0;
-  var n: int32 = mythic_mini(ui->op_n, 32);
-  for i: int32 in 0..n { b = b * ui->op_stack[i]; }
-  ui->opacity_base = b;
-  if (ui->disabled_depth > 0) { b = b * ui->dis_alpha; }
-  ui->opacity = b;
+  var product: float32 = 1.0;
+  var count: int32 = mythic_mini(ui->op_n, 32);
+
+  for i: int32 in 0..count {
+    product = product * ui->op_stack[i];
+  }
+
+  ui->opacity_base = product;
+
+  if (ui->disabled_depth > 0) {
+    product = product * ui->dis_alpha;
+  }
+
+  ui->opacity = product;
 }
+
 /// starts a disabled scope when `disabled` (always pair with mythic_disabled_end): widgets inside
 /// are not interactive or focusable and paint at the theme's disabled alpha.
 export fn mythic_disabled_begin(ui: MythicUi*, disabled: bool) {
-  if (ui->dis_n < 32) { ui->dis_levels[ui->dis_n] = disabled; }
+  if (ui->dis_n < 32) {
+    ui->dis_levels[ui->dis_n] = disabled;
+  }
+
   ui->dis_n = ui->dis_n + 1;
+
   if (disabled) {
-    if (ui->disabled_depth == 0) { ui->dis_alpha = mythic_theme(ui)->disabled_alpha; }
+    if (ui->disabled_depth == 0) {
+      ui->dis_alpha = mythic_theme(ui)->disabled_alpha;
+    }
+
     ui->disabled_depth = ui->disabled_depth + 1;
   }
+
   opacity_update(ui);
 }
+
 export fn mythic_disabled_end(ui: MythicUi*) {
-  if (ui->dis_n == 0) { return; }
+  if (ui->dis_n == 0) {
+    return;
+  }
+
   ui->dis_n = ui->dis_n - 1;
   var was: bool = true;
-  if (ui->dis_n < 32) { was = ui->dis_levels[ui->dis_n]; }
-  if (was && ui->disabled_depth > 0) { ui->disabled_depth = ui->disabled_depth - 1; }
+
+  if (ui->dis_n < 32) {
+    was = ui->dis_levels[ui->dis_n];
+  }
+
+  if (was && ui->disabled_depth > 0) {
+    ui->disabled_depth = ui->disabled_depth - 1;
+  }
+
   opacity_update(ui);
 }
-export fn mythic_is_disabled(ui: MythicUi*) -> bool { return ui->disabled_depth > 0; }
+
+export fn mythic_is_disabled(ui: MythicUi*) -> bool {
+  return ui->disabled_depth > 0;
+}
+
 /// multiplies the opacity of everything declared until the matching mythic_opacity_pop by `a`
-export fn mythic_opacity_push(ui: MythicUi*, a: float32) {
-  if (ui->op_n < 32) { ui->op_stack[ui->op_n] = mythic_clampf(a, 0.0, 1.0); }
+export fn mythic_opacity_push(ui: MythicUi*, alpha: float32) {
+  if (ui->op_n < 32) {
+    ui->op_stack[ui->op_n] = mythic_clampf(alpha, 0.0, 1.0);
+  }
+
   ui->op_n = ui->op_n + 1;
   opacity_update(ui);
 }
+
 export fn mythic_opacity_pop(ui: MythicUi*) {
-  if (ui->op_n > 0) { ui->op_n = ui->op_n - 1; }
+  if (ui->op_n > 0) {
+    ui->op_n = ui->op_n - 1;
+  }
+
   opacity_update(ui);
 }
 
@@ -444,35 +658,53 @@ export fn mythic_opacity_pop(ui: MythicUi*) {
 export fn mythic_font_add(ui: MythicUi*, data: uint8*, len: int64) -> int32 {
   return mythic_fonts_add(ui->fonts, data, len);
 }
+
 /// a font ID for MythicTextStyle.font, -1 when the file is no .ttf, .otf or .ttc font
 export fn mythic_font_load(ui: MythicUi*, path: string) -> int32 {
   return mythic_fonts_load(ui->fonts, path);
 }
+
 /// the bold or italic face of a font for MythicTextStyle.font and runs, or both for
 /// MYTHIC_FACE_BOLD | MYTHIC_FACE_ITALIC. letters keep their widths. cheap to call every frame
 export fn mythic_font_face(ui: MythicUi*, font: int32, flags: int32) -> int32 {
   return mythic_fonts_face(ui->fonts, font, flags);
 }
+
 /// uses a font you loaded as that face, in place of the one made from font
 export fn mythic_font_face_set(ui: MythicUi*, font: int32, flags: int32, face: int32) {
   mythic_fonts_face_set(ui->fonts, font, flags, face);
 }
+
 /// characters no other font has come from the fonts of the system. on at first in a window
-export fn mythic_font_system(ui: MythicUi*, on: bool) { ui->fonts->system.on = on; }
+export fn mythic_font_system(ui: MythicUi*, on: bool) {
+  ui->fonts->system.on = on;
+}
+
 /// glyphs missing in font come from other, before the fallbacks it has
 export fn mythic_font_fallback(ui: MythicUi*, font: int32, other: int32) {
   mythic_fonts_fallback(ui->fonts, font, other);
 }
+
 /// the same behind the fallbacks it has, so that lines of boxes keep their own font. false when
 /// font has 12 already
 export fn mythic_font_fallback_last(ui: MythicUi*, font: int32, other: int32) -> bool {
   return mythic_fonts_fallback_last(ui->fonts, font, other);
 }
-export fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32 {
-  return mythic_images_add(ui->images, w, h, rgba);
+
+export fn mythic_image_create(
+  ui: MythicUi*,
+  pixel_width: int32,
+  pixel_height: int32,
+  rgba: uint8*
+) -> int32 {
+  return mythic_images_add(ui->images, pixel_width, pixel_height, rgba);
 }
+
 export fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*) {
   mythic_images_update(ui->images, image, rgba);
 }
+
 /// gives the memory back. the id must not be used again
-export fn mythic_image_free(ui: MythicUi*, image: int32) { mythic_images_free(ui->images, image); }
+export fn mythic_image_free(ui: MythicUi*, image: int32) {
+  mythic_images_free(ui->images, image);
+}

@@ -7,23 +7,49 @@ export fn mythic_break_is_space(cp: uint32) -> bool {
 /// joiners, variation selectors and the byte order mark. marks that turn the reading direction are
 /// left out, because they can disguise source code
 export fn mythic_break_is_unseen(cp: uint32) -> bool {
-  if (cp < (uint32)0x200B) { return false; }
-  if (cp <= (uint32)0x200D || cp == (uint32)0x2060 || cp == (uint32)0xFEFF) { return true; }
-  if (cp >= (uint32)0xFE00 && cp <= (uint32)0xFE0F) { return true; }
+  if (cp < (uint32)0x200B) {
+    return false;
+  }
+
+  if (cp <= (uint32)0x200D || cp == (uint32)0x2060 || cp == (uint32)0xFEFF) {
+    return true;
+  }
+
+  if (cp >= (uint32)0xFE00 && cp <= (uint32)0xFE0F) {
+    return true;
+  }
+
   return cp >= (uint32)0xE0100 && cp <= (uint32)0xE01EF;
 }
 
 /// Chinese characters and Japanese syllables, which are written without spaces
 export fn mythic_break_is_unspaced(cp: uint32) -> bool {
-  if (cp < (uint32)0x2E80) { return false; }
-  if (cp <= (uint32)0x312F || (cp >= (uint32)0x3190 && cp <= (uint32)0x9FFF)) { return true; }
-  if (cp >= (uint32)0xF900 && cp <= (uint32)0xFAFF) { return true; }
-  if (cp >= (uint32)0xFF00 && cp <= (uint32)0xFFEF) { return true; }
+  if (cp < (uint32)0x2E80) {
+    return false;
+  }
+
+  if (cp <= (uint32)0x312F || (cp >= (uint32)0x3190 && cp <= (uint32)0x9FFF)) {
+    return true;
+  }
+
+  if (cp >= (uint32)0xF900 && cp <= (uint32)0xFAFF) {
+    return true;
+  }
+
+  if (cp >= (uint32)0xFF00 && cp <= (uint32)0xFFEF) {
+    return true;
+  }
+
   return cp >= (uint32)0x20000 && cp <= (uint32)0x3FFFF;
 }
 
 fn holds(list: uint32[], cp: uint32) -> bool {
-  for one in list { if (one == cp) { return true; } }
+  for one in list {
+    if (one == cp) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -53,11 +79,17 @@ fn closes(cp: uint32) -> bool {
   );
 }
 
-/// true when a line may end after a, with b next
-export fn mythic_break_may_end_between(a: uint32, b: uint32) -> bool {
-  if (mythic_break_is_space(a) || a == (uint32)45 || a == (uint32)47 || a == (uint32)0x2014) {
+/// true when a line may end after code_before, with code_after next
+export fn mythic_break_may_end_between(code_before: uint32, code_after: uint32) -> bool {
+  if (mythic_break_is_space(code_before) || code_before == (uint32)45 || code_before == (uint32)47
+      || code_before == (uint32)0x2014) {
     return true;
   }
-  if (!mythic_break_is_unspaced(a) && !mythic_break_is_unspaced(b)) { return false; }
-  return !opens(a) && !closes(b) && !mythic_break_is_space(b) && !mythic_break_is_unseen(b);
+
+  if (!mythic_break_is_unspaced(code_before) && !mythic_break_is_unspaced(code_after)) {
+    return false;
+  }
+
+  return !opens(code_before) && !closes(code_after) && !mythic_break_is_space(code_after)
+      && !mythic_break_is_unseen(code_after);
 }

@@ -15,63 +15,74 @@ export struct MythicOutline {
 // how far a curve may be off, in font units of a 1000 unit em. below 0.05 px at 48 px
 const OFF: float32 = 1.0;
 
-export fn mythic_outline_point(o: MythicOutline*, x: float32, y: float32, on: bool) {
-  var p: MythicOutlinePt = { x: x, y: y, on: if (on) 1 else 0 };
-  mythic_vec_push<MythicOutlinePt>(&o->pts, p);
+export fn mythic_outline_point(outline: MythicOutline*, across: float32, down: float32, on: bool) {
+  var point: MythicOutlinePt = { x: across, y: down, on: if (on) 1 else 0 };
+  mythic_vec_push<MythicOutlinePt>(&outline->pts, point);
 }
 
-export fn mythic_outline_close(o: MythicOutline*) {
-  if (o->pts.len > 0) { mythic_vec_push<int32>(&o->ends, (int32)(o->pts.len - 1)); }
+export fn mythic_outline_close(outline: MythicOutline*) {
+  if (outline->pts.len > 0) {
+    mythic_vec_push<int32>(&outline->ends, (int32)(outline->pts.len - 1));
+  }
 }
 
-fn cubic_at(p: MythicVec2*, t: float32) -> MythicVec2 {
-  var u: float32 = 1.0 - t;
-  var a: float32 = u * u * u;
-  var b: float32 = 3.0 * u * u * t;
-  var c: float32 = 3.0 * u * t * t;
-  var d: float32 = t * t * t;
-  var r: MythicVec2 = {
-    x: a * p[0].x + b * p[1].x + c * p[2].x + d * p[3].x,
-    y: a * p[0].y + b * p[1].y + c * p[2].y + d * p[3].y
+fn cubic_at(points: MythicVec2*, share: float32) -> MythicVec2 {
+  var rest: float32 = 1.0 - share;
+  var first: float32 = rest * rest * rest;
+  var second: float32 = 3.0 * rest * rest * share;
+  var third: float32 = 3.0 * rest * share * share;
+  var fourth: float32 = share * share * share;
+  var point: MythicVec2 = {
+    x: first * points[0].x + second * points[1].x + third * points[2].x + fourth * points[3].x,
+    y: first * points[0].y + second * points[1].y + third * points[2].y + fourth * points[3].y
   };
-  return r;
+
+  return point;
 }
 
-fn cubic_slope(p: MythicVec2*, t: float32) -> MythicVec2 {
-  var u: float32 = 1.0 - t;
-  var a: float32 = 3.0 * u * u;
-  var b: float32 = 6.0 * u * t;
-  var c: float32 = 3.0 * t * t;
-  var r: MythicVec2 = {
-    x: a * (p[1].x - p[0].x) + b * (p[2].x - p[1].x) + c * (p[3].x - p[2].x),
-    y: a * (p[1].y - p[0].y) + b * (p[2].y - p[1].y) + c * (p[3].y - p[2].y)
+fn cubic_slope(points: MythicVec2*, share: float32) -> MythicVec2 {
+  var rest: float32 = 1.0 - share;
+  var first: float32 = 3.0 * rest * rest;
+  var second: float32 = 6.0 * rest * share;
+  var third: float32 = 3.0 * share * share;
+  var point: MythicVec2 = {
+    x: first * (points[1].x - points[0].x) + second * (points[2].x - points[1].x)
+        + third * (points[3].x - points[2].x),
+    y: first * (points[1].y - points[0].y) + second * (points[2].y - points[1].y)
+        + third * (points[3].y - points[2].y)
   };
-  return r;
+
+  return point;
 }
 
-/// adds the curve p[0] to p[3], with two control points, as one to four quadratic ones. p[0] is the
-/// last point of o
-export fn mythic_outline_cubic(o: MythicOutline*, p: MythicVec2*) {
-  var ex: float32 = mythic_absf(p[3].x - 3.0 * p[2].x + 3.0 * p[1].x - p[0].x);
-  var ey: float32 = mythic_absf(p[3].y - 3.0 * p[2].y + 3.0 * p[1].y - p[0].y);
-  // one quadratic is off by sqrt(3) / 36 of this, n of them by that over n cubed
+///  adds the curve points[0] to points[3], with two control points, as one to four quadratic ones.
+/// points[0] is the  last point of outline
+export fn mythic_outline_cubic(outline: MythicOutline*, points: MythicVec2*) {
+  var ex: float32 = mythic_absf(points[3].x - 3.0 * points[2].x + 3.0 * points[1].x - points[0].x);
+  var ey: float32 = mythic_absf(points[3].y - 3.0 * points[2].y + 3.0 * points[1].y - points[0].y);
+  // one quadratic is off by sqrt(3) / 36 of this, pieces of them by that over pieces cubed
   var off: float32 = (ex + ey) * 0.0481;
-  var n: int32 = 1;
-  while (n < 4 && off > OFF * (float32)(n * n * n)) { n = n + 1; }
-  var step: float32 = 1.0 / (float32)n;
-  var from: MythicVec2 = p[0];
-  for i: int32 in 0..n {
+  var pieces: int32 = 1;
+
+  while (pieces < 4 && off > OFF * (float32)(pieces * pieces * pieces)) {
+    pieces = pieces + 1;
+  }
+
+  var step: float32 = 1.0 / (float32)pieces;
+  var from: MythicVec2 = points[0];
+
+  for i: int32 in 0..pieces {
     var t0: float32 = (float32)i * step;
     var t1: float32 = (float32)(i + 1) * step;
-    var to: MythicVec2 = if (i == n - 1) p[3] else cubic_at(p, t1);
-    var s0: MythicVec2 = cubic_slope(p, t0);
-    var s1: MythicVec2 = cubic_slope(p, t1);
+    var to: MythicVec2 = if (i == pieces - 1) points[3] else cubic_at(points, t1);
+    var s0: MythicVec2 = cubic_slope(points, t0);
+    var s1: MythicVec2 = cubic_slope(points, t1);
     // the control points of this piece as a cubic, then their quadratic mean
-    var k: float32 = step / 4.0;
-    var cx: float32 = (from.x + to.x) / 2.0 + (s0.x - s1.x) * k;
-    var cy: float32 = (from.y + to.y) / 2.0 + (s0.y - s1.y) * k;
-    mythic_outline_point(o, cx, cy, false);
-    mythic_outline_point(o, to.x, to.y, true);
+    var reach: float32 = step / 4.0;
+    var cx: float32 = (from.x + to.x) / 2.0 + (s0.x - s1.x) * reach;
+    var cy: float32 = (from.y + to.y) / 2.0 + (s0.y - s1.y) * reach;
+    mythic_outline_point(outline, cx, cy, false);
+    mythic_outline_point(outline, to.x, to.y, true);
     from = to;
   }
 }

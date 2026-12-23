@@ -4,10 +4,16 @@ import "mythic_base";
 
 extern fn getenv(name: cstring) -> cstring = "getenv";
 
-fn text(c: cstring) -> string {
-  var n: int64 = 0;
-  if (c != 0) { while (c[n] != 0) { n = n + 1; } }
-  return mythic_str_view((uint8*)c, n);
+fn text(words: cstring) -> string {
+  var count: int64 = 0;
+
+  if (words != 0) {
+    while (words[count] != 0) {
+      count = count + 1;
+    }
+  }
+
+  return mythic_str_view((uint8*)words, count);
 }
 
 fn under(
@@ -17,21 +23,37 @@ fn under(
   folder: string
 ) {
   var root: string = text(getenv(name));
-  if (root.length > 0) { mythic_folder_cb("{root}{folder}", data); }
+
+  if (root.length > 0) {
+    mythic_folder_cb("{root}{folder}", data);
+  }
 }
 
 export fn each_folder(mythic_folder_cb: fn(string, rawptr) -> void, data: rawptr) {
   mythic_folder_cb("/usr/share/fonts", data);
   mythic_folder_cb("/usr/local/share/fonts", data);
   mythic_folder_cb("/run/host/fonts", data);                 // in a Flatpak
-  if (getenv("XDG_DATA_HOME") != 0) { under(mythic_folder_cb, data, "XDG_DATA_HOME", "/fonts"); }
-  else { under(mythic_folder_cb, data, "HOME", "/.local/share/fonts"); }
+
+  if (getenv("XDG_DATA_HOME") != 0) {
+    under(mythic_folder_cb, data, "XDG_DATA_HOME", "/fonts");
+  } else {
+    under(mythic_folder_cb, data, "HOME", "/.local/share/fonts");
+  }
+
   under(mythic_folder_cb, data, "HOME", "/.fonts");
 }
 
-fn starts(s: string, with: string) -> bool {
-  if (s.length < with.length) { return false; }
-  for i: int64 in 0..with.length { if (s.chars[i] != with.chars[i]) { return false; } }
+fn starts(text: string, with: string) -> bool {
+  if (text.length < with.length) {
+    return false;
+  }
+
+  for i: int64 in 0..with.length {
+    if (text.chars[i] != with.chars[i]) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -39,10 +61,26 @@ fn starts(s: string, with: string) -> bool {
 /// mainland China, Taiwan and Hong Kong
 export fn region() -> int32 {
   var lang: string = text(getenv("LC_ALL"));
-  if (lang.length == 0) { lang = text(getenv("LC_CTYPE")); }
-  if (lang.length == 0) { lang = text(getenv("LANG")); }
-  if (starts(lang, "ko")) { return 1; }
-  if (starts(lang, "zh_HK")) { return 4; }
-  if (starts(lang, "zh_TW")) { return 3; }
+
+  if (lang.length == 0) {
+    lang = text(getenv("LC_CTYPE"));
+  }
+
+  if (lang.length == 0) {
+    lang = text(getenv("LANG"));
+  }
+
+  if (starts(lang, "ko")) {
+    return 1;
+  }
+
+  if (starts(lang, "zh_HK")) {
+    return 4;
+  }
+
+  if (starts(lang, "zh_TW")) {
+    return 3;
+  }
+
   return if (starts(lang, "zh")) 2 else 0;
 }

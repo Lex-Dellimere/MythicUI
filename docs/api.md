@@ -13,7 +13,7 @@ fn mythic_run(
 fn mythic_quit(ui: MythicUi*)
 fn mythic_renderer(ui: MythicUi*) -> int32
 fn mythic_frame_ms(ui: MythicUi*) -> float32
-fn mythic_set_theme(ui: MythicUi*, t: MythicTheme)
+fn mythic_set_theme(ui: MythicUi*, theme: MythicTheme)
 fn mythic_set_title(ui: MythicUi*, title: string)
 fn mythic_scale(ui: MythicUi*) -> float32
 fn mythic_set_scale(ui: MythicUi*, scale: float32)
@@ -28,15 +28,15 @@ OpenGL draws when a graphics card does the work, and the CPU renderer otherwise.
 ## Layout
 
 ```mettle
-fn mythic_column_begin(ui: MythicUi*, b: MythicBox)
-fn mythic_row_begin(ui: MythicUi*, b: MythicBox)
-fn mythic_card_begin(ui: MythicUi*, b: MythicBox)
+fn mythic_column_begin(ui: MythicUi*, box: MythicBox)
+fn mythic_row_begin(ui: MythicUi*, box: MythicBox)
+fn mythic_card_begin(ui: MythicUi*, box: MythicBox)
 fn mythic_end(ui: MythicUi*)
 fn mythic_spacer(ui: MythicUi*)
 fn mythic_pad(all: float32) -> MythicInsets
 fn mythic_grow() -> MythicSize
-fn mythic_fixed(v: float32) -> MythicSize
-fn mythic_push_id_int(ui: MythicUi*, i: int64)
+fn mythic_fixed(value: float32) -> MythicSize
+fn mythic_push_id_int(ui: MythicUi*, row_number: int64)
 fn mythic_pop_id(ui: MythicUi*)
 fn mythic_last(ui: MythicUi*) -> MythicResp
 ```
@@ -48,13 +48,13 @@ Widgets with the same label, such as the rows of a list, each need an ID scope f
 ## Widgets
 
 ```mettle
-fn mythic_label(ui: MythicUi*, s: string)
-fn mythic_heading(ui: MythicUi*, s: string)
+fn mythic_label(ui: MythicUi*, text: string)
+fn mythic_heading(ui: MythicUi*, text: string)
 fn mythic_button(ui: MythicUi*, label: string) -> bool
-fn mythic_checkbox(ui: MythicUi*, label: string, v: bool*) -> bool
-fn mythic_switch(ui: MythicUi*, label: string, v: bool*) -> bool
+fn mythic_checkbox(ui: MythicUi*, label: string, value: bool*) -> bool
+fn mythic_switch(ui: MythicUi*, label: string, value: bool*) -> bool
 fn mythic_radio(ui: MythicUi*, label: string, current: int32*, value: int32) -> bool
-fn mythic_slider(ui: MythicUi*, label: string, v: float32*, min: float32, max: float32) -> bool
+fn mythic_slider(ui: MythicUi*, label: string, value: float32*, min: float32, max: float32) -> bool
 fn mythic_progress(ui: MythicUi*, value: float32)
 fn mythic_separator(ui: MythicUi*)
 fn mythic_tabs(ui: MythicUi*, id_label: string, labels: string[], selected: int32*) -> bool
@@ -69,29 +69,34 @@ fn mythic_text_input_ex(
   ui: MythicUi*,
   label: string,
   buf: MythicTextBuf*,
-  o: MythicInputOpts
+  options: MythicInputOpts
 ) -> bool
 ```
 
 `mythic_text_input` edits one line of text in a buffer your app owns, and a zeroed buffer is empty. It returns true when the user changed the text, and `mythic_last(ui).submitted` is set on Enter. `mythic_text_input_ex` takes options such as `placeholder`, `icon`, `error` and `read_only`.
 
 ```mettle
-fn mythic_number(ui: MythicUi*, label: string, v: float32*, min: float32, max: float32) -> bool
-fn mythic_number_int(ui: MythicUi*, label: string, v: int32*, o: MythicNumberOpts) -> bool
-fn mythic_number_ex(ui: MythicUi*, label: string, v: float32*, o: MythicNumberOpts) -> bool
+fn mythic_number(ui: MythicUi*, label: string, value: float32*, min: float32, max: float32) -> bool
+fn mythic_number_int(ui: MythicUi*, label: string, value: int32*, options: MythicNumberOpts) -> bool
+fn mythic_number_ex(
+  ui: MythicUi*,
+  label: string,
+  value: float32*,
+  options: MythicNumberOpts
+) -> bool
 ```
 
 A number to type or to step: with the small buttons in the field, with Up and Down, and with the wheel while the field has the focus and the pointer is over it. Shift takes ten steps at once. A typed number counts on Enter, when the focus leaves and when the window closes, and that is when the call returns true. Escape brings the old value back, and so does text that is no number. `MythicNumberOpts` holds `min`, `max`, `step` (1 unless you set it), `decimals`, `unit`, `size` and `width`. The `unit` stands behind the number, and the user may type it too. With `min` and `max` both 0 there are no limits, and with `max` below `min` there is no upper one.
 
 ```mettle
-fn mythic_scroll_begin(ui: MythicUi*, id_label: string, b: MythicBox)
-fn mythic_list_begin(ui: MythicUi*, id_label: string, b: MythicBox)
+fn mythic_scroll_begin(ui: MythicUi*, id_label: string, box: MythicBox)
+fn mythic_list_begin(ui: MythicUi*, id_label: string, box: MythicBox)
 fn mythic_list_item(ui: MythicUi*, label: string, selected: bool) -> bool
 fn mythic_list_item_ex(
   ui: MythicUi*,
   label: string,
   selected: bool,
-  o: MythicListItemOpts
+  options: MythicListItemOpts
 ) -> bool
 fn mythic_list_visible_range(
   ui: MythicUi*,
@@ -109,11 +114,17 @@ mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_grow() });
   var first: int64 = 0;
   var last: int64 = 0;
   mythic_list_visible_range(ui, 32, app->count, &first, &last);
+
   for i: int64 in first..last {
     mythic_push_id_int(ui, i);
-    if (mythic_list_item(ui, app->names[i], i == app->selected)) { app->selected = i; }
+
+    if (mythic_list_item(ui, app->names[i], i == app->selected)) {
+      app->selected = i;
+    }
+
     mythic_pop_id(ui);
   }
+
 mythic_end(ui);
 ```
 
@@ -134,7 +145,11 @@ mythic_column_begin(ui, { width: { mode: MYTHIC_GROW, value: 1, max: 720 }, pad:
   mythic_setting_section(ui, "Text");
   mythic_setting_begin(ui, "Font size", "");
     mythic_number_int(ui, "##size", &app->size, { min: 8, max: 72, unit: "px" });
-    if (mythic_setting_reset(ui, "Reset to 14 px", app->size != 14)) { app->size = 14; }
+
+    if (mythic_setting_reset(ui, "Reset to 14 px", app->size != 14)) {
+      app->size = 14;
+    }
+
   mythic_end(ui);
   mythic_setting_begin(ui, "Ligatures", "Joins pairs such as -> into one sign.");
     mythic_switch(ui, "##on", &app->ligatures);
@@ -149,7 +164,7 @@ fn mythic_doc_tabs(
   ui: MythicUi*,
   id_label: string,
   tabs: MythicDocTab*,
-  n: int32,
+  tab_count: int32,
   selected: int32*
 ) -> MythicDocTabsEvent
 ```
@@ -160,16 +175,22 @@ The result tells what the user did. `selected` is true when `*selected` changed.
 
 ```mettle
 var ev: MythicDocTabsEvent = mythic_doc_tabs(ui, "docs", &app->tabs[0], app->count, &app->current);
-if (ev.close >= 0) { close_file(app, ev.close); }
-if (ev.from >= 0) { move_file(app, ev.from, ev.to); }
+
+if (ev.close >= 0) {
+  close_file(app, ev.close);
+}
+
+if (ev.from >= 0) {
+  move_file(app, ev.from, ev.to);
+}
 ```
 
 ## Popups and menus
 
 ```mettle
 fn mythic_popup_open(ui: MythicUi*, id_label: string)
-fn mythic_popup_open_at(ui: MythicUi*, id_label: string, p: MythicVec2)
-fn mythic_popup_open_rect(ui: MythicUi*, id_label: string, r: MythicRect)
+fn mythic_popup_open_at(ui: MythicUi*, id_label: string, point: MythicVec2)
+fn mythic_popup_open_rect(ui: MythicUi*, id_label: string, rect: MythicRect)
 fn mythic_popup_toggle(ui: MythicUi*, id_label: string)
 fn mythic_popup_close(ui: MythicUi*, id_label: string)
 fn mythic_popup_is_open(ui: MythicUi*, id_label: string) -> bool
@@ -207,7 +228,7 @@ fn mythic_select_ex(
   items: string[],
   count: int32,
   selected: int32*,
-  o: MythicSelectOpts
+  options: MythicSelectOpts
 ) -> bool
 ```
 
@@ -224,16 +245,32 @@ fn mythic_dialog_cancelled(ui: MythicUi*) -> bool
 
 ```mettle
 mythic_menubar_begin(ui);
+
   if (mythic_menu_begin(ui, "File")) {
-    if (mythic_menu_item(ui, "Save", "Ctrl+S", 0)) { save(app); }
-    if (mythic_menu_item(ui, "Quit", "", 0)) { app->asking = true; }
+    if (mythic_menu_item(ui, "Save", "Ctrl+S", 0)) {
+      save(app);
+    }
+
+    if (mythic_menu_item(ui, "Quit", "", 0)) {
+      app->asking = true;
+    }
+
     mythic_end(ui);
   }
+
 mythic_end(ui);
+
 if (mythic_dialog_begin(ui, "Quit without saving?", &app->asking)) {
   mythic_dialog_buttons_begin(ui);
-    if (mythic_button(ui, "Cancel")) { app->asking = false; }
-    if (mythic_button(ui, "Quit")) { mythic_quit(ui); }
+
+    if (mythic_button(ui, "Cancel")) {
+      app->asking = false;
+    }
+
+    if (mythic_button(ui, "Quit")) {
+      mythic_quit(ui);
+    }
+
     mythic_dialog_default(ui);
   mythic_end(ui);
   mythic_end(ui);
@@ -249,7 +286,10 @@ fn mythic_file_dialog(ui: MythicUi*, kind: int32, open: bool*, path: MythicTextB
 Shows while `*open` is true. `kind` is `MYTHIC_FILE_OPEN`, `MYTHIC_FILE_SAVE` or `MYTHIC_FILE_FOLDER`. The dialog starts at `path`, or in the folder the program runs in when `path` is empty. It returns true once when the user chose, with the full path in `path`. Saving over a file asks first. The dialog reads folders but never writes a file.
 
 ```mettle
-if (mythic_button(ui, "Open")) { app->opening = true; }
+if (mythic_button(ui, "Open")) {
+  app->opening = true;
+}
+
 if (mythic_file_dialog(ui, MYTHIC_FILE_OPEN, &app->opening, &app->path)) {
   load(app, mythic_textbuf_str(&app->path));
 }
@@ -258,20 +298,14 @@ if (mythic_file_dialog(ui, MYTHIC_FILE_OPEN, &app->opening, &app->path)) {
 ## Splitters
 
 ```mettle
-fn mythic_split_begin(
-  ui: MythicUi*,
-  id_label: string,
-  dir: int32,
-  pos: float32*,
-  b: MythicBox
-)
+fn mythic_split_begin(ui: MythicUi*, id_label: string, dir: int32, pos: float32*, box: MythicBox)
 fn mythic_split_begin_ex(
   ui: MythicUi*,
   id_label: string,
   dir: int32,
   pos: float32*,
-  b: MythicBox,
-  o: MythicSplitOpts
+  outer: MythicBox,
+  options: MythicSplitOpts
 )
 fn mythic_split_next(ui: MythicUi*)
 fn mythic_split_end(ui: MythicUi*) -> bool
@@ -294,10 +328,10 @@ mythic_split_end(ui);
 fn mythic_dock_begin(
   ui: MythicUi*,
   id_label: string,
-  d: MythicDock*,
+  dock: MythicDock*,
   panels: MythicPanel*,
-  n: int32,
-  b: MythicBox
+  panel_count: int32,
+  around: MythicBox
 )
 fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool
 fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent
@@ -314,22 +348,29 @@ A panel with `file` set is an open document. Panels with files share the room th
 ```mettle
 mythic_dock_begin(ui, "dock", &app->dock, &app->panels[0], app->count, all);
 var at: int32 = 0;
-while (mythic_dock_next(ui, &at)) { draw_panel(ui, app, at); }
+
+while (mythic_dock_next(ui, &at)) {
+  draw_panel(ui, app, at);
+}
+
 var ev: MythicDockEvent = mythic_dock_end(ui);
-if (ev.close >= 0) { close_file(app, ev.close); }
+
+if (ev.close >= 0) {
+  close_file(app, ev.close);
+}
 ```
 
 ```mettle
-fn mythic_dock_show(d: MythicDock*, name: string)
-fn mythic_dock_close(d: MythicDock*, name: string)
-fn mythic_dock_is_open(d: MythicDock*, name: string) -> bool
-fn mythic_dock_move(d: MythicDock*, name: string, beside: string, side: int32)
-fn mythic_dock_fill(d: MythicDock*, name: string)
-fn mythic_dock_active(d: MythicDock*) -> string
-fn mythic_dock_forget(d: MythicDock*, name: string)
-fn mythic_dock_text(ui: MythicUi*, d: MythicDock*) -> string
-fn mythic_dock_load(d: MythicDock*, text: string) -> bool
-fn mythic_dock_free(d: MythicDock*)
+fn mythic_dock_show(dock: MythicDock*, name: string)
+fn mythic_dock_close(dock: MythicDock*, name: string)
+fn mythic_dock_is_open(dock: MythicDock*, name: string) -> bool
+fn mythic_dock_move(dock: MythicDock*, name: string, beside: string, side: int32)
+fn mythic_dock_fill(dock: MythicDock*, name: string)
+fn mythic_dock_active(dock: MythicDock*) -> string
+fn mythic_dock_forget(dock: MythicDock*, name: string)
+fn mythic_dock_text(ui: MythicUi*, dock: MythicDock*) -> string
+fn mythic_dock_load(dock: MythicDock*, text: string) -> bool
+fn mythic_dock_free(dock: MythicDock*)
 ```
 
 These do the same from menus and keys. `mythic_dock_show` opens a panel in its place and brings it to the front. `mythic_dock_move` puts a panel at a side of another one, or of the whole dock when `beside` is empty: `MYTHIC_SIDE_LEFT`, `RIGHT`, `TOP`, `BOTTOM`, or `MIDDLE` for a tab next to it. `mythic_dock_fill` lets a panel fill the dock and puts it back. `mythic_dock_active` is the name of the panel used last.
@@ -349,8 +390,8 @@ fn mythic_graph(
   ui: MythicUi*,
   id_label: string,
   lines: MythicGraphLine*,
-  n: int32,
-  o: MythicGraphOpts
+  line_count: int32,
+  options: MythicGraphOpts
 ) -> MythicGraphEvent
 fn mythic_graph_ring(
   values: float64*,
@@ -358,7 +399,7 @@ fn mythic_graph_ring(
   written: int64,
   step: float64
 ) -> MythicGraphLine
-fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, o: MythicSparklineOpts)
+fn mythic_sparkline(ui: MythicUi*, line: MythicGraphLine, options: MythicSparklineOpts)
 ```
 
 `mythic_graph` draws `n` lines over one horizontal axis. The samples stay in your memory and are read until the frame is drawn, so another thread must not write to them meanwhile.
@@ -389,7 +430,11 @@ fn sensor_view(ui: MythicUi*, s: Sensor*) {
   var line: MythicGraphLine = mythic_graph_ring(&s->values[0], 600, s->written, 0.1);
   line.name = "Temperature";
   var ev: MythicGraphEvent = mythic_graph(ui, "sensor", &line, 1, { seconds: 30.0, unit: "°C" });
-  if (ev.clicked) { show_code_at(ev.x); }
+
+  if (ev.clicked) {
+    show_code_at(ev.x);
+  }
+
   mythic_request_frame_in(ui, 100);
 }
 ```
@@ -405,27 +450,27 @@ A graph whose samples stay the same asks for no frame. While a live one moves, i
 ```mettle
 fn mythic_text_runs(
   ui: MythicUi*,
-  s: string,
+  text: string,
   style: MythicTextStyle,
   color: uint32,
   runs: MythicTextRun*,
   count: int32
 )
 fn mythic_paint_text_runs(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   pos: MythicVec2,
-  s: string,
+  text: string,
   style: MythicTextStyle,
   color: uint32,
   runs: MythicTextRun*,
-  n: int32
+  run_count: int32
 )
 fn mythic_text_layout_runs(
-  f: MythicFonts*,
+  fonts: MythicFonts*,
   spec: MythicTextSpec,
   text: string,
   runs: MythicTextRun*,
-  n: int32
+  run_count: int32
 ) -> MythicTextLayout*
 ```
 
@@ -433,10 +478,10 @@ A `MythicTextRun` styles the bytes from `start` up to `end` with a `color`, a `f
 
 ```mettle
 fn mythic_paint_cells(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   pos: MythicVec2,
   cells: MythicCell*,
-  n: int32,
+  cell_count: int32,
   width: float32,
   style: MythicTextStyle
 )
@@ -447,7 +492,7 @@ fn mythic_paint_cells(
 ## Custom nodes
 
 ```mettle
-fn mythic_box_begin(ui: MythicUi*, b: MythicBox)
+fn mythic_box_begin(ui: MythicUi*, box: MythicBox)
 fn mythic_id(ui: MythicUi*, label: string) -> uint64
 fn mythic_interact(ui: MythicUi*, id: uint64, flags: int32) -> MythicResp
 fn mythic_node_paint(
@@ -471,7 +516,10 @@ Pass `MYTHIC_SENSE_DRAG` to `mythic_interact` to fill the drag fields of `Mythic
 
 ```mettle
 var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
-if (r.dragging) { width += r.drag.x; }
+
+if (r.dragging) {
+  width += r.drag.x;
+}
 ```
 
 Two calls are for views that keep their own scroll position:
@@ -524,11 +572,11 @@ fn mythic_drop_over(ui: MythicUi*) -> bool
 ## Clipboard
 
 ```mettle
-fn mythic_clipboard_set(ui: MythicUi*, s: string)
+fn mythic_clipboard_set(ui: MythicUi*, text: string)
 fn mythic_clipboard_get(ui: MythicUi*) -> string
 fn mythic_clipboard_failed(ui: MythicUi*) -> bool
 fn mythic_clipboard_keep(ui: MythicUi*, on: bool)
-fn mythic_primary_set(ui: MythicUi*, s: string)
+fn mythic_primary_set(ui: MythicUi*, text: string)
 fn mythic_primary_get(ui: MythicUi*) -> string
 ```
 
@@ -542,23 +590,28 @@ On Linux the middle mouse button pastes the text that was chosen last in any pro
 
 ```mettle
 fn mythic_image_load(ui: MythicUi*, path: string) -> int32
-fn mythic_image_create(ui: MythicUi*, w: int32, h: int32, rgba: uint8*) -> int32
+fn mythic_image_create(
+  ui: MythicUi*,
+  pixel_width: int32,
+  pixel_height: int32,
+  rgba: uint8*
+) -> int32
 fn mythic_image_update(ui: MythicUi*, image: int32, rgba: uint8*)
 fn mythic_image_free(ui: MythicUi*, image: int32)
 fn mythic_image_size(ui: MythicUi*, image: int32) -> MythicVec2
-fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize, radius: float32)
+fn mythic_image(ui: MythicUi*, image: int32, width: MythicSize, height: MythicSize, radius: float32)
 fn mythic_image_fit(
   ui: MythicUi*,
   image: int32,
-  w: MythicSize,
-  h: MythicSize,
+  width: MythicSize,
+  height: MythicSize,
   radius: float32,
   fit: int32
 )
-fn mythic_picture_read(data: uint8*, len: int64, w: int32*, h: int32*) -> uint8*
+fn mythic_picture_read(data: uint8*, len: int64, out_width: int32*, out_height: int32*) -> uint8*
 ```
 
-`mythic_image_load` opens a PNG or JPEG file and returns an ID, or -1 when it cannot be read. `mythic_image_create` copies `w` by `h` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` stretches it over the box. `mythic_image_fit` keeps its proportions: `MYTHIC_IMAGE_INSIDE` shows all of it, and `MYTHIC_IMAGE_COVER` fills the box and cuts off the rest. `mythic_image_free` gives the memory back, and the ID must not be used after that. `mythic_picture_read` only turns the bytes of a file into pixels, for your app to free, and may run on another thread.
+`mythic_image_load` opens a PNG or JPEG file and returns an ID, or -1 when it cannot be read. `mythic_image_create` copies `pixel_width` by `pixel_height` pixels of 4 bytes, red, green, blue and alpha, and returns an ID or -1. `mythic_image` stretches it over the box. `mythic_image_fit` keeps its proportions: `MYTHIC_IMAGE_INSIDE` shows all of it, and `MYTHIC_IMAGE_COVER` fills the box and cuts off the rest. `mythic_image_free` gives the memory back, and the ID must not be used after that. `mythic_picture_read` only turns the bytes of a file into pixels, for your app to free, and may run on another thread.
 
 ## Fonts
 

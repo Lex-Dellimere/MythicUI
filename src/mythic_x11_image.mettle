@@ -14,228 +14,347 @@ export struct MythicX11Room {
   h: int32;
 }
 
-fn round_up(v: int32, step: int32) -> int32 { return (v + step - 1) / step * step; }
+fn round_up(raw_value: int32, step: int32) -> int32 {
+  return (raw_value + step - 1) / step * step;
+}
 
-/// the segment for a w by h window: the one it has while that is big enough and not four times
-/// too big
-export fn mythic_x11_image_room_for(have: MythicX11Room, w: int32, h: int32) -> MythicX11Room {
-  var next: MythicX11Room = { w: round_up(w, STEP_W), h: round_up(h, STEP_H) };
-  var enough: bool = have.w >= w && have.h >= h;
+///  the segment for a pixel_width by pixel_height window: the one it has while that is big enough
+/// and not four times  too big
+export fn mythic_x11_image_room_for(
+  have: MythicX11Room,
+  pixel_width: int32,
+  pixel_height: int32
+) -> MythicX11Room {
+  var next: MythicX11Room = { w: round_up(pixel_width, STEP_W), h: round_up(pixel_height, STEP_H) };
+  var enough: bool = have.w >= pixel_width && have.h >= pixel_height;
   var wasted: bool = (int64)have.w * have.h > (int64)next.w * next.h * 4;
+
   return if (enough && !wasted) have else next;
 }
 
-export fn mythic_x11_image_shm_release(x: MythicX11*) {
-  if (x->shm_addr == 0) { return; }
-  var r: uint8[8];
+export fn mythic_x11_image_shm_release(x11: MythicX11*) {
+  if (x11->shm_addr == 0) {
+    return;
+  }
+
+  var request: uint8[8];
   // ShmDetach
-  mythic_x11_wr8(&r[0], 0, x->shm_major);
-  mythic_x11_wr8(&r[0], 1, 2);
-  mythic_x11_wr16(&r[0], 2, 2);
-  mythic_x11_wr32(&r[0], 4, x->shm_seg);
-  mythic_x11_send_req(x, &r[0], 8);
-  mythic_x11_xsync(x);
-  syscall(67, x->shm_addr);      // shmdt
-  x->shm_addr = 0;
-  x->px = (uint32*)0;
+  mythic_x11_wr8(&request[0], 0, x11->shm_major);
+  mythic_x11_wr8(&request[0], 1, 2);
+  mythic_x11_wr16(&request[0], 2, 2);
+  mythic_x11_wr32(&request[0], 4, x11->shm_seg);
+  mythic_x11_send_req(x11, &request[0], 8);
+  mythic_x11_xsync(x11);
+  syscall(67, x11->shm_addr);      // shmdt
+  x11->shm_addr = 0;
+  x11->px = (uint32*)0;
 }
 
-fn shm_create(x: MythicX11*, w: int32, h: int32) -> bool {
-  var size: int64 = (int64)w * (int64)h * 4;
+fn shm_create(x11: MythicX11*, pixel_width: int32, pixel_height: int32) -> bool {
+  var size: int64 = (int64)pixel_width * (int64)pixel_height * 4;
   var shmid: int64 = syscall(29, 0, size, 896);      // shmget(IPC_PRIVATE, size, IPC_CREAT|0600)
-  if (shmid < 0) { return false; }
+
+  if (shmid < 0) {
+    return false;
+  }
+
   var addr: int64 = syscall(30, shmid, 0, 0);        // shmat
+
   if (addr < 0 && addr > -4096) {
     syscall(31, shmid, 0, 0);
+
     return false;
   }
-  var seg: int64 = mythic_x11_new_id(x);
-  var a: uint8[16];
+
+  var seg: int64 = mythic_x11_new_id(x11);
+  var attach: uint8[16];
   // ShmAttach
-  mythic_x11_wr8(&a[0], 0, x->shm_major);
-  mythic_x11_wr8(&a[0], 1, 1);
-  mythic_x11_wr16(&a[0], 2, 4);
-  mythic_x11_wr32(&a[0], 4, seg);
-  mythic_x11_wr32(&a[0], 8, shmid);
-  mythic_x11_wr32(&a[0], 12, 0);
-  var aseq: int64 = mythic_x11_send_req(x, &a[0], 16);
-  x->quiet_seq = aseq;
-  x->err_seq = -1;
-  mythic_x11_xsync(x);
-  x->quiet_seq = -1;
+  mythic_x11_wr8(&attach[0], 0, x11->shm_major);
+  mythic_x11_wr8(&attach[0], 1, 1);
+  mythic_x11_wr16(&attach[0], 2, 4);
+  mythic_x11_wr32(&attach[0], 4, seg);
+  mythic_x11_wr32(&attach[0], 8, shmid);
+  mythic_x11_wr32(&attach[0], 12, 0);
+  var aseq: int64 = mythic_x11_send_req(x11, &attach[0], 16);
+  x11->quiet_seq = aseq;
+  x11->err_seq = -1;
+  mythic_x11_xsync(x11);
+  x11->quiet_seq = -1;
   syscall(31, shmid, 0, 0);                          // IPC_RMID: freed once both sides detach
-  if (x->err_seq == aseq) {
+
+  if (x11->err_seq == aseq) {
     syscall(67, addr);
+
     return false;
   }
-  x->shm_seg = seg;
-  x->shm_addr = addr;
-  x->px = (uint32*)addr;
+
+  x11->shm_seg = seg;
+  x11->shm_addr = addr;
+  x11->px = (uint32*)addr;
+
   return true;
 }
 
-export fn mythic_x11_image_wait_shm_completion(x: MythicX11*) {
+export fn mythic_x11_image_wait_shm_completion(x11: MythicX11*) {
   var hdr: uint8[32];
-  while (x->shm_pending && !x->dead) {
-    var p: uint8* = mythic_x11_read_packet(x, &hdr[0]);
-    if (p != 0) {
-      free(p);
+
+  while (x11->shm_pending && !x11->dead) {
+    var packet: uint8* = mythic_x11_read_packet(x11, &hdr[0]);
+
+    if (packet != 0) {
+      free(packet);
       continue;
     }
-    if (x->dead) { break; }
-    mythic_x11_park(x, &hdr[0]);
+
+    if (x11->dead) {
+      break;
+    }
+
+    mythic_x11_park(x11, &hdr[0]);
   }
-  x->shm_pending = false;
+
+  x11->shm_pending = false;
 }
 
-fn shm_fit(x: MythicX11*, w: int32, h: int32) {
-  var have: MythicX11Room = { w: x->px_w, h: x->px_h };
-  if (x->px == 0) { have.w = 0; }
-  var room: MythicX11Room = mythic_x11_image_room_for(have, w, h);
-  if (x->px != 0 && room.w == have.w && room.h == have.h) { return; }
-  mythic_x11_image_shm_release(x);
-  x->px_w = room.w;
-  x->px_h = room.h;
-  if (shm_create(x, room.w, room.h)) { return; }
-  x->shm_ok = false;
+fn shm_fit(x11: MythicX11*, pixel_width: int32, pixel_height: int32) {
+  var have: MythicX11Room = { w: x11->px_w, h: x11->px_h };
+
+  if (x11->px == 0) {
+    have.w = 0;
+  }
+
+  var room: MythicX11Room = mythic_x11_image_room_for(have, pixel_width, pixel_height);
+
+  if (x11->px != 0 && room.w == have.w && room.h == have.h) {
+    return;
+  }
+
+  mythic_x11_image_shm_release(x11);
+  x11->px_w = room.w;
+  x11->px_h = room.h;
+
+  if (shm_create(x11, room.w, room.h)) {
+    return;
+  }
+
+  x11->shm_ok = false;
   mythic_x11_err_str("MIT-SHM attach failed; falling back to PutImage");
 }
 
 export fn mythic_x11_image_framebuffer(self: rawptr) -> MythicFramebuffer {
-  var x: MythicX11* = (MythicX11*)self;
-  if (x->shm_pending) { mythic_x11_image_wait_shm_completion(x); }
-  var w: int32 = x->win_w;
-  var h: int32 = x->win_h;
-  if (w < 1) { w = 1; }
-  if (h < 1) { h = 1; }
-  if (x->px == 0 || x->fb_w != w || x->fb_h != h) {
-    if (x->shm_ok) { shm_fit(x, w, h); }
-    if (!x->shm_ok) {
-      free(x->px);
-      x->px = (uint32*)mythic_malloc((int64)w * (int64)h * 4);
-      x->px_w = w;
-      x->px_h = h;
-    }
-    x->fb_w = w;
-    x->fb_h = h;
-    x->fb_valid = false;
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (x11->shm_pending) {
+    mythic_x11_image_wait_shm_completion(x11);
   }
+
+  var width: int32 = x11->win_w;
+  var height: int32 = x11->win_h;
+
+  if (width < 1) {
+    width = 1;
+  }
+
+  if (height < 1) {
+    height = 1;
+  }
+
+  if (x11->px == 0 || x11->fb_w != width || x11->fb_h != height) {
+    if (x11->shm_ok) {
+      shm_fit(x11, width, height);
+    }
+
+    if (!x11->shm_ok) {
+      free(x11->px);
+      x11->px = (uint32*)mythic_malloc((int64)width * (int64)height * 4);
+      x11->px_w = width;
+      x11->px_h = height;
+    }
+
+    x11->fb_w = width;
+    x11->fb_h = height;
+    x11->fb_valid = false;
+  }
+
   var fb: MythicFramebuffer;
-  fb.px = x->px;
-  fb.w = x->fb_w;
-  fb.h = x->fb_h;
-  fb.stride = x->px_w;
+  fb.px = x11->px;
+  fb.w = x11->fb_w;
+  fb.h = x11->fb_h;
+  fb.stride = x11->px_w;
+
   return fb;
 }
 
-fn put_image_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32) {
-  var limit: int64 = x->max_req * 4;
-  if (limit > MYTHIC_X11_IMAGE_STRIP_BYTES) { limit = MYTHIC_X11_IMAGE_STRIP_BYTES; }
+fn put_image_rect(x11: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32) {
+  var limit: int64 = x11->max_req * 4;
+
+  if (limit > MYTHIC_X11_IMAGE_STRIP_BYTES) {
+    limit = MYTHIC_X11_IMAGE_STRIP_BYTES;
+  }
+
   var rows_per: int64 = (limit - 24) / ((int64)rw * 4);
-  if (rows_per < 1) { rows_per = 1; }
-  var y: int64 = (int64)ry;
+
+  if (rows_per < 1) {
+    rows_per = 1;
+  }
+
+  var line: int64 = (int64)ry;
   var y1: int64 = (int64)ry + (int64)rh;
-  while (y < y1) {
+
+  while (line < y1) {
     var rows: int64 = rows_per;
-    if (y + rows > y1) { rows = y1 - y; }
-    var nbytes: int64 = (int64)rw * rows * 4;
-    var b: uint8* = x->send;
-    mythic_x11_wr8(b, 0, 72);
-    mythic_x11_wr8(b, 1, 2);
-    mythic_x11_wr16(b, 2, 6 + nbytes / 4);
-    mythic_x11_wr32(b, 4, x->win);
-    mythic_x11_wr32(b, 8, x->gc);
-    mythic_x11_wr16(b, 12, (int64)rw);
-    mythic_x11_wr16(b, 14, rows);
-    mythic_x11_wr16(b, 16, (int64)rx);
-    mythic_x11_wr16(b, 18, y);
-    mythic_x11_wr8(b, 20, 0);
-    mythic_x11_wr8(b, 21, x->depth);
-    mythic_x11_wr16(b, 22, 0);
-    var dst: uint32* = (uint32*)&b[24];
-    for r: int64 in 0..rows {
-      var src: uint32* = x->px + (y + r) * (int64)x->px_w + (int64)rx;
-      var d: uint32* = dst + r * (int64)rw;
-      for c: int64 in 0..(int64)rw { d[c] = src[c]; }
+
+    if (line + rows > y1) {
+      rows = y1 - line;
     }
-    mythic_x11_send_req(x, b, 24 + nbytes);
-    y = y + rows;
+
+    var nbytes: int64 = (int64)rw * rows * 4;
+    var request: uint8* = x11->send;
+    mythic_x11_wr8(request, 0, 72);
+    mythic_x11_wr8(request, 1, 2);
+    mythic_x11_wr16(request, 2, 6 + nbytes / 4);
+    mythic_x11_wr32(request, 4, x11->win);
+    mythic_x11_wr32(request, 8, x11->gc);
+    mythic_x11_wr16(request, 12, (int64)rw);
+    mythic_x11_wr16(request, 14, rows);
+    mythic_x11_wr16(request, 16, (int64)rx);
+    mythic_x11_wr16(request, 18, line);
+    mythic_x11_wr8(request, 20, 0);
+    mythic_x11_wr8(request, 21, x11->depth);
+    mythic_x11_wr16(request, 22, 0);
+    var dst: uint32* = (uint32*)&request[24];
+
+    for row: int64 in 0..rows {
+      var src: uint32* = x11->px + (line + row) * (int64)x11->px_w + (int64)rx;
+      var target: uint32* = dst + row * (int64)rw;
+
+      for column: int64 in 0..(int64)rw {
+        target[column] = src[column];
+      }
+    }
+
+    mythic_x11_send_req(x11, request, 24 + nbytes);
+    line = line + rows;
   }
 }
 
-fn shm_put_rect(x: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32, completion: bool) {
-  var r: uint8[40];
+fn shm_put_rect(x11: MythicX11*, rx: int32, ry: int32, rw: int32, rh: int32, completion: bool) {
+  var request: uint8[40];
   // ShmPutImage
-  mythic_x11_wr8(&r[0], 0, x->shm_major);
-  mythic_x11_wr8(&r[0], 1, 3);
-  mythic_x11_wr16(&r[0], 2, 10);
-  mythic_x11_wr32(&r[0], 4, x->win);
-  mythic_x11_wr32(&r[0], 8, x->gc);
-  mythic_x11_wr16(&r[0], 12, (int64)x->px_w);
-  mythic_x11_wr16(&r[0], 14, (int64)x->px_h);
-  mythic_x11_wr16(&r[0], 16, (int64)rx);
-  mythic_x11_wr16(&r[0], 18, (int64)ry);
-  mythic_x11_wr16(&r[0], 20, (int64)rw);
-  mythic_x11_wr16(&r[0], 22, (int64)rh);
-  mythic_x11_wr16(&r[0], 24, (int64)rx);
-  mythic_x11_wr16(&r[0], 26, (int64)ry);
-  mythic_x11_wr8(&r[0], 28, x->depth);
-  mythic_x11_wr8(&r[0], 29, 2);
+  mythic_x11_wr8(&request[0], 0, x11->shm_major);
+  mythic_x11_wr8(&request[0], 1, 3);
+  mythic_x11_wr16(&request[0], 2, 10);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, x11->gc);
+  mythic_x11_wr16(&request[0], 12, (int64)x11->px_w);
+  mythic_x11_wr16(&request[0], 14, (int64)x11->px_h);
+  mythic_x11_wr16(&request[0], 16, (int64)rx);
+  mythic_x11_wr16(&request[0], 18, (int64)ry);
+  mythic_x11_wr16(&request[0], 20, (int64)rw);
+  mythic_x11_wr16(&request[0], 22, (int64)rh);
+  mythic_x11_wr16(&request[0], 24, (int64)rx);
+  mythic_x11_wr16(&request[0], 26, (int64)ry);
+  mythic_x11_wr8(&request[0], 28, x11->depth);
+  mythic_x11_wr8(&request[0], 29, 2);
   var se: int64 = 0;
-  if (completion) { se = 1; }
-  mythic_x11_wr8(&r[0], 30, se);
-  mythic_x11_wr8(&r[0], 31, 0);
-  mythic_x11_wr32(&r[0], 32, x->shm_seg);
-  mythic_x11_wr32(&r[0], 36, 0);
-  mythic_x11_send_req(x, &r[0], 40);
+
+  if (completion) {
+    se = 1;
+  }
+
+  mythic_x11_wr8(&request[0], 30, se);
+  mythic_x11_wr8(&request[0], 31, 0);
+  mythic_x11_wr32(&request[0], 32, x11->shm_seg);
+  mythic_x11_wr32(&request[0], 36, 0);
+  mythic_x11_send_req(x11, &request[0], 40);
 }
 
-export fn mythic_x11_image_present_rects(x: MythicX11*, rects: MythicRectI*, n: int32) {
-  if (x->px == 0 || x->dead) { return; }
-  var full: MythicRectI = { x: 0, y: 0, w: x->fb_w, h: x->fb_h };
+export fn mythic_x11_image_present_rects(x11: MythicX11*, rects: MythicRectI*, rect_count: int32) {
+  if (x11->px == 0 || x11->dead) {
+    return;
+  }
+
+  var full: MythicRectI = { x: 0, y: 0, w: x11->fb_w, h: x11->fb_h };
   var list: MythicRectI* = rects;
-  var cnt: int32 = n;
+  var cnt: int32 = rect_count;
+
   if (cnt <= 0 || list == 0) {
     list = &full;
     cnt = 1;
   }
-  if (x->shm_pending) { mythic_x11_image_wait_shm_completion(x); }
+
+  if (x11->shm_pending) {
+    mythic_x11_image_wait_shm_completion(x11);
+  }
+
   var last: int32 = -1;
+
   for i: int32 in 0..cnt {
-    var r: MythicRectI = list[i];
-    if (r.x < 0) {
-      r.w = r.w + r.x;
-      r.x = 0;
+    var pixels: MythicRectI = list[i];
+
+    if (pixels.x < 0) {
+      pixels.w = pixels.w + pixels.x;
+      pixels.x = 0;
     }
-    if (r.y < 0) {
-      r.h = r.h + r.y;
-      r.y = 0;
+
+    if (pixels.y < 0) {
+      pixels.h = pixels.h + pixels.y;
+      pixels.y = 0;
     }
-    if (r.x + r.w > x->fb_w) { r.w = x->fb_w - r.x; }
-    if (r.y + r.h > x->fb_h) { r.h = x->fb_h - r.y; }
-    if (r.w > 0 && r.h > 0) { last = i; }
+
+    if (pixels.x + pixels.w > x11->fb_w) {
+      pixels.w = x11->fb_w - pixels.x;
+    }
+
+    if (pixels.y + pixels.h > x11->fb_h) {
+      pixels.h = x11->fb_h - pixels.y;
+    }
+
+    if (pixels.w > 0 && pixels.h > 0) {
+      last = i;
+    }
   }
+
   for i: int32 in 0..cnt {
-    var r: MythicRectI = list[i];
-    if (r.x < 0) {
-      r.w = r.w + r.x;
-      r.x = 0;
+    var pixels: MythicRectI = list[i];
+
+    if (pixels.x < 0) {
+      pixels.w = pixels.w + pixels.x;
+      pixels.x = 0;
     }
-    if (r.y < 0) {
-      r.h = r.h + r.y;
-      r.y = 0;
+
+    if (pixels.y < 0) {
+      pixels.h = pixels.h + pixels.y;
+      pixels.y = 0;
     }
-    if (r.x + r.w > x->fb_w) { r.w = x->fb_w - r.x; }
-    if (r.y + r.h > x->fb_h) { r.h = x->fb_h - r.y; }
-    if (r.w <= 0 || r.h <= 0) { continue; }
-    if (x->shm_ok) { shm_put_rect(x, r.x, r.y, r.w, r.h, i == last); }
-    else { put_image_rect(x, r.x, r.y, r.w, r.h); }
+
+    if (pixels.x + pixels.w > x11->fb_w) {
+      pixels.w = x11->fb_w - pixels.x;
+    }
+
+    if (pixels.y + pixels.h > x11->fb_h) {
+      pixels.h = x11->fb_h - pixels.y;
+    }
+
+    if (pixels.w <= 0 || pixels.h <= 0) {
+      continue;
+    }
+
+    if (x11->shm_ok) {
+      shm_put_rect(x11, pixels.x, pixels.y, pixels.w, pixels.h, i == last);
+    } else {
+      put_image_rect(x11, pixels.x, pixels.y, pixels.w, pixels.h);
+    }
   }
-  if (x->shm_ok && last >= 0) { x->shm_pending = true; }
-  x->fb_valid = true;
+
+  if (x11->shm_ok && last >= 0) {
+    x11->shm_pending = true;
+  }
+
+  x11->fb_valid = true;
 }
 
-export fn mythic_x11_image_present(self: rawptr, rects: MythicRectI*, n: int32) {
-  var x: MythicX11* = (MythicX11*)self;
-  mythic_x11_image_present_rects(x, rects, n);
+export fn mythic_x11_image_present(self: rawptr, rects: MythicRectI*, rect_count: int32) {
+  var x11: MythicX11* = (MythicX11*)self;
+  mythic_x11_image_present_rects(x11, rects, rect_count);
 }

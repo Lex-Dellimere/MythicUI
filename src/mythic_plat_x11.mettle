@@ -21,504 +21,718 @@ import "mythic_x11_scale";
 const X_EVENT_MASK = 6520959;
 
 // parks the next raw packet if one is ready and returns its slot, or -1
-fn peek_next(x: MythicX11*) -> int64 {
-  if (x->rq_head < x->rq_tail) { return (x->rq_head % MYTHIC_X11_RQCAP) * 32; }
-  if (x->rpos == x->rlen && mythic_x11_poll_fd(x, 0) <= 0) { return -1; }
-  var hdr: uint8[32];
-  var p: uint8* = mythic_x11_read_packet(x, &hdr[0]);
-  if (p != 0) {
-    free(p);
+fn peek_next(x11: MythicX11*) -> int64 {
+  if (x11->rq_head < x11->rq_tail) {
+    return (x11->rq_head % MYTHIC_X11_RQCAP) * 32;
+  }
+
+  if (x11->rpos == x11->rlen && mythic_x11_poll_fd(x11, 0) <= 0) {
     return -1;
   }
-  if (x->dead) { return -1; }
-  mythic_x11_park(x, &hdr[0]);
-  if (x->rq_head < x->rq_tail) { return (x->rq_head % MYTHIC_X11_RQCAP) * 32; }
+
+  var hdr: uint8[32];
+  var packet: uint8* = mythic_x11_read_packet(x11, &hdr[0]);
+
+  if (packet != 0) {
+    free(packet);
+
+    return -1;
+  }
+
+  if (x11->dead) {
+    return -1;
+  }
+
+  mythic_x11_park(x11, &hdr[0]);
+
+  if (x11->rq_head < x11->rq_tail) {
+    return (x11->rq_head % MYTHIC_X11_RQCAP) * 32;
+  }
+
   return -1;
 }
 
 // a grab takes the keyboard for a moment, and NotifyInferior and NotifyPointer are not about us
-fn is_focus_move(e: uint8*) -> bool {
-  var detail: int64 = mythic_x11_rd8(e, 1);
-  var mode: int64 = mythic_x11_rd8(e, 8);
+fn is_focus_move(event: uint8*) -> bool {
+  var detail: int64 = mythic_x11_rd8(event, 1);
+  var mode: int64 = mythic_x11_rd8(event, 8);
+
   return detail != 2 && detail != 5 && mode != 1 && mode != 2;
 }
 
-fn translate(x: MythicX11*, e: uint8*) {
-  var code: int64 = mythic_x11_rd8(e, 0) & 127;
-  if (code >= 2 && code <= 8) { x->last_time = mythic_x11_rd32(e, 4); }
-  if (code == 9 || code == 10) { mythic_x11_keymap_forget_keys(x); }
-  if (code == 28) { x->last_time = mythic_x11_rd32(e, 12); }
-  if (mythic_x11_keymap_is_layout_event(x, e)) { mythic_x11_keymap_load_keymap(x); }
-  if (code >= 2 && code <= 6) { x->mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(e, 28)); }
+fn translate(x11: MythicX11*, event: uint8*) {
+  var code: int64 = mythic_x11_rd8(event, 0) & 127;
+
+  if (code >= 2 && code <= 8) {
+    x11->last_time = mythic_x11_rd32(event, 4);
+  }
+
+  if (code == 9 || code == 10) {
+    mythic_x11_keymap_forget_keys(x11);
+  }
+
+  if (code == 28) {
+    x11->last_time = mythic_x11_rd32(event, 12);
+  }
+
+  if (mythic_x11_keymap_is_layout_event(x11, event)) {
+    mythic_x11_keymap_load_keymap(x11);
+  }
+
+  if (code >= 2 && code <= 6) {
+    x11->mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(event, 28));
+  }
+
   switch (code) {
     case 2: {
-      var repeat: bool = mythic_x11_keymap_track_key(x, mythic_x11_rd8(e, 1), true);
-      if (!repeat) { mythic_x11_keymap_modifier_key(x, e, true); }
-      mythic_x11_keymap_key_press(x, e, repeat);
+      var repeat: bool = mythic_x11_keymap_track_key(x11, mythic_x11_rd8(event, 1), true);
+
+      if (!repeat) {
+        mythic_x11_keymap_modifier_key(x11, event, true);
+      }
+
+      mythic_x11_keymap_key_press(x11, event, repeat);
     }
+
     case 3: {
       // auto-repeat: a release immediately followed by a press of the same key with the same time
-      var slot: int64 = if (x->repeats_marked) (int64)-1 else peek_next(x);
+      var slot: int64 = if (x11->repeats_marked) (int64)-1 else peek_next(x11);
+
       if (slot >= 0) {
-        var nx: uint8* = &x->rq[slot];
+        var nx: uint8* = &x11->rq[slot];
         var press: bool = (mythic_x11_rd8(nx, 0) & 127) == 2;
-        var same_key: bool = mythic_x11_rd8(nx, 1) == mythic_x11_rd8(e, 1);
-        if (press && same_key && mythic_x11_rd32(nx, 4) == mythic_x11_rd32(e, 4)) {
+        var same_key: bool = mythic_x11_rd8(nx, 1) == mythic_x11_rd8(event, 1);
+
+        if (press && same_key && mythic_x11_rd32(nx, 4) == mythic_x11_rd32(event, 4)) {
           var tmp: uint8[32];
-          mythic_x11_rq_pop(x, &tmp[0]);
-          mythic_x11_keymap_key_press(x, &tmp[0], true);
+          mythic_x11_rq_pop(x11, &tmp[0]);
+          mythic_x11_keymap_key_press(x11, &tmp[0], true);
+
           return;
         }
       }
-      mythic_x11_keymap_track_key(x, mythic_x11_rd8(e, 1), false);
-      mythic_x11_keymap_modifier_key(x, e, false);
-      var kc: int64 = mythic_x11_rd8(e, 1);
-      var st: int64 = mythic_x11_rd16(e, 28);
-      var key: int32 = mythic_x11_keymap_key_of(x, kc, st);
+
+      mythic_x11_keymap_track_key(x11, mythic_x11_rd8(event, 1), false);
+      mythic_x11_keymap_modifier_key(x11, event, false);
+      var kc: int64 = mythic_x11_rd8(event, 1);
+      var st: int64 = mythic_x11_rd16(event, 28);
+      var key: int32 = mythic_x11_keymap_key_of(x11, kc, st);
+
       // a window manager shortcut such as Alt+2 is not a press of Alt alone
-      if (key == MYTHIC_KEY_ALT && x->alt_grabbed) { return; }
+      if (key == MYTHIC_KEY_ALT && x11->alt_grabbed) {
+        return;
+      }
+
       if (key != 0) {
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_KEY_UP;
         ev.key = key;
-        ev.pad = mythic_x11_keymap_on_pad(x, kc);
+        ev.pad = mythic_x11_keymap_on_pad(x11, kc);
         ev.mods = mythic_x11_keymap_mods_of(st);
-        mythic_x11_push_ev(x, ev);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 4: {
-      var b: int64 = mythic_x11_rd8(e, 1);
+      var button: int64 = mythic_x11_rd8(event, 1);
       var ev: MythicEvent;
-      ev.x = (float32)mythic_x11_rds16(e, 24);
-      ev.y = (float32)mythic_x11_rds16(e, 26);
-      ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(e, 28));
-      if (b >= 1 && b <= 3) {
+      ev.x = (float32)mythic_x11_rds16(event, 24);
+      ev.y = (float32)mythic_x11_rds16(event, 26);
+      ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(event, 28));
+
+      if (button >= 1 && button <= 3) {
         ev.kind = MYTHIC_EV_MOUSE_DOWN;
-        ev.button = (int32)b;
-        mythic_x11_push_ev(x, ev);
-      }
-      else if (b >= 4 && b <= 7 && !mythic_x11_pad_repeats(x, mythic_x11_rd32(e, 4))) {
+        ev.button = (int32)button;
+        mythic_x11_push_ev(x11, ev);
+      } else if (button >= 4 && button <= 7
+          && !mythic_x11_pad_repeats(x11, mythic_x11_rd32(event, 4))) {
         ev.kind = MYTHIC_EV_WHEEL;
-        if (b == 4) { ev.wheel_y = 1.0; }
-        if (b == 5) { ev.wheel_y = -1.0; }
-        if (b == 6) { ev.wheel_x = -1.0; }
-        if (b == 7) { ev.wheel_x = 1.0; }
-        mythic_x11_push_ev(x, ev);
+
+        if (button == 4) {
+          ev.wheel_y = 1.0;
+        }
+
+        if (button == 5) {
+          ev.wheel_y = -1.0;
+        }
+
+        if (button == 6) {
+          ev.wheel_x = -1.0;
+        }
+
+        if (button == 7) {
+          ev.wheel_x = 1.0;
+        }
+
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 5: {
-      var b: int64 = mythic_x11_rd8(e, 1);
-      if (b >= 1 && b <= 3) {
+      var button: int64 = mythic_x11_rd8(event, 1);
+
+      if (button >= 1 && button <= 3) {
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_MOUSE_UP;
-        ev.button = (int32)b;
-        ev.x = (float32)mythic_x11_rds16(e, 24);
-        ev.y = (float32)mythic_x11_rds16(e, 26);
-        ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(e, 28));
-        mythic_x11_push_ev(x, ev);
+        ev.button = (int32)button;
+        ev.x = (float32)mythic_x11_rds16(event, 24);
+        ev.y = (float32)mythic_x11_rds16(event, 26);
+        ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(event, 28));
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 6: {
       var ev: MythicEvent;
       ev.kind = MYTHIC_EV_MOUSE_MOVE;
-      ev.x = (float32)mythic_x11_rds16(e, 24);
-      ev.y = (float32)mythic_x11_rds16(e, 26);
-      ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(e, 28));
-      mythic_x11_push_ev(x, ev);
+      ev.x = (float32)mythic_x11_rds16(event, 24);
+      ev.y = (float32)mythic_x11_rds16(event, 26);
+      ev.mods = mythic_x11_keymap_mods_of(mythic_x11_rd16(event, 28));
+      mythic_x11_push_ev(x11, ev);
     }
+
     case 7: {
-      mythic_x11_pad_listen(x, true);
+      mythic_x11_pad_listen(x11, true);
       var ev: MythicEvent;
       ev.kind = MYTHIC_EV_MOUSE_MOVE;
-      ev.x = (float32)mythic_x11_rds16(e, 24);
-      ev.y = (float32)mythic_x11_rds16(e, 26);
-      mythic_x11_push_ev(x, ev);
+      ev.x = (float32)mythic_x11_rds16(event, 24);
+      ev.y = (float32)mythic_x11_rds16(event, 26);
+      mythic_x11_push_ev(x11, ev);
     }
+
     case 8: {
-      if (mythic_x11_rd8(e, 1) != 2) {         // ignore NotifyInferior
-        mythic_x11_pad_listen(x, false);
+      if (mythic_x11_rd8(event, 1) != 2) {         // ignore NotifyInferior
+        mythic_x11_pad_listen(x11, false);
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_MOUSE_LEAVE;
-        ev.x = (float32)mythic_x11_rds16(e, 24);
-        ev.y = (float32)mythic_x11_rds16(e, 26);
-        mythic_x11_push_ev(x, ev);
+        ev.x = (float32)mythic_x11_rds16(event, 24);
+        ev.y = (float32)mythic_x11_rds16(event, 26);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 9: {
-      if (is_focus_move(e) && !x->focused) {
-        x->focused = true;
+      if (is_focus_move(event) && !x11->focused) {
+        x11->focused = true;
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_FOCUS_IN;
-        mythic_x11_push_ev(x, ev);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 10: {
-      if (mythic_x11_rd8(e, 8) == 1) { x->alt_grabbed = true; }
-      if (is_focus_move(e) && x->focused) {
-        x->focused = false;
-        x->dead_key = 0;
+      if (mythic_x11_rd8(event, 8) == 1) {
+        x11->alt_grabbed = true;
+      }
+
+      if (is_focus_move(event) && x11->focused) {
+        x11->focused = false;
+        x11->dead_key = 0;
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_FOCUS_OUT;
-        mythic_x11_push_ev(x, ev);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 12: {
-      if (mythic_x11_rd16(e, 16) == 0) {
-        if (!x->gl_active && x->fb_valid && x->fb_w == x->win_w && x->fb_h == x->win_h) {
-          mythic_x11_image_present_rects(x, (MythicRectI*)0, 0);
+      if (mythic_x11_rd16(event, 16) == 0) {
+        if (!x11->gl_active && x11->fb_valid && x11->fb_w == x11->win_w
+            && x11->fb_h == x11->win_h) {
+          mythic_x11_image_present_rects(x11, (MythicRectI*)0, 0);
         }
+
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_EXPOSE;
-        mythic_x11_push_ev(x, ev);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 15: {
       // VisibilityNotify: 0 Unobscured, 1 PartiallyObscured, 2 FullyObscured. A compositor keeps
       // windows Unobscured, so this only throttles where nothing shows.
-      if (mythic_x11_rd32(e, 4) == x->win) { x->obscured = mythic_x11_rd8(e, 8) == 2; }
+      if (mythic_x11_rd32(event, 4) == x11->win) {
+        x11->obscured = mythic_x11_rd8(event, 8) == 2;
+      }
     }
-    case 18: { if (mythic_x11_rd32(e, 8) == x->win) { x->mapped = false; } }
-    case 19: { if (mythic_x11_rd32(e, 8) == x->win) { x->mapped = true; } }
+
+    case 18: {
+      if (mythic_x11_rd32(event, 8) == x11->win) {
+        x11->mapped = false;
+      }
+    }
+
+    case 19: {
+      if (mythic_x11_rd32(event, 8) == x11->win) {
+        x11->mapped = true;
+      }
+    }
+
     case 22: {
-      x->sizing.moved = true;
-      if (mythic_x11_rd32(e, 4) == x->root) { x->monitors.changed = true; }
-      if (mythic_x11_rd32(e, 4) == x->win) {
-        var nw: int32 = (int32)mythic_x11_rd16(e, 20);
-        var nh: int32 = (int32)mythic_x11_rd16(e, 22);
-        if (nw != x->win_w || nh != x->win_h) {
-          x->win_w = nw;
-          x->win_h = nh;
-          x->fb_valid = false;
+      x11->sizing.moved = true;
+
+      if (mythic_x11_rd32(event, 4) == x11->root) {
+        x11->monitors.changed = true;
+      }
+
+      if (mythic_x11_rd32(event, 4) == x11->win) {
+        var nw: int32 = (int32)mythic_x11_rd16(event, 20);
+        var nh: int32 = (int32)mythic_x11_rd16(event, 22);
+
+        if (nw != x11->win_w || nh != x11->win_h) {
+          x11->win_w = nw;
+          x11->win_h = nh;
+          x11->fb_valid = false;
           var ev: MythicEvent;
           ev.kind = MYTHIC_EV_RESIZE;
           ev.width = nw;
           ev.height = nh;
-          mythic_x11_push_ev(x, ev);
+          mythic_x11_push_ev(x11, ev);
         }
       }
     }
-    case 30: { mythic_x11_clip_answer_multiple(x, e); }
+
+    case 30: {
+      mythic_x11_clip_answer_multiple(x11, event);
+    }
+
     case 33: {
-      if (mythic_x11_drop_client_message(x, e)) { return; }
-      if (mythic_x11_rd32(e, 8) == x->a_protocols && mythic_x11_rd32(e, 12) == x->a_delete) {
+      if (mythic_x11_drop_client_message(x11, event)) {
+        return;
+      }
+
+      if (mythic_x11_rd32(event, 8) == x11->a_protocols
+          && mythic_x11_rd32(event, 12) == x11->a_delete) {
         var ev: MythicEvent;
         ev.kind = MYTHIC_EV_CLOSE;
-        mythic_x11_push_ev(x, ev);
+        mythic_x11_push_ev(x11, ev);
       }
     }
+
     case 34: {
-      if (mythic_x11_rd8(e, 4) <= 1) { mythic_x11_keymap_load_keymap(x); }
+      if (mythic_x11_rd8(event, 4) <= 1) {
+        mythic_x11_keymap_load_keymap(x11);
+      }
     }
+
     default: { }
   }
 }
 
-fn set_title_props(x: MythicX11*, s: uint8*, n: int64) {
-  mythic_x11_change_property(x, x->a_net_wm_name, x->a_utf8, 8, s, n);
+fn set_title_props(x11: MythicX11*, bytes: uint8*, byte_count: int64) {
+  mythic_x11_change_property(x11, x11->a_net_wm_name, x11->a_utf8, 8, bytes, byte_count);
   // WM_NAME as Latin-1 (non-Latin-1 code points become '?')
-  var l1: uint8* = (uint8*)mythic_malloc(n + 1);
-  var o: int64 = 0;
+  var l1: uint8* = (uint8*)mythic_malloc(byte_count + 1);
+  var written: int64 = 0;
   var i: int64 = 0;
-  while (i < n) {
-    var c: int64 = (int64)s[i];
-    var cp: int64 = c;
+
+  while (i < byte_count) {
+    var letter: int64 = (int64)bytes[i];
+    var cp: int64 = letter;
     var len: int64 = 1;
-    if (c >= 0xF0) {
+
+    if (letter >= 0xF0) {
       len = 4;
       cp = 63;
-    }
-    else if (c >= 0xE0) {
+    } else if (letter >= 0xE0) {
       len = 3;
       cp = 63;
-    }
-    else if (c >= 0xC0 && i + 1 < n) {
+    } else if (letter >= 0xC0 && i + 1 < byte_count) {
       len = 2;
-      cp = ((c & 31) << 6) | ((int64)s[i + 1] & 63);
+      cp = ((letter & 31) << 6) | ((int64)bytes[i + 1] & 63);
+    } else if (letter >= 0x80) {
+      cp = 63;
     }
-    else if (c >= 0x80) { cp = 63; }
-    l1[o] = (uint8)cp;
-    o = o + 1;
+
+    l1[written] = (uint8)cp;
+    written = written + 1;
     i = i + len;
   }
-  mythic_x11_change_property(x, 39, 31, 8, l1, o);   // WM_NAME, STRING
+
+  mythic_x11_change_property(x11, 39, 31, 8, l1, written);   // WM_NAME, STRING
   free(l1);
 }
 
 // connects once, from open or an earlier mythic_plat_gl_connect
-fn x11_connect_once(x: MythicX11*) -> bool {
-  if (x->connected != 0) { return x->connected > 0; }
-  x->connected = -1;
-  x->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * MYTHIC_X11_EQCAP);
-  x->send = (uint8*)mythic_malloc(MYTHIC_X11_IMAGE_STRIP_BYTES);
-  x->cursor_shape = -1;
-  if (!mythic_x11_link_open(x)) {
-    mythic_x11_link_shut(x);
+fn x11_connect_once(x11: MythicX11*) -> bool {
+  if (x11->connected != 0) {
+    return x11->connected > 0;
+  }
+
+  x11->connected = -1;
+  x11->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * MYTHIC_X11_EQCAP);
+  x11->send = (uint8*)mythic_malloc(MYTHIC_X11_IMAGE_STRIP_BYTES);
+  x11->cursor_shape = -1;
+
+  if (!mythic_x11_link_open(x11)) {
+    mythic_x11_link_shut(x11);
+
     return false;
   }
-  x->connected = 1;
+
+  x11->connected = 1;
+
   return true;
 }
 
 fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x11_connect_once(x)) { return 1; }
-  x->wake_fd = syscall(290, 0, 2048 | 524288);   // eventfd2(EFD_NONBLOCK|EFD_CLOEXEC)
-  mythic_x11_scale_start(x, desc);
-  var w: int32 = mythic_x11_scale_device_px(x, desc->width);
-  var h: int32 = mythic_x11_scale_device_px(x, desc->height);
-  x->win_w = w;
-  x->win_h = h;
+  var x11: MythicX11* = (MythicX11*)self;
 
-  x->a_protocols = mythic_x11_intern_atom(x, "WM_PROTOCOLS", false);
-  x->a_delete = mythic_x11_intern_atom(x, "WM_DELETE_WINDOW", false);
-  x->a_net_wm_name = mythic_x11_intern_atom(x, "_NET_WM_NAME", false);
-  x->a_net_wm_state = mythic_x11_intern_atom(x, "_NET_WM_STATE", false);
-  x->a_attention = mythic_x11_intern_atom(x, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
-  x->a_utf8 = mythic_x11_intern_atom(x, "UTF8_STRING", false);
-  x->a_clipboard = mythic_x11_intern_atom(x, "CLIPBOARD", false);
-  x->a_targets = mythic_x11_intern_atom(x, "TARGETS", false);
-  x->a_timestamp = mythic_x11_intern_atom(x, "TIMESTAMP", false);
-  x->a_text = mythic_x11_intern_atom(x, "TEXT", false);
-  x->a_incr = mythic_x11_intern_atom(x, "INCR", false);
-  x->a_multiple = mythic_x11_intern_atom(x, "MULTIPLE", false);
-  x->a_save_targets = mythic_x11_intern_atom(x, "SAVE_TARGETS", false);
-  x->a_sel = mythic_x11_intern_atom(x, "MYTHIC_SEL", false);
-  mythic_x11_drop_init(x);
-  mythic_x11_pad_init(x);
-  mythic_x11_keymap_use_xkb(x);
+  if (!x11_connect_once(x11)) {
+    return 1;
+  }
 
-  x->win = mythic_x11_new_id(x);
-  var r: uint8[52];
-  mythic_x11_zero(&r[0], 52);
-  if (x->gl_visual != 0 && x->gl_visual != x->visual) {
+  x11->wake_fd = syscall(290, 0, 2048 | 524288);   // eventfd2(EFD_NONBLOCK|EFD_CLOEXEC)
+  mythic_x11_scale_start(x11, desc);
+  var width: int32 = mythic_x11_scale_device_px(x11, desc->width);
+  var height: int32 = mythic_x11_scale_device_px(x11, desc->height);
+  x11->win_w = width;
+  x11->win_h = height;
+
+  x11->a_protocols = mythic_x11_intern_atom(x11, "WM_PROTOCOLS", false);
+  x11->a_delete = mythic_x11_intern_atom(x11, "WM_DELETE_WINDOW", false);
+  x11->a_net_wm_name = mythic_x11_intern_atom(x11, "_NET_WM_NAME", false);
+  x11->a_net_wm_state = mythic_x11_intern_atom(x11, "_NET_WM_STATE", false);
+  x11->a_attention = mythic_x11_intern_atom(x11, "_NET_WM_STATE_DEMANDS_ATTENTION", false);
+  x11->a_utf8 = mythic_x11_intern_atom(x11, "UTF8_STRING", false);
+  x11->a_clipboard = mythic_x11_intern_atom(x11, "CLIPBOARD", false);
+  x11->a_targets = mythic_x11_intern_atom(x11, "TARGETS", false);
+  x11->a_timestamp = mythic_x11_intern_atom(x11, "TIMESTAMP", false);
+  x11->a_text = mythic_x11_intern_atom(x11, "TEXT", false);
+  x11->a_incr = mythic_x11_intern_atom(x11, "INCR", false);
+  x11->a_multiple = mythic_x11_intern_atom(x11, "MULTIPLE", false);
+  x11->a_save_targets = mythic_x11_intern_atom(x11, "SAVE_TARGETS", false);
+  x11->a_sel = mythic_x11_intern_atom(x11, "MYTHIC_SEL", false);
+  mythic_x11_drop_init(x11);
+  mythic_x11_pad_init(x11);
+  mythic_x11_keymap_use_xkb(x11);
+
+  x11->win = mythic_x11_new_id(x11);
+  var request: uint8[52];
+  mythic_x11_zero(&request[0], 52);
+
+  if (x11->gl_visual != 0 && x11->gl_visual != x11->visual) {
     // GL wants another visual: the window needs its own colormap and a border pixel
-    var cmap: int64 = mythic_x11_new_id(x);
+    var cmap: int64 = mythic_x11_new_id(x11);
     var cm: uint8[16];
     // CreateColormap, alloc None
     mythic_x11_wr8(&cm[0], 0, 78);
     mythic_x11_wr8(&cm[0], 1, 0);
     mythic_x11_wr16(&cm[0], 2, 4);
     mythic_x11_wr32(&cm[0], 4, cmap);
-    mythic_x11_wr32(&cm[0], 8, x->root);
-    mythic_x11_wr32(&cm[0], 12, x->gl_visual);
-    mythic_x11_send_req(x, &cm[0], 16);
-    x->visual = x->gl_visual;
-    x->depth = x->gl_depth;
-    mythic_x11_wr16(&r[0], 2, 13);
+    mythic_x11_wr32(&cm[0], 8, x11->root);
+    mythic_x11_wr32(&cm[0], 12, x11->gl_visual);
+    mythic_x11_send_req(x11, &cm[0], 16);
+    x11->visual = x11->gl_visual;
+    x11->depth = x11->gl_depth;
+    mythic_x11_wr16(&request[0], 2, 13);
     // back-pixmap | border-pixel | bit-gravity | event-mask | colormap
-    mythic_x11_wr32(&r[0], 28, 1 | 8 | 16 | 2048 | 8192);
-    mythic_x11_wr32(&r[0], 32, 0);
-    mythic_x11_wr32(&r[0], 36, 0);
-    mythic_x11_wr32(&r[0], 40, 1);
-    mythic_x11_wr32(&r[0], 44, X_EVENT_MASK);
-    mythic_x11_wr32(&r[0], 48, cmap);
+    mythic_x11_wr32(&request[0], 28, 1 | 8 | 16 | 2048 | 8192);
+    mythic_x11_wr32(&request[0], 32, 0);
+    mythic_x11_wr32(&request[0], 36, 0);
+    mythic_x11_wr32(&request[0], 40, 1);
+    mythic_x11_wr32(&request[0], 44, X_EVENT_MASK);
+    mythic_x11_wr32(&request[0], 48, cmap);
   } else {
-    mythic_x11_wr16(&r[0], 2, 11);
-    mythic_x11_wr32(&r[0], 28, 1 | 16 | 2048);          // back-pixmap | bit-gravity | event-mask
-    mythic_x11_wr32(&r[0], 32, 0);                      // background None
-    mythic_x11_wr32(&r[0], 36, 1);                      // NorthWest
-    mythic_x11_wr32(&r[0], 40, X_EVENT_MASK);
+    mythic_x11_wr16(&request[0], 2, 11);
+    // back-pixmap | bit-gravity | event-mask
+    mythic_x11_wr32(&request[0], 28, 1 | 16 | 2048);
+    mythic_x11_wr32(&request[0], 32, 0);                      // background None
+    mythic_x11_wr32(&request[0], 36, 1);                      // NorthWest
+    mythic_x11_wr32(&request[0], 40, X_EVENT_MASK);
   }
-  mythic_x11_wr8(&r[0], 0, 1);
-  mythic_x11_wr8(&r[0], 1, x->depth);
-  mythic_x11_wr32(&r[0], 4, x->win);
-  mythic_x11_wr32(&r[0], 8, x->root);
-  mythic_x11_wr16(&r[0], 12, 100);
-  mythic_x11_wr16(&r[0], 14, 100);
-  mythic_x11_wr16(&r[0], 16, (int64)w);
-  mythic_x11_wr16(&r[0], 18, (int64)h);
-  mythic_x11_wr16(&r[0], 20, 0);
-  mythic_x11_wr16(&r[0], 22, 1);
-  mythic_x11_wr32(&r[0], 24, x->visual);
-  mythic_x11_send_req(x, &r[0], mythic_x11_rd16(&r[0], 2) * 4);
 
-  set_title_props(x, desc->title, desc->title_len);
+  mythic_x11_wr8(&request[0], 0, 1);
+  mythic_x11_wr8(&request[0], 1, x11->depth);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, x11->root);
+  mythic_x11_wr16(&request[0], 12, 100);
+  mythic_x11_wr16(&request[0], 14, 100);
+  mythic_x11_wr16(&request[0], 16, (int64)width);
+  mythic_x11_wr16(&request[0], 18, (int64)height);
+  mythic_x11_wr16(&request[0], 20, 0);
+  mythic_x11_wr16(&request[0], 22, 1);
+  mythic_x11_wr32(&request[0], 24, x11->visual);
+  mythic_x11_send_req(x11, &request[0], mythic_x11_rd16(&request[0], 2) * 4);
+
+  set_title_props(x11, desc->title, desc->title_len);
   var cls: string = "mythic";
   var cb: uint8[14];
+
   for i: int64 in 0..6 {
     cb[i] = cls.chars[i];
     cb[7 + i] = cls.chars[i];
   }
+
   cb[6] = (uint8)0;
   cb[13] = (uint8)0;
-  mythic_x11_change_property(x, 67, 31, 8, &cb[0], 14);            // WM_CLASS
-  var d: uint8[4];
-  mythic_x11_wr32(&d[0], 0, x->a_delete);
+  mythic_x11_change_property(x11, 67, 31, 8, &cb[0], 14);            // WM_CLASS
+  var stop_atom: uint8[4];
+  mythic_x11_wr32(&stop_atom[0], 0, x11->a_delete);
   // WM_PROTOCOLS = [WM_DELETE_WINDOW]
-  mythic_x11_change_property(x, x->a_protocols, 4, 32, &d[0], 4);
-  mythic_x11_drop_announce(x);
-  mythic_x11_scale_set_size_hints(x);
+  mythic_x11_change_property(x11, x11->a_protocols, 4, 32, &stop_atom[0], 4);
+  mythic_x11_drop_announce(x11);
+  mythic_x11_scale_set_size_hints(x11);
 
-  x->gc = mythic_x11_new_id(x);
-  var g: uint8[20];
-  mythic_x11_wr8(&g[0], 0, 55);
-  mythic_x11_wr8(&g[0], 1, 0);
-  mythic_x11_wr16(&g[0], 2, 5);
-  mythic_x11_wr32(&g[0], 4, x->gc);
-  mythic_x11_wr32(&g[0], 8, x->win);
+  x11->gc = mythic_x11_new_id(x11);
+  var context: uint8[20];
+  mythic_x11_wr8(&context[0], 0, 55);
+  mythic_x11_wr8(&context[0], 1, 0);
+  mythic_x11_wr16(&context[0], 2, 5);
+  mythic_x11_wr32(&context[0], 4, x11->gc);
+  mythic_x11_wr32(&context[0], 8, x11->win);
   // graphics-exposures off
-  mythic_x11_wr32(&g[0], 12, 65536);
-  mythic_x11_wr32(&g[0], 16, 0);
-  mythic_x11_send_req(x, &g[0], 20);
+  mythic_x11_wr32(&context[0], 12, 65536);
+  mythic_x11_wr32(&context[0], 16, 0);
+  mythic_x11_send_req(x11, &context[0], 20);
 
   var mp: uint8[8];
   mythic_x11_wr8(&mp[0], 0, 8);
   mythic_x11_wr8(&mp[0], 1, 0);
   mythic_x11_wr16(&mp[0], 2, 2);
-  mythic_x11_wr32(&mp[0], 4, x->win);
-  mythic_x11_send_req(x, &mp[0], 8);                               // MapWindow
-  x->mapped = true;                                     // until an UnmapNotify says otherwise
-  x->obscured = false;
-  mythic_x11_keymap_load_keymap(x);
+  mythic_x11_wr32(&mp[0], 4, x11->win);
+  mythic_x11_send_req(x11, &mp[0], 8);                               // MapWindow
+  x11->mapped = true;                                     // until an UnmapNotify says otherwise
+  x11->obscured = false;
+  mythic_x11_keymap_load_keymap(x11);
 
   var no_shm: MythicBytes;
   var force_strips: bool = mythic_x11_link_env_str("MYTHIC_NO_SHM", &no_shm);
-  if (force_strips) { free(no_shm.data); }
-  x->shm_major = 0;
-  if (!force_strips) { x->shm_major = mythic_x11_query_extension(x, "MIT-SHM", &x->shm_event); }
-  x->shm_ok = x->shm_major != 0;
-  mythic_x11_xsync(x);
-  if (x->dead) {
+
+  if (force_strips) {
+    free(no_shm.data);
+  }
+
+  x11->shm_major = 0;
+
+  if (!force_strips) {
+    x11->shm_major = mythic_x11_query_extension(x11, "MIT-SHM", &x11->shm_event);
+  }
+
+  x11->shm_ok = x11->shm_major != 0;
+  mythic_x11_xsync(x11);
+
+  if (x11->dead) {
     mythic_x11_err_str("X connection lost during window setup");
+
     return 1;
   }
-  x->opened = true;
 
-  x11_set_cursor((rawptr)x, MYTHIC_CURSOR_ARROW);   // left_ptr (None would show the root's cursor)
+  x11->opened = true;
+
+  // left_ptr (None would show the root's cursor)
+  x11_set_cursor((rawptr)x11, MYTHIC_CURSOR_ARROW);
   var se: MythicEvent;
   se.kind = MYTHIC_EV_SCALE;
-  se.scale = x->scale;
-  mythic_x11_push_ev(x, se);
+  se.scale = x11->scale;
+  mythic_x11_push_ev(x11, se);
   var re: MythicEvent;
   re.kind = MYTHIC_EV_RESIZE;
-  re.width = w;
-  re.height = h;
-  mythic_x11_push_ev(x, re);
+  re.width = width;
+  re.height = height;
+  mythic_x11_push_ev(x11, re);
+
   return 0;
 }
 
-fn free_buffers(x: MythicX11*) {
-  free(x->eq);
-  free(x->send);
-  free(x->keymap);
-  x->eq = (MythicEvent*)0;
-  x->send = (uint8*)0;
-  x->keymap = (uint8*)0;
-  x->eq_head = x->eq_tail;
+fn free_buffers(x11: MythicX11*) {
+  free(x11->eq);
+  free(x11->send);
+  free(x11->keymap);
+  x11->eq = (MythicEvent*)0;
+  x11->send = (uint8*)0;
+  x11->keymap = (uint8*)0;
+  x11->eq_head = x11->eq_tail;
 }
 
 fn x11_close(self: rawptr) {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x->opened) { return; }
-  x->opened = false;
-  if (!x->dead) {
-    if (x->shm_pending) { mythic_x11_image_wait_shm_completion(x); }
-    if (x->shm_ok) { mythic_x11_image_shm_release(x); }
-    mythic_x11_save_hand_over(x);
-    mythic_x11_keep_stay(x);
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (!x11->opened) {
+    return;
+  }
+
+  x11->opened = false;
+
+  if (!x11->dead) {
+    if (x11->shm_pending) {
+      mythic_x11_image_wait_shm_completion(x11);
+    }
+
+    if (x11->shm_ok) {
+      mythic_x11_image_shm_release(x11);
+    }
+
+    mythic_x11_save_hand_over(x11);
+    mythic_x11_keep_stay(x11);
     var dr: uint8[8];
     mythic_x11_wr8(&dr[0], 0, 4);
     mythic_x11_wr8(&dr[0], 1, 0);
     mythic_x11_wr16(&dr[0], 2, 2);
-    mythic_x11_wr32(&dr[0], 4, x->win);
-    mythic_x11_send_req(x, &dr[0], 8);
-    mythic_x11_xsync(x);
+    mythic_x11_wr32(&dr[0], 4, x11->win);
+    mythic_x11_send_req(x11, &dr[0], 8);
+    mythic_x11_xsync(x11);
   }
-  if (!x->shm_ok && x->px != 0) { free(x->px); }
-  x->px = (uint32*)0;
-  mythic_x11_clip_drop_sends(x);
-  if (x->drag.paths.data != 0) { free(x->drag.paths.data); }
-  x->drag.paths.data = (uint8*)0;
-  if (x->clip != 0) { free(x->clip); }
-  x->clip = (uint8*)0;
-  x->clip_len = 0;
-  x->own_clip = false;
-  mythic_x11_clip_forget_picked(x);
-  mythic_x11_link_shut(x);
-  if (x->wake_fd >= 0) { syscall(3, x->wake_fd); }
-  x->wake_fd = -1;
-  x->connected = 0;
-  free_buffers(x);
+
+  if (!x11->shm_ok && x11->px != 0) {
+    free(x11->px);
+  }
+
+  x11->px = (uint32*)0;
+  mythic_x11_clip_drop_sends(x11);
+
+  if (x11->drag.paths.data != 0) {
+    free(x11->drag.paths.data);
+  }
+
+  x11->drag.paths.data = (uint8*)0;
+
+  if (x11->clip != 0) {
+    free(x11->clip);
+  }
+
+  x11->clip = (uint8*)0;
+  x11->clip_len = 0;
+  x11->own_clip = false;
+  mythic_x11_clip_forget_picked(x11);
+  mythic_x11_link_shut(x11);
+
+  if (x11->wake_fd >= 0) {
+    syscall(3, x11->wake_fd);
+  }
+
+  x11->wake_fd = -1;
+  x11->connected = 0;
+  free_buffers(x11);
 }
 
 fn x11_wait(self: rawptr, timeout_ms: int32) {
-  var x: MythicX11* = (MythicX11*)self;
+  var x11: MythicX11* = (MythicX11*)self;
   var deadline: int64 = mythic_x11_now_mono_us() + (int64)timeout_ms * 1000;
   var hdr: uint8[32];
   var drained: int32 = 0;
   var err: int64 = 0;
-  mythic_watch_set_clear_ready(&x->watches);
-  mythic_watch_set_clear_ready(&x->spaces);
+  mythic_watch_set_clear_ready(&x11->watches);
+  mythic_watch_set_clear_ready(&x11->spaces);
   // before X events, so a busy server cannot starve the watches
-  mythic_x11_poll_all(x, 0, &err);
+  mythic_x11_poll_all(x11, 0, &err);
+
   while (true) {
-    while (x->rq_head < x->rq_tail) {
-      mythic_x11_rq_pop(x, &hdr[0]);
-      translate(x, &hdr[0]);
+    while (x11->rq_head < x11->rq_tail) {
+      mythic_x11_rq_pop(x11, &hdr[0]);
+      translate(x11, &hdr[0]);
     }
-    if (x->dead || !x->opened) { break; }
-    if (mythic_x11_scale_follow(x)) { continue; }
-    if (x->eq_tail > x->eq_head) {
-      // something is queued, so take the backlog the server already sent, leaving room for
-      // one more packet's events. A stream that never pauses stays in the socket.
-      if (x->eq_tail - x->eq_head >= MYTHIC_X11_EQCAP - 8 || drained >= MYTHIC_X11_RQCAP) { break; }
-      if (x->rpos == x->rlen && mythic_x11_poll_fd(x, 0) <= 0) { break; }
-      drained = drained + 1;
-    } else if (x->rpos == x->rlen) {
-      var remaining: int64 = -1;
-      if (timeout_ms >= 0) {
-        remaining = (deadline - mythic_x11_now_mono_us() + 999) / 1000;
-        if (remaining < 0) { remaining = 0; }
-      }
-      var readable: bool = mythic_x11_poll_all(x, remaining, &err);
-      if (err == -4) { continue; }
-      if (err <= 0) { break; }
-      if (!readable) { continue; }
+
+    if (x11->dead || !x11->opened) {
+      break;
     }
-    var p: uint8* = mythic_x11_read_packet(x, &hdr[0]);
-    if (p != 0) {
-      free(p);
-      mythic_x11_pad_learn(x);
+
+    if (mythic_x11_scale_follow(x11)) {
       continue;
     }
-    if (x->dead) { break; }
-    mythic_x11_park(x, &hdr[0]);
+
+    if (x11->eq_tail > x11->eq_head) {
+      // something is queued, so take the backlog the server already sent, leaving room for
+      // one more packet's events. A stream that never pauses stays in the socket.
+      if (x11->eq_tail - x11->eq_head >= MYTHIC_X11_EQCAP - 8 || drained >= MYTHIC_X11_RQCAP) {
+        break;
+      }
+
+      if (x11->rpos == x11->rlen && mythic_x11_poll_fd(x11, 0) <= 0) {
+        break;
+      }
+
+      drained = drained + 1;
+    } else if (x11->rpos == x11->rlen) {
+      var remaining: int64 = -1;
+
+      if (timeout_ms >= 0) {
+        remaining = (deadline - mythic_x11_now_mono_us() + 999) / 1000;
+
+        if (remaining < 0) {
+          remaining = 0;
+        }
+      }
+
+      var readable: bool = mythic_x11_poll_all(x11, remaining, &err);
+
+      if (err == -4) {
+        continue;
+      }
+
+      if (err <= 0) {
+        break;
+      }
+
+      if (!readable) {
+        continue;
+      }
+    }
+
+    var packet: uint8* = mythic_x11_read_packet(x11, &hdr[0]);
+
+    if (packet != 0) {
+      free(packet);
+      mythic_x11_pad_learn(x11);
+      continue;
+    }
+
+    if (x11->dead) {
+      break;
+    }
+
+    mythic_x11_park(x11, &hdr[0]);
   }
-  if (x->dead && x->opened) {
+
+  if (x11->dead && x11->opened) {
     // the platform died: report once and deliver a CLOSE with repeat set
-    x->opened = false;
-    x->dead_close_sent = true;
+    x11->opened = false;
+    x11->dead_close_sent = true;
     mythic_x11_err_str("lost connection to X server");
     var ev: MythicEvent;
     ev.kind = MYTHIC_EV_CLOSE;
     ev.repeat = true;
-    mythic_x11_push_ev(x, ev);
-  } else if (x->dead_close_sent && x->eq_tail == x->eq_head) {
+    mythic_x11_push_ev(x11, ev);
+  } else if (x11->dead_close_sent && x11->eq_tail == x11->eq_head) {
     // the app kept running after the forced CLOSE and there is no display, so exit
     syscall(231, 1);
   }
 }
 
 fn x11_next_event(self: rawptr, ev: MythicEvent*) -> bool {
-  var x: MythicX11* = (MythicX11*)self;
-  if (x->eq_head == x->eq_tail) { return false; }
-  *ev = x->eq[x->eq_head % MYTHIC_X11_EQCAP];
-  x->eq_head = x->eq_head + 1;
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (x11->eq_head == x11->eq_tail) {
+    return false;
+  }
+
+  *ev = x11->eq[x11->eq_head % MYTHIC_X11_EQCAP];
+  x11->eq_head = x11->eq_head + 1;
+
   return true;
 }
 
-fn x11_now_us(self: rawptr) -> int64 { return mythic_x11_now_mono_us(); }
+fn x11_now_us(self: rawptr) -> int64 {
+  return mythic_x11_now_mono_us();
+}
 
 fn x11_wake(self: rawptr) {
-  var x: MythicX11* = (MythicX11*)self;
+  var x11: MythicX11* = (MythicX11*)self;
   var one: int64 = 1;
-  if (x->wake_fd >= 0) { syscall(1, x->wake_fd, &one, 8); }
+
+  if (x11->wake_fd >= 0) {
+    syscall(1, x11->wake_fd, &one, 8);
+  }
 }
 
 fn x11_watch(self: rawptr, handle: int64, on: bool) -> bool {
-  var x: MythicX11* = (MythicX11*)self;
-  if (on) { return handle >= 0 && mythic_watch_set_add(&x->watches, handle); }
-  mythic_watch_set_remove(&x->watches, handle);
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (on) {
+    return handle >= 0 && mythic_watch_set_add(&x11->watches, handle);
+  }
+
+  mythic_watch_set_remove(&x11->watches, handle);
+
   return true;
 }
 
@@ -527,9 +741,14 @@ fn x11_watch_ready(self: rawptr, handle: int64) -> bool {
 }
 
 fn x11_watch_space(self: rawptr, handle: int64, on: bool) -> bool {
-  var x: MythicX11* = (MythicX11*)self;
-  if (on) { return handle >= 0 && mythic_watch_set_add(&x->spaces, handle); }
-  mythic_watch_set_remove(&x->spaces, handle);
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (on) {
+    return handle >= 0 && mythic_watch_set_add(&x11->spaces, handle);
+  }
+
+  mythic_watch_set_remove(&x11->spaces, handle);
+
   return true;
 }
 
@@ -538,189 +757,269 @@ fn x11_space_ready(self: rawptr, handle: int64) -> bool {
 }
 
 fn x11_take_drop(self: rawptr, out: MythicBytes*) -> bool {
-  var x: MythicX11* = (MythicX11*)self;
-  *out = x->drag.paths;
-  x->drag.paths.data = (uint8*)0;
-  x->drag.paths.len = 0;
+  var x11: MythicX11* = (MythicX11*)self;
+  *out = x11->drag.paths;
+  x11->drag.paths.data = (uint8*)0;
+  x11->drag.paths.len = 0;
+
   return out->data != 0;
 }
 
-fn x11_set_title(self: rawptr, s: uint8*, n: int64) {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x->opened) { return; }
-  set_title_props(x, s, n);
+fn x11_set_title(self: rawptr, bytes: uint8*, byte_count: int64) {
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (!x11->opened) {
+    return;
+  }
+
+  set_title_props(x11, bytes, byte_count);
 }
 
 // the window manager takes the mark away when the window gets the keyboard
 fn x11_ask_attention(self: rawptr) {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x->opened || x->dead) { return; }
-  var r: uint8[44];
-  mythic_x11_zero(&r[0], 44);
-  mythic_x11_wr8(&r[0], 0, 25);              // SendEvent
-  mythic_x11_wr16(&r[0], 2, 11);
-  mythic_x11_wr32(&r[0], 4, x->root);
-  mythic_x11_wr32(&r[0], 8, 0x180000);       // SubstructureNotify and SubstructureRedirect
-  mythic_x11_wr8(&r[0], 12, 33);             // ClientMessage
-  mythic_x11_wr8(&r[0], 13, 32);
-  mythic_x11_wr32(&r[0], 16, x->win);
-  mythic_x11_wr32(&r[0], 20, x->a_net_wm_state);
-  mythic_x11_wr32(&r[0], 24, 1);             // add
-  mythic_x11_wr32(&r[0], 28, x->a_attention);
-  mythic_x11_wr32(&r[0], 36, 1);             // from an application
-  mythic_x11_send_req(x, &r[0], 44);
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (!x11->opened || x11->dead) {
+    return;
+  }
+
+  var request: uint8[44];
+  mythic_x11_zero(&request[0], 44);
+  mythic_x11_wr8(&request[0], 0, 25);              // SendEvent
+  mythic_x11_wr16(&request[0], 2, 11);
+  mythic_x11_wr32(&request[0], 4, x11->root);
+  mythic_x11_wr32(&request[0], 8, 0x180000);       // SubstructureNotify and SubstructureRedirect
+  mythic_x11_wr8(&request[0], 12, 33);             // ClientMessage
+  mythic_x11_wr8(&request[0], 13, 32);
+  mythic_x11_wr32(&request[0], 16, x11->win);
+  mythic_x11_wr32(&request[0], 20, x11->a_net_wm_state);
+  mythic_x11_wr32(&request[0], 24, 1);             // add
+  mythic_x11_wr32(&request[0], 28, x11->a_attention);
+  mythic_x11_wr32(&request[0], 36, 1);             // from an application
+  mythic_x11_send_req(x11, &request[0], 44);
 }
 
 fn cursor_glyph(shape: int32) -> int64 {
   switch (shape) {
-    case 1: { return 152; }   // xterm
-    case 2: { return 60; }    // hand2
-    case 3: { return 108; }   // sb_h_double_arrow
-    case 4: { return 116; }   // sb_v_double_arrow
-    case 5: { return 52; }    // fleur
-    case 6: { return 0; }     // X_cursor
-    case 7: { return 150; }   // watch
-    default: { return 68; }   // left_ptr
+    case 1: {  // xterm
+      return 152;
+    }
+
+    case 2: {  // hand2
+      return 60;
+    }
+
+    case 3: {  // sb_h_double_arrow
+      return 108;
+    }
+
+    case 4: {  // sb_v_double_arrow
+      return 116;
+    }
+
+    case 5: {  // fleur
+      return 52;
+    }
+
+    case 6: {  // X_cursor
+      return 0;
+    }
+
+    case 7: {  // watch
+      return 150;
+    }
+
+    default: {  // left_ptr
+      return 68;
+    }
   }
+
   return 68;
 }
 
 fn x11_set_cursor(self: rawptr, cursor: int32) {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x->opened || x->dead || cursor == x->cursor_shape || cursor < 0 || cursor > 7) { return; }
-  x->cursor_shape = cursor;
-  if (x->cursors[cursor] == 0) {
-    var font: int64 = mythic_x11_new_id(x);
-    var name: string = "cursor";
-    var r: uint8[20];
-    mythic_x11_zero(&r[0], 20);
-    mythic_x11_wr8(&r[0], 0, 45);
-    mythic_x11_wr16(&r[0], 2, 5);
-    mythic_x11_wr32(&r[0], 4, font);
-    mythic_x11_wr16(&r[0], 8, 6);
-    for i: int64 in 0..6 { r[12 + i] = name.chars[i]; }
-    mythic_x11_send_req(x, &r[0], 20);                          // OpenFont
-    var id: int64 = mythic_x11_new_id(x);
-    var glyph: int64 = cursor_glyph(cursor);
-    var c: uint8[32];
-    mythic_x11_zero(&c[0], 32);
-    mythic_x11_wr8(&c[0], 0, 94);
-    mythic_x11_wr16(&c[0], 2, 8);
-    mythic_x11_wr32(&c[0], 4, id);
-    mythic_x11_wr32(&c[0], 8, font);
-    mythic_x11_wr32(&c[0], 12, font);
-    mythic_x11_wr16(&c[0], 16, glyph);
-    mythic_x11_wr16(&c[0], 18, glyph + 1);
-    mythic_x11_wr16(&c[0], 26, 65535);
-    mythic_x11_wr16(&c[0], 28, 65535);
-    mythic_x11_wr16(&c[0], 30, 65535);
-    mythic_x11_send_req(x, &c[0], 32);                          // CreateGlyphCursor
-    var f: uint8[8];
-    mythic_x11_wr8(&f[0], 0, 46);
-    mythic_x11_wr8(&f[0], 1, 0);
-    mythic_x11_wr16(&f[0], 2, 2);
-    mythic_x11_wr32(&f[0], 4, font);
-    mythic_x11_send_req(x, &f[0], 8);                           // CloseFont
-    x->cursors[cursor] = id;
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (!x11->opened || x11->dead || cursor == x11->cursor_shape || cursor < 0 || cursor > 7) {
+    return;
   }
-  var cur: int64 = x->cursors[cursor];
-  var w: uint8[16];
-  mythic_x11_wr8(&w[0], 0, 2);
-  mythic_x11_wr8(&w[0], 1, 0);
-  mythic_x11_wr16(&w[0], 2, 4);
+
+  x11->cursor_shape = cursor;
+
+  if (x11->cursors[cursor] == 0) {
+    var font: int64 = mythic_x11_new_id(x11);
+    var name: string = "cursor";
+    var open: uint8[20];
+    mythic_x11_zero(&open[0], 20);
+    mythic_x11_wr8(&open[0], 0, 45);
+    mythic_x11_wr16(&open[0], 2, 5);
+    mythic_x11_wr32(&open[0], 4, font);
+    mythic_x11_wr16(&open[0], 8, 6);
+
+    for i: int64 in 0..6 {
+      open[12 + i] = name.chars[i];
+    }
+
+    mythic_x11_send_req(x11, &open[0], 20);                          // OpenFont
+    var id: int64 = mythic_x11_new_id(x11);
+    var glyph: int64 = cursor_glyph(cursor);
+    var create: uint8[32];
+    mythic_x11_zero(&create[0], 32);
+    mythic_x11_wr8(&create[0], 0, 94);
+    mythic_x11_wr16(&create[0], 2, 8);
+    mythic_x11_wr32(&create[0], 4, id);
+    mythic_x11_wr32(&create[0], 8, font);
+    mythic_x11_wr32(&create[0], 12, font);
+    mythic_x11_wr16(&create[0], 16, glyph);
+    mythic_x11_wr16(&create[0], 18, glyph + 1);
+    mythic_x11_wr16(&create[0], 26, 65535);
+    mythic_x11_wr16(&create[0], 28, 65535);
+    mythic_x11_wr16(&create[0], 30, 65535);
+    mythic_x11_send_req(x11, &create[0], 32);                          // CreateGlyphCursor
+    var close: uint8[8];
+    mythic_x11_wr8(&close[0], 0, 46);
+    mythic_x11_wr8(&close[0], 1, 0);
+    mythic_x11_wr16(&close[0], 2, 2);
+    mythic_x11_wr32(&close[0], 4, font);
+    mythic_x11_send_req(x11, &close[0], 8);                           // CloseFont
+    x11->cursors[cursor] = id;
+  }
+
+  var cur: int64 = x11->cursors[cursor];
+  var apply: uint8[16];
+  mythic_x11_wr8(&apply[0], 0, 2);
+  mythic_x11_wr8(&apply[0], 1, 0);
+  mythic_x11_wr16(&apply[0], 2, 4);
   // CWCursor
-  mythic_x11_wr32(&w[0], 4, x->win);
-  mythic_x11_wr32(&w[0], 8, 16384);
-  mythic_x11_wr32(&w[0], 12, cur);
-  mythic_x11_send_req(x, &w[0], 16);
+  mythic_x11_wr32(&apply[0], 4, x11->win);
+  mythic_x11_wr32(&apply[0], 8, 16384);
+  mythic_x11_wr32(&apply[0], 12, cur);
+  mythic_x11_send_req(x11, &apply[0], 16);
 }
-fn x11_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool {
-  return mythic_x11_getenv(name, n, out);
+
+fn x11_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) -> bool {
+  return mythic_x11_getenv(name, byte_count, out);
 }
 
 export fn mythic_plat_native_create() -> MythicPlatform* {
-  var x: MythicX11* = new MythicX11;
-  x->fd = -1;
-  x->wake_fd = -1;
-  x->take_packet_cb = &mythic_x11_clip_take_packet;
-  x->long_event_cb = &mythic_x11_pad_raw_motion;
-  var p: MythicPlatform* = &x->plat;
-  p->self = (rawptr)x;
-  p->open = &x11_open;
-  p->close = &x11_close;
-  p->wait = &x11_wait;
-  p->next_event = &x11_next_event;
-  p->framebuffer = &mythic_x11_image_framebuffer;
-  p->present = &mythic_x11_image_present;
-  p->now_us = &x11_now_us;
-  p->set_title = &x11_set_title;
-  p->set_cursor = &x11_set_cursor;
-  p->clipboard_set = &mythic_x11_clip_set;
-  p->clipboard_get = &mythic_x11_clip_get;
-  p->clipboard_failed = &mythic_x11_clip_paste_failed;
-  p->clipboard_keep = &mythic_x11_clip_keep;
-  p->primary_set = &mythic_x11_clip_primary_set;
-  p->primary_get = &mythic_x11_clip_primary_get;
-  p->getenv = &x11_getenv;
-  p->watch = &x11_watch;
-  p->watch_ready = &x11_watch_ready;
-  p->watch_space = &x11_watch_space;
-  p->space_ready = &x11_space_ready;
-  p->ask_attention = &x11_ask_attention;
-  p->wake = &x11_wake;
-  p->take_drop = &x11_take_drop;
-  p->set_scale = &mythic_x11_scale_set;
-  return p;
+  var x11: MythicX11* = new MythicX11;
+  x11->fd = -1;
+  x11->wake_fd = -1;
+  x11->take_packet_cb = &mythic_x11_clip_take_packet;
+  x11->long_event_cb = &mythic_x11_pad_raw_motion;
+  var platform: MythicPlatform* = &x11->plat;
+  platform->self = (rawptr)x11;
+  platform->open = &x11_open;
+  platform->close = &x11_close;
+  platform->wait = &x11_wait;
+  platform->next_event = &x11_next_event;
+  platform->framebuffer = &mythic_x11_image_framebuffer;
+  platform->present = &mythic_x11_image_present;
+  platform->now_us = &x11_now_us;
+  platform->set_title = &x11_set_title;
+  platform->set_cursor = &x11_set_cursor;
+  platform->clipboard_set = &mythic_x11_clip_set;
+  platform->clipboard_get = &mythic_x11_clip_get;
+  platform->clipboard_failed = &mythic_x11_clip_paste_failed;
+  platform->clipboard_keep = &mythic_x11_clip_keep;
+  platform->primary_set = &mythic_x11_clip_primary_set;
+  platform->primary_get = &mythic_x11_clip_primary_get;
+  platform->getenv = &x11_getenv;
+  platform->watch = &x11_watch;
+  platform->watch_ready = &x11_watch_ready;
+  platform->watch_space = &x11_watch_space;
+  platform->space_ready = &x11_space_ready;
+  platform->ask_attention = &x11_ask_attention;
+  platform->wake = &x11_wake;
+  platform->take_drop = &x11_take_drop;
+  platform->set_scale = &mythic_x11_scale_set;
+
+  return platform;
 }
 
 /// connects before Glint's visual probe: if the probe were the server's only client, closing it
-/// would reset the server (Xvfb, bare xinit). False when p is not this platform.
-export fn mythic_plat_gl_connect(p: MythicPlatform*) -> bool {
-  if (p == 0 || p->open != &x11_open) { return false; }
-  return x11_connect_once((MythicX11*)p->self);
+/// would reset the server (Xvfb, bare xinit). False when platform is not this platform.
+export fn mythic_plat_gl_connect(platform: MythicPlatform*) -> bool {
+  if (platform == 0 || platform->open != &x11_open) {
+    return false;
+  }
+
+  return x11_connect_once((MythicX11*)platform->self);
 }
 
 /// opens the window with this visual and depth from glint_x11_visual. Call before open. False
-/// when p is not this platform or there is no visual.
-export fn mythic_plat_gl_prepare(p: MythicPlatform*, visual: int64, depth: int32) -> bool {
-  if (p == 0 || p->open != &x11_open || visual == 0) { return false; }
-  var x: MythicX11* = (MythicX11*)p->self;
-  x->gl_visual = visual;
-  x->gl_depth = (int64)depth;
+/// when platform is not this platform or there is no visual.
+export fn mythic_plat_gl_prepare(platform: MythicPlatform*, visual: int64, depth: int32) -> bool {
+  if (platform == 0 || platform->open != &x11_open || visual == 0) {
+    return false;
+  }
+
+  var x11: MythicX11* = (MythicX11*)platform->self;
+  x11->gl_visual = visual;
+  x11->gl_depth = (int64)depth;
+
   return true;
 }
 
-/// the X11 window id a GL context draws into (0 when `p` is not this platform or not open)
-export fn mythic_plat_gl_handle(p: MythicPlatform*) -> int64 {
-  if (p == 0 || p->open != &x11_open) { return 0; }
-  var x: MythicX11* = (MythicX11*)p->self;
-  if (!x->opened) { return 0; }
-  return x->win;
+/// the X11 window id a GL context draws into (0 when `platform` is not this platform or not open)
+export fn mythic_plat_gl_handle(platform: MythicPlatform*) -> int64 {
+  if (platform == 0 || platform->open != &x11_open) {
+    return 0;
+  }
+
+  var x11: MythicX11* = (MythicX11*)platform->self;
+
+  if (!x11->opened) {
+    return 0;
+  }
+
+  return x11->win;
 }
 
-/// true while unmapped, or fully covered with no compositor. False when p is not this platform.
-export fn mythic_plat_hidden(p: MythicPlatform*) -> bool {
-  if (p == 0 || p->open != &x11_open) { return false; }
-  var x: MythicX11* = (MythicX11*)p->self;
-  return x->opened && (!x->mapped || x->obscured);
+///  true while unmapped, or fully covered with no compositor. False when platform is not this
+/// platform.
+export fn mythic_plat_hidden(platform: MythicPlatform*) -> bool {
+  if (platform == 0 || platform->open != &x11_open) {
+    return false;
+  }
+
+  var x11: MythicX11* = (MythicX11*)platform->self;
+
+  return x11->opened && (!x11->mapped || x11->obscured);
 }
 
 /// while on, GL draws the window, Expose leaves it alone and the CPU framebuffer is freed
-export fn mythic_plat_gl_active(p: MythicPlatform*, on: bool) {
-  if (p == 0 || p->open != &x11_open) { return; }
-  var x: MythicX11* = (MythicX11*)p->self;
-  x->gl_active = on;
-  if (!on || x->px == 0) { return; }
-  if (x->shm_pending && !x->dead) { mythic_x11_image_wait_shm_completion(x); }
-  if (x->shm_ok) { if (!x->dead) { mythic_x11_image_shm_release(x); } }
-  else { free(x->px); }
-  x->px = (uint32*)0;
-  x->fb_w = 0;
-  x->fb_h = 0;
-  x->fb_valid = false;
+export fn mythic_plat_gl_active(platform: MythicPlatform*, on: bool) {
+  if (platform == 0 || platform->open != &x11_open) {
+    return;
+  }
+
+  var x11: MythicX11* = (MythicX11*)platform->self;
+  x11->gl_active = on;
+
+  if (!on || x11->px == 0) {
+    return;
+  }
+
+  if (x11->shm_pending && !x11->dead) {
+    mythic_x11_image_wait_shm_completion(x11);
+  }
+
+  if (x11->shm_ok) {
+    if (!x11->dead) {
+      mythic_x11_image_shm_release(x11);
+    }
+  } else {
+    free(x11->px);
+  }
+
+  x11->px = (uint32*)0;
+  x11->fb_w = 0;
+  x11->fb_h = 0;
+  x11->fb_valid = false;
 }
 
 /// works with any platform object. Returns a malloc'd, nul-terminated value.
-export fn mythic_plat_env(name: uint8*, n: int64, out: MythicBytes*) -> bool {
-  return mythic_x11_getenv(name, n, out);
+export fn mythic_plat_env(name: uint8*, byte_count: int64, out: MythicBytes*) -> bool {
+  return mythic_x11_getenv(name, byte_count, out);
 }

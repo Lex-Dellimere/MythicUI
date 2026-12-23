@@ -51,6 +51,7 @@ export struct MythicLabelOpts {
   no_ellipsis: bool;    // single-line labels ellipsize unless set
   width: MythicSize;
 }
+
 export struct MythicButtonOpts {
   variant: int32;       // MYTHIC_BTN_*
   size: int32;          // MYTHIC_CTRL_*
@@ -59,109 +60,182 @@ export struct MythicButtonOpts {
   loading: bool;
   width: MythicSize;      // FIT by default, min width is the height
 }
+
 // color 0 = accent
 export struct MythicProgressOpts {
   size: int32;
   color: uint32;
   width: MythicSize;
 }
+
 // elevation 0 to 4
 export struct MythicCardOpts {
   elevation: int32;
   density: int32;
 }
 
-fn role_style(t: MythicTheme*, role: int32) -> MythicTextStyle {
-  if (role == MYTHIC_TYPE_CAPTION) { return t->type.caption; }
-  if (role == MYTHIC_TYPE_CAPTION_STRONG) { return t->type.caption_strong; }
-  if (role == MYTHIC_TYPE_BODY_STRONG) { return t->type.body_strong; }
-  if (role == MYTHIC_TYPE_LABEL) { return t->type.label; }
-  if (role == MYTHIC_TYPE_LABEL_SM) { return t->type.label_sm; }
-  if (role == MYTHIC_TYPE_TITLE) { return t->type.title; }
-  if (role == MYTHIC_TYPE_HEADING) { return t->type.heading; }
-  if (role == MYTHIC_TYPE_DISPLAY) { return t->type.display; }
-  if (role == MYTHIC_TYPE_MONO) { return t->type.mono; }
-  return t->type.body;
+fn role_style(theme: MythicTheme*, role: int32) -> MythicTextStyle {
+  if (role == MYTHIC_TYPE_CAPTION) {
+    return theme->type.caption;
+  }
+
+  if (role == MYTHIC_TYPE_CAPTION_STRONG) {
+    return theme->type.caption_strong;
+  }
+
+  if (role == MYTHIC_TYPE_BODY_STRONG) {
+    return theme->type.body_strong;
+  }
+
+  if (role == MYTHIC_TYPE_LABEL) {
+    return theme->type.label;
+  }
+
+  if (role == MYTHIC_TYPE_LABEL_SM) {
+    return theme->type.label_sm;
+  }
+
+  if (role == MYTHIC_TYPE_TITLE) {
+    return theme->type.title;
+  }
+
+  if (role == MYTHIC_TYPE_HEADING) {
+    return theme->type.heading;
+  }
+
+  if (role == MYTHIC_TYPE_DISPLAY) {
+    return theme->type.display;
+  }
+
+  if (role == MYTHIC_TYPE_MONO) {
+    return theme->type.mono;
+  }
+
+  return theme->type.body;
 }
 
-fn tone_color(t: MythicTheme*, tone: int32) -> uint32 {
-  if (tone == MYTHIC_TONE_SECONDARY) { return t->colors.text_secondary; }
-  if (tone == MYTHIC_TONE_TERTIARY) { return t->colors.text_tertiary; }
-  if (tone == MYTHIC_TONE_ACCENT) { return t->colors.accent_text; }
-  if (tone == MYTHIC_TONE_SUCCESS) { return t->colors.success; }
-  if (tone == MYTHIC_TONE_WARNING) { return t->colors.warning; }
-  if (tone == MYTHIC_TONE_DANGER) { return t->colors.danger_text; }
-  return t->colors.text_primary;
+fn tone_color(theme: MythicTheme*, tone: int32) -> uint32 {
+  if (tone == MYTHIC_TONE_SECONDARY) {
+    return theme->colors.text_secondary;
+  }
+
+  if (tone == MYTHIC_TONE_TERTIARY) {
+    return theme->colors.text_tertiary;
+  }
+
+  if (tone == MYTHIC_TONE_ACCENT) {
+    return theme->colors.accent_text;
+  }
+
+  if (tone == MYTHIC_TONE_SUCCESS) {
+    return theme->colors.success;
+  }
+
+  if (tone == MYTHIC_TONE_WARNING) {
+    return theme->colors.warning;
+  }
+
+  if (tone == MYTHIC_TONE_DANGER) {
+    return theme->colors.danger_text;
+  }
+
+  return theme->colors.text_primary;
 }
 
-export fn mythic_label(ui: MythicUi*, s: string) {
-  var o: MythicLabelOpts;
-  mythic_label_ex(ui, s, o);
+export fn mythic_label(ui: MythicUi*, text: string) {
+  var options: MythicLabelOpts;
+  mythic_label_ex(ui, text, options);
 }
 
 /// wraps at words with o.wrap, else one line with an ellipsis when constrained
-export fn mythic_label_ex(ui: MythicUi*, s: string, o: MythicLabelOpts) {
-  var t: MythicTheme* = mythic_theme(ui);
-  var c: uint32 = o.color;
-  if (c == 0) { c = tone_color(t, o.tone); }
-  var st: MythicTextStyle = role_style(t, o.role);
-  if (o.wrap) { st.flags = st.flags | MYTHIC_TEXT_WRAP; }
-  else if (!o.no_ellipsis) { st.flags = st.flags | MYTHIC_TEXT_ELLIPSIS; }
+export fn mythic_label_ex(ui: MythicUi*, text: string, options: MythicLabelOpts) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var color: uint32 = options.color;
+
+  if (color == 0) {
+    color = tone_color(theme, options.tone);
+  }
+
+  var st: MythicTextStyle = role_style(theme, options.role);
+
+  if (options.wrap) {
+    st.flags = st.flags | MYTHIC_TEXT_WRAP;
+  } else if (!options.no_ellipsis) {
+    st.flags = st.flags | MYTHIC_TEXT_ELLIPSIS;
+  }
+
   var dis: bool = ui->disabled_depth > 0;
-  if (dis) { c = t->colors.text_disabled; }
-  mythic_text(ui, s, st, c);
-  if (dis) { ui->last_node->opacity = ui->opacity_base; }
-  if (o.width.mode != MYTHIC_FIT || o.width.value != 0.0) { ui->last_node->box.width = o.width; }
+
+  if (dis) {
+    color = theme->colors.text_disabled;
+  }
+
+  mythic_text(ui, text, st, color);
+
+  if (dis) {
+    ui->last_node->opacity = ui->opacity_base;
+  }
+
+  if (options.width.mode != MYTHIC_FIT || options.width.value != 0.0) {
+    ui->last_node->box.width = options.width;
+  }
 }
 
 /// "62%" for 0.62, in the frame arena.
 export fn mythic_fmt_pct(ui: MythicUi*, frac: float32) -> string {
-  var v: int32 = mythic_iround(mythic_clampf(frac, 0.0, 1.0) * 100.0);
-  var p: uint8* = (uint8*)mythic_arena_alloc(ui->arena, 8);
-  var n: int32 = 0;
-  if (v >= 100) {
-    p[n] = (uint8)49;
-    n = n + 1;
+  var value: int32 = mythic_iround(mythic_clampf(frac, 0.0, 1.0) * 100.0);
+  var bytes: uint8* = (uint8*)mythic_arena_alloc(ui->arena, 8);
+  var count: int32 = 0;
+
+  if (value >= 100) {
+    bytes[count] = (uint8)49;
+    count = count + 1;
   }
-  if (v >= 10) {
-    p[n] = (uint8)(48 + (v / 10) % 10);
-    n = n + 1;
+
+  if (value >= 10) {
+    bytes[count] = (uint8)(48 + (value / 10) % 10);
+    count = count + 1;
   }
-  p[n] = (uint8)(48 + v % 10);
-  n = n + 1;
-  p[n] = (uint8)37;
-  n = n + 1;
-  p[n] = (uint8)0;
-  var s: string;
-  s.chars = (cstring)p;
-  s.length = (int64)n;
-  return s;
+
+  bytes[count] = (uint8)(48 + value % 10);
+  count = count + 1;
+  bytes[count] = (uint8)37;
+  count = count + 1;
+  bytes[count] = (uint8)0;
+  var text: string;
+  text.chars = (cstring)bytes;
+  text.length = (int64)count;
+
+  return text;
 }
 
 /// header row above a slider or progress bar: label left, value right in tabular digits
 export fn mythic_value_header(ui: MythicUi*, label: string, value: string) {
-  var t: MythicTheme* = mythic_theme(ui);
+  var theme: MythicTheme* = mythic_theme(ui);
   mythic_row_begin(ui, { width: mythic_grow(), gap: 8 });
-  var ls: MythicTextStyle = t->type.body;
+  var ls: MythicTextStyle = theme->type.body;
   ls.flags = MYTHIC_TEXT_ELLIPSIS;
-  mythic_text(ui, label, ls, t->colors.text_primary);
+  mythic_text(ui, label, ls, theme->colors.text_primary);
   mythic_spacer(ui);
+
   if (value.length > 0) {
-    var vs: MythicTextStyle = t->type.body;
+    var vs: MythicTextStyle = theme->type.body;
     vs.flags = MYTHIC_TEXT_TABULAR;
-    mythic_text(ui, value, vs, t->colors.text_secondary);
+    mythic_text(ui, value, vs, theme->colors.text_secondary);
   }
+
   mythic_end(ui);
 }
 
-export fn mythic_heading(ui: MythicUi*, s: string) {
-  var o: MythicLabelOpts = { role: MYTHIC_TYPE_HEADING };
-  mythic_label_ex(ui, s, o);
+export fn mythic_heading(ui: MythicUi*, text: string) {
+  var options: MythicLabelOpts = { role: MYTHIC_TYPE_HEADING };
+  mythic_label_ex(ui, text, options);
 }
 
 export fn mythic_button(ui: MythicUi*, label: string) -> bool {
-  var o: MythicButtonOpts;
-  return mythic_button_ex(ui, label, o);
+  var options: MythicButtonOpts;
+
+  return mythic_button_ex(ui, label, options);
 }
 
 // what a button or field is drawn on
@@ -172,18 +246,22 @@ export struct MythicButtonFace {
   radius: float32;
 }
 
-export fn mythic_ctx_paint_face(p: MythicPainter*, r: MythicRect, f: MythicButtonFace) {
-  var rad: MythicCorners = mythic_radius(f.radius);
-  if (f.highlight != 0 && (f.bg >> 24) == (uint32)255) {
+export fn mythic_ctx_paint_face(painter: MythicPainter*, rect: MythicRect, face: MythicButtonFace) {
+  var rad: MythicCorners = mythic_radius(face.radius);
+
+  if (face.highlight != 0 && (face.bg >> 24) == (uint32)255) {
     // the highlight color, then the base fill inset by one hairline at the top
-    mythic_paint_fill(p, r, rad, mythic_color_over(f.bg, f.highlight));
-    var hair: float32 = mythic_paint_line_w(p, 1.0) / p->scale;
-    var ir: MythicRect = { x: r.x, y: r.y + hair, w: r.w, h: r.h - hair };
-    mythic_paint_fill(p, ir, rad, f.bg);
+    mythic_paint_fill(painter, rect, rad, mythic_color_over(face.bg, face.highlight));
+    var hair: float32 = mythic_paint_line_w(painter, 1.0) / painter->scale;
+    var ir: MythicRect = { x: rect.x, y: rect.y + hair, w: rect.w, h: rect.h - hair };
+    mythic_paint_fill(painter, ir, rad, face.bg);
   } else {
-    mythic_paint_fill(p, r, rad, f.bg);
+    mythic_paint_fill(painter, rect, rad, face.bg);
   }
-  if (f.border != 0) { mythic_paint_stroke(p, r, rad, 1.0, f.border); }
+
+  if (face.border != 0) {
+    mythic_paint_stroke(painter, rect, rad, 1.0, face.border);
+  }
 }
 
 /// hover and press go from 0 to 1
@@ -192,41 +270,45 @@ export fn mythic_ctx_secondary_face(
   hover: float32,
   press: float32
 ) -> MythicButtonFace {
-  var c: MythicColors* = &mythic_theme(ui)->colors;
-  var f: MythicButtonFace;
-  f.bg = mythic_color_lerp(
-    mythic_color_lerp(c->btn_secondary_bg, c->btn_secondary_bg_hover, hover),
-    c->btn_secondary_bg_pressed,
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var face: MythicButtonFace;
+  face.bg = mythic_color_lerp(
+    mythic_color_lerp(colors->btn_secondary_bg, colors->btn_secondary_bg_hover, hover),
+    colors->btn_secondary_bg_pressed,
     press
   );
-  f.border = mythic_color_lerp(
-    mythic_color_lerp(c->btn_secondary_border, c->btn_secondary_border_hover, hover),
-    c->btn_secondary_border_pressed,
+  face.border = mythic_color_lerp(
+    mythic_color_lerp(colors->btn_secondary_border, colors->btn_secondary_border_hover, hover),
+    colors->btn_secondary_border_pressed,
     press
   );
-  f.highlight = c->highlight_secondary;
-  return f;
+  face.highlight = colors->highlight_secondary;
+
+  return face;
 }
 
 /// the box of a select, text input or number field. hover and focus go from 0 to 1
 export fn mythic_ctx_field_face(ui: MythicUi*, hover: float32, focus: float32) -> MythicButtonFace {
-  var c: MythicColors* = &mythic_theme(ui)->colors;
-  var f: MythicButtonFace = { bg: c->bg_input };
-  f.border = mythic_color_lerp(c->border_default, c->border_strong, hover);
-  f.border = mythic_color_lerp(f.border, c->input_border_focus, focus);
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var face: MythicButtonFace = { bg: colors->bg_input };
+  face.border = mythic_color_lerp(colors->border_default, colors->border_strong, hover);
+  face.border = mythic_color_lerp(face.border, colors->input_border_focus, focus);
+
   if (ui->disabled_depth > 0) {
-    f.bg = c->bg_surface_sunken;
-    f.border = c->border_subtle;
+    face.bg = colors->bg_surface_sunken;
+    face.border = colors->border_subtle;
   }
-  return f;
+
+  return face;
 }
 
 /// from the top of a control to the line box of text on the baseline of the control's own text
 export fn mythic_ctx_text_drop(ui: MythicUi*, style: MythicTextStyle, height: float32) -> float32 {
   var scale: float32 = if (ui->scale > 0.0) ui->scale else 1.0;
-  var p: MythicPainter = { fonts: ui->fonts, scale: scale, opacity: 1.0 };
-  var down: float32 = mythic_paint_control_baseline(&p, style, 0.0, height)
-      - mythic_paint_line_baseline(&p, style, 0.0);
+  var painter: MythicPainter = { fonts: ui->fonts, scale: scale, opacity: 1.0 };
+  var down: float32 = mythic_paint_control_baseline(&painter, style, 0.0, height)
+      - mythic_paint_line_baseline(&painter, style, 0.0);
+
   return down / scale;
 }
 
@@ -244,72 +326,104 @@ struct BtnPaint {
   focus_color: uint32;
 }
 
-fn btn_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var d: BtnPaint* = (BtnPaint*)data;
-  var saved: float32 = p->opacity;
-  p->opacity = saved * d->alpha;
-  mythic_ctx_paint_face(p, r, d->face);
-  var cw: float32 = d->text_w;
-  if (d->icon != 0) { cw = cw + d->icon_size + d->icon_gap; }
-  var x: float32 = r.x + (r.w - cw) / 2.0;
-  if (d->icon != 0) {
+fn btn_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: BtnPaint* = (BtnPaint*)data;
+  var saved: float32 = painter->opacity;
+  painter->opacity = saved * paint->alpha;
+  mythic_ctx_paint_face(painter, rect, paint->face);
+  var cw: float32 = paint->text_w;
+
+  if (paint->icon != 0) {
+    cw = cw + paint->icon_size + paint->icon_gap;
+  }
+
+  var across: float32 = rect.x + (rect.w - cw) / 2.0;
+
+  if (paint->icon != 0) {
     // icons center on the box in whole device px
-    var ix: float32 = mythic_roundf(x * p->scale) / p->scale;
-    var iy: float32 = mythic_roundf((r.y + (r.h - d->icon_size) / 2.0) * p->scale) / p->scale;
-    var ir2: MythicRect = { x: ix, y: iy, w: d->icon_size, h: d->icon_size };
-    mythic_paint_icon(p, d->icon, ir2, d->fg, 1.0);
-    x = x + d->icon_size + d->icon_gap;
+    var ix: float32 = mythic_roundf(across * painter->scale) / painter->scale;
+    var iy: float32 =
+        mythic_roundf((rect.y
+            + (rect.h - paint->icon_size) / 2.0) * painter->scale) / painter->scale;
+    var ir2: MythicRect = { x: ix, y: iy, w: paint->icon_size, h: paint->icon_size };
+    mythic_paint_icon(painter, paint->icon, ir2, paint->fg, 1.0);
+    across = across + paint->icon_size + paint->icon_gap;
   }
-  if (d->text.length > 0) {
-    var base: float32 = mythic_paint_control_baseline(p, d->style, r.y, r.h);
-    mythic_paint_text_baseline(p, d->text, d->style, x, base, d->fg);
+
+  if (paint->text.length > 0) {
+    var base: float32 = mythic_paint_control_baseline(painter, paint->style, rect.y, rect.h);
+    mythic_paint_text_baseline(painter, paint->text, paint->style, across, base, paint->fg);
   }
-  mythic_paint_focus_ring(p, r, d->face.radius, d->focus_color, d->focus);
-  p->opacity = saved;
+
+  mythic_paint_focus_ring(painter, rect, paint->face.radius, paint->focus_color, paint->focus);
+  painter->opacity = saved;
 }
 
 /// returns true when clicked. Text after "##" is part of the ID but not shown.
-export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) -> bool {
-  var t: MythicTheme* = mythic_theme(ui);
-  var cs: MythicControlSize = t->ctrl.md;
-  if (o.size == MYTHIC_CTRL_SM) {
-    cs = t->ctrl.sm;
-  } else if (o.size == MYTHIC_CTRL_LG) {
-    cs = t->ctrl.lg;
+export fn mythic_button_ex(ui: MythicUi*, label: string, options: MythicButtonOpts) -> bool {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var cs: MythicControlSize = theme->ctrl.md;
+
+  if (options.size == MYTHIC_CTRL_SM) {
+    cs = theme->ctrl.sm;
+  } else if (options.size == MYTHIC_CTRL_LG) {
+    cs = theme->ctrl.lg;
   }
+
   var id: uint64 = mythic_id(ui, label);
-  var d: BtnPaint* = (BtnPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BtnPaint));
-  d->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  d->style = cs.text;
+  var paint: BtnPaint* = (BtnPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(BtnPaint));
+  paint->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  paint->style = cs.text;
   var sc: float32 = ui->scale;
-  if (sc <= 0.0) { sc = 1.0; }
-  if (o.icon_only) { d->text = mythic_arena_str(ui->arena, ""); }
-  if (ui->fonts != 0 && d->text.length > 0) {
-    d->text_w = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, cs.text), d->text) / sc;
+
+  if (sc <= 0.0) {
+    sc = 1.0;
   }
-  var cw: float32 = d->text_w;
-  if (o.icon != 0) {
-    d->icon = o.icon;
-    d->icon_size = cs.icon;
-    if (d->text.length > 0) {
-      d->icon_gap = 6.0;
-      if (o.size == MYTHIC_CTRL_SM) { d->icon_gap = 4.0; }
+
+  if (options.icon_only) {
+    paint->text = mythic_arena_str(ui->arena, "");
+  }
+
+  if (ui->fonts != 0 && paint->text.length > 0) {
+    paint->text_w = mythic_text_width(
+      ui->fonts,
+      mythic_paint_text_spec(sc, cs.text),
+      paint->text
+    ) / sc;
+  }
+
+  var cw: float32 = paint->text_w;
+
+  if (options.icon != 0) {
+    paint->icon = options.icon;
+    paint->icon_size = cs.icon;
+
+    if (paint->text.length > 0) {
+      paint->icon_gap = 6.0;
+
+      if (options.size == MYTHIC_CTRL_SM) {
+        paint->icon_gap = 4.0;
+      }
     }
-    cw = cw + d->icon_size + d->icon_gap;
+
+    cw = cw + paint->icon_size + paint->icon_gap;
   }
-  var b: MythicBox;
-  b.id = id;
-  b.dir = MYTHIC_DIR_ROW;
-  b.width = o.width;
-  b.width.min = mythic_maxf(o.width.min, cs.height);
-  b.height = mythic_fixed(cs.height);
-  b.pad = mythic_pad_xy(cs.pad_x_button, 0.0);
-  if (o.icon_only) {
-    b.width = mythic_fixed(cs.height);
-    b.pad = mythic_pad(0.0);
+
+  var box: MythicBox;
+  box.id = id;
+  box.dir = MYTHIC_DIR_ROW;
+  box.width = options.width;
+  box.width.min = mythic_maxf(options.width.min, cs.height);
+  box.height = mythic_fixed(cs.height);
+  box.pad = mythic_pad_xy(cs.pad_x_button, 0.0);
+
+  if (options.icon_only) {
+    box.width = mythic_fixed(cs.height);
+    box.pad = mythic_pad(0.0);
   }
-  mythic_box_begin(ui, b);
-  var r: MythicResp = mythic_interact(
+
+  mythic_box_begin(ui, box);
+  var response: MythicResp = mythic_interact(
     ui,
     id,
     MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_SENSE_CLICK
@@ -317,100 +431,160 @@ export fn mythic_button_ex(ui: MythicUi*, label: string, o: MythicButtonOpts) ->
   mythic_focusable(ui, id, MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER);
   var content: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
   content->box.width = mythic_fixed(cw);
-  var sa: MythicStateAnim = mythic_anim_states(ui, id, r);
-  var h: float32 = sa.hover;
+  var sa: MythicStateAnim = mythic_anim_states(ui, id, response);
+  var height: float32 = sa.hover;
   var pr: float32 = sa.press;
-  d->focus = sa.focus;
-  d->focus_color = t->colors.focus_ring;
-  var c: MythicColors* = &t->colors;
-  d->alpha = 1.0;
-  if (o.variant == MYTHIC_BTN_PRIMARY) {
-    d->face.bg =
-        mythic_color_lerp(mythic_color_lerp(c->accent, c->accent_hover, h), c->accent_pressed, pr);
-    d->fg = c->text_on_accent;
-    d->face.highlight = c->highlight_accent;
-  } else if (o.variant == MYTHIC_BTN_DANGER) {
-    d->face.bg =
-        mythic_color_lerp(mythic_color_lerp(c->danger, c->danger_hover, h), c->danger_pressed, pr);
-    d->fg = c->text_on_accent;
-    d->face.highlight = c->highlight_accent;
-  } else if (o.variant == MYTHIC_BTN_GHOST) {
-    var clear: uint32 = c->bg_hover & (uint32)0x00FFFFFF;
-    d->face.bg = mythic_color_lerp(mythic_color_lerp(clear, c->bg_hover, h), c->bg_pressed, pr);
-    d->fg = mythic_color_lerp(c->text_secondary, c->text_primary, mythic_maxf(h, pr));
+  paint->focus = sa.focus;
+  paint->focus_color = theme->colors.focus_ring;
+  var colors: MythicColors* = &theme->colors;
+  paint->alpha = 1.0;
+
+  if (options.variant == MYTHIC_BTN_PRIMARY) {
+    paint->face.bg =
+        mythic_color_lerp(
+          mythic_color_lerp(colors->accent, colors->accent_hover, height),
+          colors->accent_pressed,
+          pr
+        );
+    paint->fg = colors->text_on_accent;
+    paint->face.highlight = colors->highlight_accent;
+  } else if (options.variant == MYTHIC_BTN_DANGER) {
+    paint->face.bg =
+        mythic_color_lerp(
+          mythic_color_lerp(colors->danger, colors->danger_hover, height),
+          colors->danger_pressed,
+          pr
+        );
+    paint->fg = colors->text_on_accent;
+    paint->face.highlight = colors->highlight_accent;
+  } else if (options.variant == MYTHIC_BTN_GHOST) {
+    var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
+    paint->face.bg = mythic_color_lerp(
+      mythic_color_lerp(clear, colors->bg_hover, height),
+      colors->bg_pressed,
+      pr
+    );
+    paint->fg = mythic_color_lerp(
+      colors->text_secondary,
+      colors->text_primary,
+      mythic_maxf(height, pr)
+    );
   } else {
-    d->face = mythic_ctx_secondary_face(ui, h, pr);
-    d->fg = c->text_primary;
+    paint->face = mythic_ctx_secondary_face(ui, height, pr);
+    paint->fg = colors->text_primary;
   }
+
   var off: bool = ui->disabled_depth > 0;
+
   if (off) {
-    if (o.variant != MYTHIC_BTN_GHOST) { d->face = mythic_ctx_field_face(ui, 0.0, 0.0); }
-    d->fg = c->text_disabled;
+    if (options.variant != MYTHIC_BTN_GHOST) {
+      paint->face = mythic_ctx_field_face(ui, 0.0, 0.0);
+    }
+
+    paint->fg = colors->text_disabled;
   }
-  d->face.radius = cs.radius;
+
+  paint->face.radius = cs.radius;
   mythic_end(ui);
-  if (off) { ui->last_node->opacity = ui->opacity_base; }
-  mythic_node_paint(ui, &btn_paint, (rawptr)d);
-  if (r.clicked && ui->trace) { println("trace: click id={id} label=\"{d->text}\""); }
-  return r.clicked;
+
+  if (off) {
+    ui->last_node->opacity = ui->opacity_base;
+  }
+
+  mythic_node_paint(ui, &btn_paint, (rawptr)paint);
+
+  if (response.clicked && ui->trace) {
+    println("trace: click id={id} label=\"{paint->text}\"");
+  }
+
+  return response.clicked;
 }
 
 /// vertical inside a row. Spacing comes from the parent's gap.
 export fn mythic_separator(ui: MythicUi*) {
-  var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_BOX);
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_BOX);
+
   if (ui->cur->box.dir == MYTHIC_DIR_ROW) {
-    n->box.width = mythic_fixed(1.0);
-    n->box.height = mythic_grow();
+    node->box.width = mythic_fixed(1.0);
+    node->box.height = mythic_grow();
   } else {
-    n->box.height = mythic_fixed(1.0);
-    n->box.width = mythic_grow();
+    node->box.height = mythic_fixed(1.0);
+    node->box.width = mythic_grow();
   }
-  n->box.bg = mythic_theme(ui)->colors.border_subtle;
+
+  node->box.bg = mythic_theme(ui)->colors.border_subtle;
 }
 
-/// zero fields of b take the card defaults. Close with mythic_end.
-export fn mythic_card_begin_ex(ui: MythicUi*, b: MythicBox, o: MythicCardOpts) {
-  var t: MythicTheme* = mythic_theme(ui);
-  var c: MythicBox = b;
-  if (c.pad.l == 0.0 && c.pad.t == 0.0 && c.pad.r == 0.0 && c.pad.b == 0.0) {
+/// zero fields of box take the card defaults. Close with mythic_end.
+export fn mythic_card_begin_ex(ui: MythicUi*, box: MythicBox, options: MythicCardOpts) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  var card: MythicBox = box;
+
+  if (card.pad.l == 0.0 && card.pad.t == 0.0 && card.pad.r == 0.0 && card.pad.b == 0.0) {
     var pd: float32 = 16.0;
-    if (o.density == MYTHIC_DENSITY_DENSE) {
+
+    if (options.density == MYTHIC_DENSITY_DENSE) {
       pd = 12.0;
-    } else if (o.density == MYTHIC_DENSITY_ROOMY) {
+    } else if (options.density == MYTHIC_DENSITY_ROOMY) {
       pd = 24.0;
     }
-    c.pad = mythic_pad(pd);
+
+    card.pad = mythic_pad(pd);
   }
-  if (c.bg == 0) { c.bg = t->colors.bg_surface; }
-  if (c.border_width == 0.0) { c.border_width = 1.0; }
-  if (c.border_color == 0) {
-    c.border_color = t->colors.border_subtle;
-    if (o.elevation >= 2 && t->colors.elevated_border != 0) {
-      c.border_color = t->colors.elevated_border;
+
+  if (card.bg == 0) {
+    card.bg = theme->colors.bg_surface;
+  }
+
+  if (card.border_width == 0.0) {
+    card.border_width = 1.0;
+  }
+
+  if (card.border_color == 0) {
+    card.border_color = theme->colors.border_subtle;
+
+    if (options.elevation >= 2 && theme->colors.elevated_border != 0) {
+      card.border_color = theme->colors.elevated_border;
     }
   }
-  if (c.radius.tl == 0.0 && c.radius.tr == 0.0 && c.radius.br == 0.0 && c.radius.bl == 0.0) {
-    c.radius = mythic_radius(t->radius.xl);
+
+  if (card.radius.tl == 0.0 && card.radius.tr == 0.0 && card.radius.br == 0.0
+      && card.radius.bl == 0.0) {
+    card.radius = mythic_radius(theme->radius.xl);
   }
-  var e: MythicElevLevel = t->elevation.e0;
-  if (o.elevation == 1) { e = t->elevation.e1; }
-  else if (o.elevation == 2) { e = t->elevation.e2; }
-  else if (o.elevation == 3) { e = t->elevation.e3; }
-  else if (o.elevation >= 4) { e = t->elevation.e4; }
-  if (e.count > 0 && c.shadow.color == 0) { c.shadow = e.s[0]; }
-  if (e.count > 1 && c.shadow2.color == 0) { c.shadow2 = e.s[1]; }
-  mythic_box_begin(ui, c);
+
+  var level: MythicElevLevel = theme->elevation.e0;
+
+  if (options.elevation == 1) {
+    level = theme->elevation.e1;
+  } else if (options.elevation == 2) {
+    level = theme->elevation.e2;
+  } else if (options.elevation == 3) {
+    level = theme->elevation.e3;
+  } else if (options.elevation >= 4) {
+    level = theme->elevation.e4;
+  }
+
+  if (level.count > 0 && card.shadow.color == 0) {
+    card.shadow = level.s[0];
+  }
+
+  if (level.count > 1 && card.shadow2.color == 0) {
+    card.shadow2 = level.s[1];
+  }
+
+  mythic_box_begin(ui, card);
 }
 
-export fn mythic_card_begin(ui: MythicUi*, b: MythicBox) {
-  var o: MythicCardOpts;
-  mythic_card_begin_ex(ui, b, o);
+export fn mythic_card_begin(ui: MythicUi*, box: MythicBox) {
+  var options: MythicCardOpts;
+  mythic_card_begin_ex(ui, box, options);
 }
 
 /// A card with e2 shadows. Close with mythic_end.
-export fn mythic_panel_begin(ui: MythicUi*, b: MythicBox) {
-  var o: MythicCardOpts = { elevation: 2 };
-  mythic_card_begin_ex(ui, b, o);
+export fn mythic_panel_begin(ui: MythicUi*, box: MythicBox) {
+  var options: MythicCardOpts = { elevation: 2 };
+  mythic_card_begin_ex(ui, box, options);
 }
 
 struct ProgPaint {
@@ -422,88 +596,135 @@ struct ProgPaint {
   fill: uint32;
 }
 
-fn prog_paint(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var d: ProgPaint* = (ProgPaint*)data;
-  var rad: MythicCorners = mythic_radius(r.h / 2.0);
-  mythic_paint_fill(p, r, rad, d->track);
-  var dr: MythicRect = mythic_paint_dev_rect(p, r);
+fn prog_paint(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: ProgPaint* = (ProgPaint*)data;
+  var rad: MythicCorners = mythic_radius(rect.h / 2.0);
+  mythic_paint_fill(painter, rect, rad, paint->track);
+  var dr: MythicRect = mythic_paint_dev_rect(painter, rect);
   var lr: MythicRect = {
-    x: dr.x / p->scale,
-    y: dr.y / p->scale,
-    w: dr.w / p->scale,
-    h: dr.h / p->scale
+    x: dr.x / painter->scale,
+    y: dr.y / painter->scale,
+    w: dr.w / painter->scale,
+    h: dr.h / painter->scale
   };
-  if (d->indet) {
-    if (d->reduced) {
+
+  if (paint->indet) {
+    if (paint->reduced) {
       // reduced motion: a full-width fill pulses accent alpha 25% to 60% over 2 s
-      var a: float32 = 0.25 + 0.35 * (0.5 - 0.5 * mythic_cosf(d->phase * 6.2831853));
-      var fa: float32 = (float32)(d->fill >> 24) * a;
+      var pulse: float32 = 0.25 + 0.35 * (0.5 - 0.5 * mythic_cosf(paint->phase * 6.2831853));
+      var fa: float32 = (float32)(paint->fill >> 24) * pulse;
       mythic_paint_fill(
-        p,
-        r,
+        painter,
+        rect,
         rad,
-        ((uint32)mythic_iround(fa) << 24) | (d->fill & (uint32)0x00FFFFFF)
+        ((uint32)mythic_iround(fa) << 24) | (paint->fill & (uint32)0x00FFFFFF)
       );
+
       return;
     }
-    var x: float32 = lr.x + lr.w * (-0.35 + 1.35 * mythic_ease(MYTHIC_CURVE_IN_OUT, d->phase));
-    var seg: MythicRect = { x: x, y: lr.y, w: lr.w * 0.35, h: lr.h };
-    mythic_dl_push_clip(p->dl, dr, dr.h / 2.0);
-    mythic_paint_fill_exact(p, seg, rad, d->fill);
-    mythic_dl_pop_clip(p->dl);
+
+    var across: float32 = lr.x + lr.w * (-0.35 + 1.35 * mythic_ease(
+      MYTHIC_CURVE_IN_OUT,
+      paint->phase
+    ));
+    var seg: MythicRect = { x: across, y: lr.y, w: lr.w * 0.35, h: lr.h };
+    mythic_dl_push_clip(painter->dl, dr, dr.h / 2.0);
+    mythic_paint_fill_exact(painter, seg, rad, paint->fill);
+    mythic_dl_pop_clip(painter->dl);
+
     return;
   }
-  if (d->value <= 0.0) { return; }
-  var w: float32 = mythic_maxf(lr.h, lr.w * mythic_minf(d->value, 1.0));
-  var fr: MythicRect = { x: lr.x, y: lr.y, w: w, h: lr.h };
-  mythic_paint_fill_exact(p, fr, rad, d->fill);
+
+  if (paint->value <= 0.0) {
+    return;
+  }
+
+  var width: float32 = mythic_maxf(lr.h, lr.w * mythic_minf(paint->value, 1.0));
+  var fr: MythicRect = { x: lr.x, y: lr.y, w: width, h: lr.h };
+  mythic_paint_fill_exact(painter, fr, rad, paint->fill);
 }
 
 /// value in [0, 1], below 0 indeterminate. A label adds a header row with the percentage.
-export fn mythic_progress_ex(ui: MythicUi*, label: string, value: float32, o: MythicProgressOpts) {
-  var t: MythicTheme* = mythic_theme(ui);
+export fn mythic_progress_ex(
+  ui: MythicUi*,
+  label: string,
+  value: float32,
+  options: MythicProgressOpts
+) {
+  var theme: MythicTheme* = mythic_theme(ui);
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
   var col: bool = shown.length > 0;
+
   if (col) {
     var cb: MythicBox = { width: mythic_grow(), gap: 6 };
-    if (o.width.mode != MYTHIC_FIT || o.width.value != 0.0) { cb.width = o.width; }
+
+    if (options.width.mode != MYTHIC_FIT || options.width.value != 0.0) {
+      cb.width = options.width;
+    }
+
     mythic_column_begin(ui, cb);
     var vt: string = "";
-    if (value >= 0.0) { vt = mythic_fmt_pct(ui, value); }
+
+    if (value >= 0.0) {
+      vt = mythic_fmt_pct(ui, value);
+    }
+
     mythic_value_header(ui, shown, vt);
   }
-  var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
-  var h: float32 = 6.0;
-  if (o.size == MYTHIC_CTRL_SM) { h = 4.0; }
-  n->box.height = mythic_fixed(h);
-  n->box.width = mythic_grow();
-  if (!col && (o.width.mode != MYTHIC_FIT || o.width.value != 0.0)) { n->box.width = o.width; }
-  var d: ProgPaint* = (ProgPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(ProgPaint));
-  d->track = t->colors.control_track;
-  d->fill = o.color;
-  if (d->fill == 0) { d->fill = t->colors.accent; }
-  d->reduced = mythic_reduced_motion(ui);
-  var id: uint64 = n->nid;
+
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
+  var height: float32 = 6.0;
+
+  if (options.size == MYTHIC_CTRL_SM) {
+    height = 4.0;
+  }
+
+  node->box.height = mythic_fixed(height);
+  node->box.width = mythic_grow();
+
+  if (!col && (options.width.mode != MYTHIC_FIT || options.width.value != 0.0)) {
+    node->box.width = options.width;
+  }
+
+  var paint: ProgPaint* = (ProgPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(ProgPaint));
+  paint->track = theme->colors.control_track;
+  paint->fill = options.color;
+
+  if (paint->fill == 0) {
+    paint->fill = theme->colors.accent;
+  }
+
+  paint->reduced = mythic_reduced_motion(ui);
+  var id: uint64 = node->nid;
+
   if (value < 0.0) {
-    d->indet = true;
-    if (d->reduced) { d->phase = mythic_anim_loop(ui, 2000.0); }
-    else { d->phase = mythic_anim_loop(ui, t->motion.progress_loop_ms); }
+    paint->indet = true;
+
+    if (paint->reduced) {
+      paint->phase = mythic_anim_loop(ui, 2000.0);
+    } else {
+      paint->phase = mythic_anim_loop(ui, theme->motion.progress_loop_ms);
+    }
   } else {
-    d->value = mythic_anim_timed(
+    paint->value = mythic_anim_timed(
       ui,
       id,
       0 | MYTHIC_ANIM_MOVE,
       mythic_clampf(value, 0.0, 1.0),
-      t->motion.progress_ms,
+      theme->motion.progress_ms,
       MYTHIC_CURVE_OUT
     );
   }
-  mythic_node_paint(ui, &prog_paint, (rawptr)d);
-  if (col) { mythic_end(ui); }
+
+  mythic_node_paint(ui, &prog_paint, (rawptr)paint);
+
+  if (col) {
+    mythic_end(ui);
+  }
 }
 
 /// no header, and a value below 0 is indeterminate
 export fn mythic_progress(ui: MythicUi*, value: float32) {
-  var o: MythicProgressOpts;
-  mythic_progress_ex(ui, "", value, o);
+  var options: MythicProgressOpts;
+  mythic_progress_ex(ui, "", value, options);
 }

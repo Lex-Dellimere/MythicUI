@@ -8,34 +8,53 @@ export struct MythicWatchSet {
   n: int32;
 }
 
-export fn mythic_watch_set_find(s: MythicWatchSet*, handle: int64) -> int32 {
-  for i: int32 in 0..s->n { if (s->handles[i] == handle) { return i; } }
+export fn mythic_watch_set_find(set: MythicWatchSet*, handle: int64) -> int32 {
+  for i: int32 in 0..set->n {
+    if (set->handles[i] == handle) {
+      return i;
+    }
+  }
+
   return -1;
 }
 
 /// true when the handle is in the set, false when the set is full
-export fn mythic_watch_set_add(s: MythicWatchSet*, handle: int64) -> bool {
-  if (mythic_watch_set_find(s, handle) >= 0) { return true; }
-  if (s->n >= MYTHIC_WATCH_MAX) { return false; }
-  s->handles[s->n] = handle;
-  s->ready[s->n] = false;
-  s->n = s->n + 1;
+export fn mythic_watch_set_add(set: MythicWatchSet*, handle: int64) -> bool {
+  if (mythic_watch_set_find(set, handle) >= 0) {
+    return true;
+  }
+
+  if (set->n >= MYTHIC_WATCH_MAX) {
+    return false;
+  }
+
+  set->handles[set->n] = handle;
+  set->ready[set->n] = false;
+  set->n = set->n + 1;
+
   return true;
 }
 
-export fn mythic_watch_set_remove(s: MythicWatchSet*, handle: int64) {
-  var at: int32 = mythic_watch_set_find(s, handle);
-  if (at < 0) { return; }
-  s->n = s->n - 1;
-  s->handles[at] = s->handles[s->n];
-  s->ready[at] = s->ready[s->n];
+export fn mythic_watch_set_remove(set: MythicWatchSet*, handle: int64) {
+  var at: int32 = mythic_watch_set_find(set, handle);
+
+  if (at < 0) {
+    return;
+  }
+
+  set->n = set->n - 1;
+  set->handles[at] = set->handles[set->n];
+  set->ready[at] = set->ready[set->n];
 }
 
-export fn mythic_watch_set_ready(s: MythicWatchSet*, handle: int64) -> bool {
-  var at: int32 = mythic_watch_set_find(s, handle);
-  return at >= 0 && s->ready[at];
+export fn mythic_watch_set_ready(set: MythicWatchSet*, handle: int64) -> bool {
+  var at: int32 = mythic_watch_set_find(set, handle);
+
+  return at >= 0 && set->ready[at];
 }
 
-export fn mythic_watch_set_clear_ready(s: MythicWatchSet*) {
-  for i: int32 in 0..s->n { s->ready[i] = false; }
+export fn mythic_watch_set_clear_ready(set: MythicWatchSet*) {
+  for i: int32 in 0..set->n {
+    set->ready[i] = false;
+  }
 }

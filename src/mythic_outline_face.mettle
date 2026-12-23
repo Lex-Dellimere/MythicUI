@@ -3,69 +3,102 @@ import "mythic_base";
 import "mythic_types";
 import "mythic_outline";
 
-struct Side { x: float32; y: float32; long: float32; }
+struct Side {
+  x: float32;
+  y: float32;
+  long: float32;
+}
 
-fn side_between(a: MythicOutlinePt*, b: MythicOutlinePt*) -> Side {
-  var s: Side = { x: b->x - a->x, y: b->y - a->y };
-  s.long = mythic_sqrtf(s.x * s.x + s.y * s.y);
-  if (s.long > 0.0) {
-    s.x = s.x / s.long;
-    s.y = s.y / s.long;
+fn side_between(start: MythicOutlinePt*, end: MythicOutlinePt*) -> Side {
+  var side: Side = { x: end->x - start->x, y: end->y - start->y };
+  side.long = mythic_sqrtf(side.x * side.x + side.y * side.y);
+
+  if (side.long > 0.0) {
+    side.x = side.x / side.long;
+    side.y = side.y / side.long;
   }
-  return s;
+
+  return side;
 }
 
 // twice the area inside, above 0 when the filled side is on the left of each line
-fn turn_of(o: MythicOutline*, first_end: int64, from: int64) -> float32 {
+fn turn_of(outline: MythicOutline*, first_end: int64, from: int64) -> float32 {
   var sum: float32 = 0.0;
-  var a: int64 = from;
-  for k: int64 in first_end..o->ends.len {
-    var e: int64 = (int64)o->ends.data[k];
-    var last: MythicOutlinePt = o->pts.data[e];
-    for i: int64 in a..e + 1 {
-      var p: MythicOutlinePt = o->pts.data[i];
-      sum = sum + last.x * p.y - p.x * last.y;
-      last = p;
+  var start: int64 = from;
+
+  for k: int64 in first_end..outline->ends.len {
+    var end: int64 = (int64)outline->ends.data[k];
+    var last: MythicOutlinePt = outline->pts.data[end];
+
+    for i: int64 in start..end + 1 {
+      var point: MythicOutlinePt = outline->pts.data[i];
+      sum = sum + last.x * point.y - point.x * last.y;
+      last = point;
     }
-    a = e + 1;
+
+    start = end + 1;
   }
+
   return sum;
 }
 
 // how far a corner moves so that both its sides end up 1 further out. shorter where it is sharp or
 // a side is shorter than the way
 fn corner_shift(in: Side, out: Side, way: float32) -> MythicVec2 {
-  var v: MythicVec2;
-  var d: float32 = in.x * out.x + in.y * out.y;
-  if (d <= -0.9) { return v; }
+  var shift: MythicVec2;
+  var straightness: float32 = in.x * out.x + in.y * out.y;
+
+  if (straightness <= -0.9) {
+    return shift;
+  }
+
   var turn: float32 = mythic_absf(out.x * in.y - out.y * in.x);
   var least: float32 = mythic_minf(in.long, out.long);
-  var k: float32 = 1.0 / (d + 1.0);
-  if (mythic_absf(way) * turn > least * (d + 1.0)) { k = least / (turn * mythic_absf(way)); }
-  v.x = (in.y + out.y) * k;
-  v.y = -(in.x + out.x) * k;
-  return v;
+  var factor: float32 = 1.0 / (straightness + 1.0);
+
+  if (mythic_absf(way) * turn > least * (straightness + 1.0)) {
+    factor = least / (turn * mythic_absf(way));
+  }
+
+  shift.x = (in.y + out.y) * factor;
+  shift.y = -(in.x + out.x) * factor;
+
+  return shift;
 }
 
-fn grow_contour(pts: MythicOutlinePt*, n: int64, dx: float32, dy: float32) {
-  var before: MythicOutlinePt = pts[n - 1];
+fn grow_contour(pts: MythicOutlinePt*, point_count: int64, dx: float32, dy: float32) {
+  var before: MythicOutlinePt = pts[point_count - 1];
   var first: MythicOutlinePt = pts[0];
   var i: int64 = 0;
-  while (i < n) {
+
+  while (i < point_count) {
     // points in one place move together
     var end: int64 = i + 1;
-    while (end < n && pts[end].x == pts[i].x && pts[end].y == pts[i].y) { end = end + 1; }
+
+    while (end < point_count && pts[end].x == pts[i].x && pts[end].y == pts[i].y) {
+      end = end + 1;
+    }
+
     var here: MythicOutlinePt = pts[i];
-    var next: MythicOutlinePt = if (end < n) pts[end] else first;
+    var next: MythicOutlinePt = if (end < point_count) pts[end] else first;
     var in: Side = side_between(&before, &here);
     var out: Side = side_between(&here, &next);
-    if (in.long == 0.0) { in = out; }
-    if (out.long == 0.0) { out = in; }
-    var v: MythicVec2 = corner_shift(in, out, mythic_maxf(mythic_absf(dx), mythic_absf(dy)));
-    for k: int64 in i..end {
-      pts[k].x = pts[k].x + v.x * dx;
-      pts[k].y = pts[k].y + v.y * dy;
+
+    if (in.long == 0.0) {
+      in = out;
     }
+
+    if (out.long == 0.0) {
+      out = in;
+    }
+
+    var shift: MythicVec2 = corner_shift(in, out, mythic_maxf(mythic_absf(dx), mythic_absf(dy)));
+
+    for k: int64 in i..end {
+      pts[k].x = pts[k].x + shift.x * dx;
+      pts[k].y = pts[k].y + shift.y * dy;
+    }
+
     before = here;
     i = end;
   }
@@ -74,25 +107,38 @@ fn grow_contour(pts: MythicOutlinePt*, n: int64, dx: float32, dy: float32) {
 /// moves the points from from on outward, so that upright strokes get 2 * dx wider and level ones
 /// 2 * dy higher. first_end is their first entry in ends
 export fn mythic_outline_grow(
-  o: MythicOutline*,
+  outline: MythicOutline*,
   first_end: int64,
   from: int64,
   dx: float32,
   dy: float32
 ) {
-  if (o->pts.len == from) { return; }
-  var way: float32 = if (turn_of(o, first_end, from) > 0.0) 1.0 else -1.0;
-  var a: int64 = from;
-  for k: int64 in first_end..o->ends.len {
-    var e: int64 = (int64)o->ends.data[k];
-    if (e - a >= 2) { grow_contour(&o->pts.data[a], e + 1 - a, dx * way, dy * way); }
-    a = e + 1;
+  if (outline->pts.len == from) {
+    return;
+  }
+
+  var way: float32 = if (turn_of(outline, first_end, from) > 0.0) 1.0 else -1.0;
+  var start: int64 = from;
+
+  for k: int64 in first_end..outline->ends.len {
+    var end: int64 = (int64)outline->ends.data[k];
+
+    if (end - start >= 2) {
+      grow_contour(&outline->pts.data[start], end + 1 - start, dx * way, dy * way);
+    }
+
+    start = end + 1;
   }
 }
 
 /// leans the points from from on to the right by lean per unit of height. what is at middle stays
-export fn mythic_outline_lean(o: MythicOutline*, from: int64, lean: float32, middle: float32) {
-  for i: int64 in from..o->pts.len {
-    o->pts.data[i].x = o->pts.data[i].x + (o->pts.data[i].y - middle) * lean;
+export fn mythic_outline_lean(
+  outline: MythicOutline*,
+  from: int64,
+  lean: float32,
+  middle: float32
+) {
+  for i: int64 in from..outline->pts.len {
+    outline->pts.data[i].x = outline->pts.data[i].x + (outline->pts.data[i].y - middle) * lean;
   }
 }

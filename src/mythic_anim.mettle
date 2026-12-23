@@ -12,24 +12,37 @@ export const MYTHIC_CURVE_LINEAR: int32 = 3;
 export const MYTHIC_ANIM_MOVE: int32 = 65536;
 export const MYTHIC_ANIM_COLOR: int32 = 131072;
 
-fn pow_n(x: float32, n: int32) -> float32 {
-  var r: float32 = 1.0;
-  for i: int32 in 0..n {
-    r = r * x;
+fn pow_n(across: float32, power: int32) -> float32 {
+  var result: float32 = 1.0;
+
+  for i: int32 in 0..power {
+    result = result * across;
   }
-  return r;
+
+  return result;
 }
 
-/// t is clamped to [0, 1]
-export fn mythic_ease(curve: int32, t: float32) -> float32 {
-  var u: float32 = mythic_clampf(t, 0.0, 1.0);
-  if (curve == MYTHIC_CURVE_OUT) { return 1.0 - pow_n(1.0 - u, 3); }
-  if (curve == MYTHIC_CURVE_OUT_STRONG) { return 1.0 - pow_n(1.0 - u, 5); }
-  if (curve == MYTHIC_CURVE_IN_OUT) {
-    if (u < 0.5) { return 4.0 * u * u * u; }
-    return 1.0 - pow_n(-2.0 * u + 2.0, 3) / 2.0;
+/// share is clamped to [0, 1]
+export fn mythic_ease(curve: int32, share: float32) -> float32 {
+  var part: float32 = mythic_clampf(share, 0.0, 1.0);
+
+  if (curve == MYTHIC_CURVE_OUT) {
+    return 1.0 - pow_n(1.0 - part, 3);
   }
-  return u;
+
+  if (curve == MYTHIC_CURVE_OUT_STRONG) {
+    return 1.0 - pow_n(1.0 - part, 5);
+  }
+
+  if (curve == MYTHIC_CURVE_IN_OUT) {
+    if (part < 0.5) {
+      return 4.0 * part * part * part;
+    }
+
+    return 1.0 - pow_n(-2.0 * part + 2.0, 3) / 2.0;
+  }
+
+  return part;
 }
 
 fn tween_get(
@@ -42,6 +55,7 @@ fn tween_get(
 ) -> MythicTween* {
   var tw: MythicTween* =
       mythic_map_get<MythicTween>(&ui->tweens, mythic_hash_u64(id, (uint64)slot), true);
+
   // untouched last frame or new, so snap and appearing widgets never animate in
   if (tw->last_frame == 0 || tw->last_frame < ui->frame - 1) {
     tw->value = target;
@@ -51,13 +65,20 @@ fn tween_get(
     tw->duration_ms = 0.0;
     tw->last_frame = ui->frame;
     *snap = true;
+
     return tw;
   }
+
   if (tw->last_frame != ui->frame) {
-    if (smooth) { tw->from = tw->value; }
+    if (smooth) {
+      tw->from = tw->value;
+    }
+
     tw->last_frame = ui->frame;
   }
+
   *snap = false;
+
   return tw;
 }
 
@@ -78,27 +99,46 @@ export fn mythic_anim_smooth(
 ) -> float32 {
   var snap: bool = false;
   var tw: MythicTween* = tween_get(ui, id, slot, target, true, &snap);
-  if (snap) { return target; }
-  var v: float32 = tw->from;
+
+  if (snap) {
+    return target;
+  }
+
+  var value: float32 = tw->from;
   var tau: float32 = tau_out_ms;
-  if (target > v) { tau = tau_in_ms; }
+
+  if (target > value) {
+    tau = tau_in_ms;
+  }
+
   var th: MythicTheme* = mythic_theme(ui);
+
   if (mythic_reduced_motion(ui)) {
-    if ((slot & MYTHIC_ANIM_MOVE) != 0) { tau = 0.0; }
+    if ((slot & MYTHIC_ANIM_MOVE) != 0) {
+      tau = 0.0;
+    }
+
     if ((slot & MYTHIC_ANIM_COLOR) != 0) {
       tau = mythic_minf(tau, th->motion.reduced_color_cap_ms / 3.0);
     }
   }
-  if (tau <= 0.0) { v = target; }
-  else { v = v + (target - v) * (1.0 - mythic_expf(-(ui->dt * 1000.0) / tau)); }
-  if (mythic_absf(target - v) < 0.002) {
-    v = target;
+
+  if (tau <= 0.0) {
+    value = target;
+  } else {
+    value = value + (target - value) * (1.0 - mythic_expf(-(ui->dt * 1000.0) / tau));
+  }
+
+  if (mythic_absf(target - value) < 0.002) {
+    value = target;
   } else {
     keep_going(ui);
   }
-  tw->value = v;
+
+  tw->value = value;
   tw->target = target;
-  return v;
+
+  return value;
 }
 
 /// a new target mid-flight starts from the current value, with duration D·|Δ|
@@ -112,41 +152,62 @@ export fn mythic_anim_timed(
 ) -> float32 {
   var snap: bool = false;
   var tw: MythicTween* = tween_get(ui, id, slot, target, false, &snap);
-  if (snap) { return target; }
+
+  if (snap) {
+    return target;
+  }
+
   if (tw->target != target) {
     var cur: float32 = tw->value;
-    var d: float32 = duration_ms;
+    var distance: float32 = duration_ms;
     var th: MythicTheme* = mythic_theme(ui);
+
     if (mythic_reduced_motion(ui)) {
-      if ((slot & MYTHIC_ANIM_MOVE) != 0) { d = 0.0; }
-      if ((slot & MYTHIC_ANIM_COLOR) != 0) { d = mythic_minf(d, th->motion.reduced_color_cap_ms); }
+      if ((slot & MYTHIC_ANIM_MOVE) != 0) {
+        distance = 0.0;
+      }
+
+      if ((slot & MYTHIC_ANIM_COLOR) != 0) {
+        distance = mythic_minf(distance, th->motion.reduced_color_cap_ms);
+      }
     }
-    d = d * mythic_minf(mythic_absf(target - cur), 1.0);
+
+    distance = distance * mythic_minf(mythic_absf(target - cur), 1.0);
     tw->from = cur;
     tw->t0_us = ui->time_us;
-    tw->duration_ms = d;
+    tw->duration_ms = distance;
     tw->target = target;
   }
-  var v: float32 = target;
+
+  var value: float32 = target;
+
   if (tw->duration_ms > 0.0) {
-    var t: float32 = (float32)(ui->time_us - tw->t0_us) / (tw->duration_ms * 1000.0);
-    if (t < 1.0) {
-      v = tw->from + (target - tw->from) * mythic_ease(curve, t);
+    var share: float32 = (float32)(ui->time_us - tw->t0_us) / (tw->duration_ms * 1000.0);
+
+    if (share < 1.0) {
+      value = tw->from + (target - tw->from) * mythic_ease(curve, share);
       keep_going(ui);
     }
   }
-  tw->value = v;
-  return v;
+
+  tw->value = value;
+
+  return value;
 }
 
 /// 0..1 phase of a loop of period_ms, asking for frames while called
 export fn mythic_anim_loop(ui: MythicUi*, period_ms: float32) -> float32 {
   keep_going(ui);
-  if (period_ms <= 0.0) { return 0.0; }
+
+  if (period_ms <= 0.0) {
+    return 0.0;
+  }
+
   var ms: float64 = (float64)ui->time_us / 1000.0;
-  var p: float64 = (float64)period_ms;
-  var ph: float64 = ms - p * (float64)(int64)(ms / p);
-  return (float32)(ph / p);
+  var period: float64 = (float64)period_ms;
+  var ph: float64 = ms - period * (float64)(int64)(ms / period);
+
+  return (float32)(ph / period);
 }
 
 /// jumps without animation, as a slider thumb does while dragged
@@ -167,20 +228,54 @@ export struct MythicStateAnim {
   focus: float32;
 }
 
-/// smoothed hover (slot 0), press (slot 1) and focus ring (slot 2) values for r
-export fn mythic_anim_states(ui: MythicUi*, id: uint64, r: MythicResp) -> MythicStateAnim {
-  var m: MythicMotion* = &mythic_theme(ui)->motion;
+/// smoothed hover (slot 0), press (slot 1) and focus ring (slot 2) values for response
+export fn mythic_anim_states(ui: MythicUi*, id: uint64, response: MythicResp) -> MythicStateAnim {
+  var motion: MythicMotion* = &mythic_theme(ui)->motion;
   var ht: float32 = 0.0;
-  if (r.hovered || (r.pressed && ui->active_id == id)) { ht = 1.0; }
+
+  if (response.hovered || (response.pressed && ui->active_id == id)) {
+    ht = 1.0;
+  }
+
   var pt: float32 = 0.0;
-  if (r.pressed && r.hovered) { pt = 1.0; }
+
+  if (response.pressed && response.hovered) {
+    pt = 1.0;
+  }
+
   var ft: float32 = 0.0;
-  if (mythic_focus_ring_on(ui, id)) { ft = 1.0; }
-  var o: MythicStateAnim;
-  o.hover =
-      mythic_anim_smooth(ui, id, 0 | MYTHIC_ANIM_COLOR, ht, m->hover_in_tau, m->hover_out_tau);
-  o.press =
-      mythic_anim_smooth(ui, id, 1 | MYTHIC_ANIM_COLOR, pt, m->press_in_tau, m->press_out_tau);
-  o.focus = mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ft, m->focus_tau, m->focus_tau);
-  return o;
+
+  if (mythic_focus_ring_on(ui, id)) {
+    ft = 1.0;
+  }
+
+  var anim: MythicStateAnim;
+  anim.hover =
+      mythic_anim_smooth(
+        ui,
+        id,
+        0 | MYTHIC_ANIM_COLOR,
+        ht,
+        motion->hover_in_tau,
+        motion->hover_out_tau
+      );
+  anim.press =
+      mythic_anim_smooth(
+        ui,
+        id,
+        1 | MYTHIC_ANIM_COLOR,
+        pt,
+        motion->press_in_tau,
+        motion->press_out_tau
+      );
+  anim.focus = mythic_anim_smooth(
+    ui,
+    id,
+    2 | MYTHIC_ANIM_COLOR,
+    ft,
+    motion->focus_tau,
+    motion->focus_tau
+  );
+
+  return anim;
 }

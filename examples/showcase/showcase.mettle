@@ -1,7 +1,4 @@
-// A small tour of what MythicUI: layout, cards, buttons, toggles,
-// sliders, progress, text inputs, the clipboard, scroll views, a 100,000 row list,
-// tabs, tooltips, icons, keyboard focus (press Tab) and light/dark themes. The header shows
-// which renderer draws the window (OpenGL, or the CPU fallback) and the last frame's time.
+// a tour of the widgets
 import "mythic/mythic";
 
 struct App {
@@ -31,40 +28,59 @@ const FILE_COUNT: int64 = 100000;
 
 // Log lines so far: 40 per finished build, plus the share of the running one.
 fn log_lines(app: App*) -> int32 {
-  var n: int32 = app->builds * 40;
-  if (app->building) { n = n + (int32)(app->progress * 40.0); }
-  return n;
+  var count: int32 = app->builds * 40;
+
+  if (app->building) {
+    count = count + (int32)(app->progress * 40.0);
+  }
+
+  return count;
 }
 
 // "1", "1.2" or "1.2.3": digits separated by single dots.
-fn version_ok(b: MythicTextBuf*) -> bool {
-  var s: string = mythic_textbuf_str(b);
-  var n: int64 = (int64)s.length;
-  if (n == 0) { return false; }
+fn version_ok(buffer: MythicTextBuf*) -> bool {
+  var text: string = mythic_textbuf_str(buffer);
+  var count: int64 = (int64)text.length;
+
+  if (count == 0) {
+    return false;
+  }
+
   var digit: bool = false;
-  for i: int64 in 0..n {
-    var c: int32 = (int32)(uint8)s.chars[i];
-    if (c >= 48 && c <= 57) {
+
+  for i: int64 in 0..count {
+    var code: int32 = (int32)(uint8)text.chars[i];
+
+    if (code >= 48 && code <= 57) {
       digit = true;
-    } else if (c == 46 && digit) {
+    } else if (code == 46 && digit) {
       digit = false;
     } else {
       return false;
     }
   }
+
   return digit;
 }
 
 fn update_output(app: App*) {
   var name: string = mythic_textbuf_str(&app->name);
-  if (name.length == 0) { name = "app"; }
+
+  if (name.length == 0) {
+    name = "app";
+  }
+
   mythic_textbuf_set(&app->output, "build/release/{name}");
 }
 
 // "OpenGL · 1.7 ms" or "CPU · 3.3 ms". Set MYTHIC_RENDERER=cpu or gl to pick one.
 fn renderer_badge(ui: MythicUi*) {
   var name: string = "CPU";
-  if (mythic_renderer(ui) == MYTHIC_RENDERER_GL) { name = "OpenGL"; }
+
+  if (mythic_renderer(ui) == MYTHIC_RENDERER_GL) {
+    name = "OpenGL";
+  }
+
   var tenths: int32 = mythic_iround(mythic_frame_ms(ui) * 10.0);
   mythic_label_ex(
     ui,
@@ -86,6 +102,7 @@ fn header(ui: MythicUi*, app: App*) {
     mythic_end(ui);
     mythic_spacer(ui);
     renderer_badge(ui);
+
     if (mythic_switch(ui, "Dark mode", &app->dark)) {
       if (app->dark) {
         mythic_set_theme(ui, mythic_theme_dark());
@@ -93,6 +110,7 @@ fn header(ui: MythicUi*, app: App*) {
         mythic_set_theme(ui, mythic_theme_light());
       }
     }
+
     mythic_tooltip(ui, "Switch between the light and dark theme");
   mythic_end(ui);
 }
@@ -114,6 +132,7 @@ fn build_card(ui: MythicUi*, app: App*) {
     mythic_checkbox(ui, "Treat warnings as errors", &app->warnings);
     mythic_checkbox(ui, "Strip symbols", &app->strip);
     mythic_separator(ui);
+
     if (app->building) {
       mythic_progress_ex(ui, "Compiling", app->progress, { width: mythic_grow() });
     } else if (app->builds > 0) {
@@ -126,8 +145,10 @@ fn build_card(ui: MythicUi*, app: App*) {
     } else {
       mythic_progress_ex(ui, "Ready", 0.0, { width: mythic_grow() });
     }
+
     mythic_row_begin(ui, { gap: 8 });
       mythic_disabled_begin(ui, app->building);
+
         if (
           mythic_button_ex(
             ui,
@@ -138,12 +159,15 @@ fn build_card(ui: MythicUi*, app: App*) {
           app->building = true;
           app->progress = 0.0;
         }
+
         mythic_tooltip(ui, "Compile the project with the profile above");
       mythic_disabled_end(ui);
+
       if (mythic_button(ui, "Clean")) {
         app->builds = 0;
         app->progress = 0.0;
       }
+
       mythic_tooltip(ui, "Clear the build and its log");
       mythic_button_ex(ui, "Logs", { variant: MYTHIC_BTN_GHOST });
       mythic_tooltip(ui, "The log is in the Log card below");
@@ -160,6 +184,7 @@ fn settings_card(ui: MythicUi*, app: App*) {
     mythic_label_ex(ui, "Settings", { role: MYTHIC_TYPE_TITLE });
     var pages: string[3] = ["General", "Notifications", "About"];
     mythic_tabs(ui, "settings", pages, &app->settings_page);
+
     if (app->settings_page == 0) {
       mythic_slider_ex(
         ui,
@@ -170,6 +195,7 @@ fn settings_card(ui: MythicUi*, app: App*) {
       mythic_switch(ui, "Save on build", &app->autosave);
       var sizes: string[5] = ["Fits the monitor", "100%", "125%", "150%", "200%"];
       var scales: float32[5] = [0.0, 1.0, 1.25, 1.5, 2.0];
+
       if (mythic_select(ui, "Text size", sizes, 5, &app->text_size)) {
         mythic_set_scale(ui, scales[app->text_size]);
       }
@@ -187,16 +213,17 @@ fn settings_card(ui: MythicUi*, app: App*) {
         { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY, wrap: true, width: mythic_grow() }
       );
       mythic_row_begin(ui, { gap: 10, align_y: MYTHIC_ALIGN_CENTER });
-        var c: uint32 = mythic_theme(ui)->colors.text_secondary;
-        mythic_icon(ui, MYTHIC_ICON_CHECK, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_SEARCH, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_INFO, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_WARNING, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_PLUS, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_CLOSE, 16.0, c);
-        mythic_icon(ui, MYTHIC_ICON_MENU, 16.0, c);
+        var color: uint32 = mythic_theme(ui)->colors.text_secondary;
+        mythic_icon(ui, MYTHIC_ICON_CHECK, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_SEARCH, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_INFO, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_WARNING, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_PLUS, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_CLOSE, 16.0, color);
+        mythic_icon(ui, MYTHIC_ICON_MENU, 16.0, color);
       mythic_end(ui);
     }
+
   mythic_end(ui);
 }
 
@@ -208,6 +235,7 @@ fn project_card(ui: MythicUi*, app: App*) {
   );
     mythic_label_ex(ui, "Project", { role: MYTHIC_TYPE_TITLE });
     mythic_row_begin(ui, { width: mythic_grow(), gap: 16 });
+
       if (
         mythic_text_input_ex(
           ui,
@@ -219,7 +247,11 @@ fn project_card(ui: MythicUi*, app: App*) {
         update_output(app);
         app->status = 0;
       }
-      if (mythic_last(ui).submitted) { app->status = 1; }
+
+      if (mythic_last(ui).submitted) {
+        app->status = 1;
+      }
+
       var bad: bool = !version_ok(&app->version);
       mythic_text_input_ex(
         ui,
@@ -235,12 +267,15 @@ fn project_card(ui: MythicUi*, app: App*) {
         &app->output,
         { icon: MYTHIC_ICON_ARROW_RIGHT, width: mythic_grow(), read_only: true }
       );
+
       if (mythic_button(ui, "Copy path")) {
         mythic_clipboard_set(ui, mythic_textbuf_str(&app->output));
         app->status = 2;
       }
+
       mythic_tooltip(ui, "Copy the output path to the clipboard");
     mythic_end(ui);
+
     if (app->status == 1) {
       mythic_label_ex(ui, "Saved.", { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY });
     } else if (app->status == 2) {
@@ -256,6 +291,7 @@ fn project_card(ui: MythicUi*, app: App*) {
         { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
       );
     }
+
   mythic_end(ui);
 }
 
@@ -268,12 +304,19 @@ fn files_card(ui: MythicUi*, app: App*) {
     mythic_label_ex(ui, "Files", { role: MYTHIC_TYPE_TITLE });
     mythic_list_begin(ui, "files", { width: mythic_grow(), height: mythic_fixed(260) });
       mythic_list_visible_range(ui, 32, FILE_COUNT, &app->first, &app->last);
+
       for i: int64 in app->first..app->last {
         mythic_push_id_int(ui, i);
-        if (mythic_list_item(ui, "src/module_{i}.mettle", i == app->file)) { app->file = i; }
+
+        if (mythic_list_item(ui, "src/module_{i}.mettle", i == app->file)) {
+          app->file = i;
+        }
+
         mythic_pop_id(ui);
       }
+
     mythic_end(ui);
+
     if (app->file < 0) {
       mythic_label_ex(
         ui,
@@ -287,6 +330,7 @@ fn files_card(ui: MythicUi*, app: App*) {
         { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
       );
     }
+
   mythic_end(ui);
 }
 
@@ -298,17 +342,20 @@ fn log_card(ui: MythicUi*, app: App*) {
   );
     mythic_label_ex(ui, "Log", { role: MYTHIC_TYPE_TITLE });
     mythic_scroll_begin(ui, "log", { width: mythic_grow(), height: mythic_fixed(260), gap: 4 });
-      var n: int32 = log_lines(app);
-      if (n == 0) {
+      var count: int32 = log_lines(app);
+
+      if (count == 0) {
         mythic_label_ex(
           ui,
           "Press Build to fill the log.",
           { role: MYTHIC_TYPE_BODY, tone: MYTHIC_TONE_SECONDARY }
         );
       }
-      for i: int32 in 0..n {
+
+      for i: int32 in 0..count {
         mythic_label_ex(ui, "compiling src/module_{i}.mettle", { role: MYTHIC_TYPE_MONO });
       }
+
     mythic_end(ui);
     mythic_label_ex(
       ui,
@@ -322,14 +369,18 @@ fn frame(ui: MythicUi*, ud: rawptr) {
   var app: App* = (App*)ud;
   // mono text in IBM Plex Mono; set every frame because switching themes resets it
   mythic_theme(ui)->type.mono.font = MYTHIC_FONT_MONO_ALT;
+
   if (app->building) {
     app->progress = app->progress + mythic_dt(ui) * 0.35;
+
     if (app->progress >= 1.0) {
       app->building = false;
       app->builds = app->builds + 1;
     }
+
     mythic_request_frame_in(ui, 16);
   }
+
   mythic_scroll_begin(
     ui,
     "page",
@@ -367,5 +418,6 @@ fn main() -> int32 {
   mythic_textbuf_free(&app.name);
   mythic_textbuf_free(&app.version);
   mythic_textbuf_free(&app.output);
+
   return rc;
 }

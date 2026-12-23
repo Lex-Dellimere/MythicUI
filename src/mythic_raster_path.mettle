@@ -10,48 +10,82 @@ export struct MythicAccum {
   cap: int64;
 }
 
-/// zeroes a w x h buffer and keeps its capacity
-export fn mythic_r_acc_reset(a: MythicAccum*, w: int32, h: int32) {
-  a->w = w;
-  a->h = h;
-  a->stride = w + 2;
-  var need: int64 = (int64)a->stride * (int64)(h + 1);
-  if (need > a->cap) {
-    if (a->acc != 0) { free((rawptr)a->acc); }
+/// zeroes a pixel_width x pixel_height buffer and keeps its capacity
+export fn mythic_r_acc_reset(accum: MythicAccum*, pixel_width: int32, pixel_height: int32) {
+  accum->w = pixel_width;
+  accum->h = pixel_height;
+  accum->stride = pixel_width + 2;
+  var need: int64 = (int64)accum->stride * (int64)(pixel_height + 1);
+
+  if (need > accum->cap) {
+    if (accum->acc != 0) {
+      free((rawptr)accum->acc);
+    }
+
     var nc: int64 = need * 2;
-    if (nc < 4096) { nc = 4096; }
-    a->acc = (float32*)mythic_malloc(nc * 4);
-    a->cap = nc;
+
+    if (nc < 4096) {
+      nc = 4096;
+    }
+
+    accum->acc = (float32*)mythic_malloc(nc * 4);
+    accum->cap = nc;
   }
-  memset((rawptr)a->acc, 0, need * 4);
+
+  memset((rawptr)accum->acc, 0, need * 4);
 }
 
-fn floori(x: float32) -> int32 {
-  var i: int32 = (int32)x;
-  if ((float32)i > x) { i = i - 1; }
-  return i;
+fn floori(across: float32) -> int32 {
+  var whole: int32 = (int32)across;
+
+  if ((float32)whole > across) {
+    whole = whole - 1;
+  }
+
+  return whole;
 }
 
 /// in buffer pixels. A line leaving the buffer sideways is split at x = 0 and x = w,
 /// so clamping each piece's x is exact.
-export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
-  if (y0 == y1) { return; }
+export fn mythic_r_acc_line(
+  accum: MythicAccum*,
+  x0: float32,
+  y0: float32,
+  x1: float32,
+  y1: float32
+) {
+  if (y0 == y1) {
+    return;
+  }
+
   if (x0 == x1) {
-    acc_upright(a, x0, y0, y1);
+    acc_upright(accum, x0, y0, y1);
+
     return;
   }
-  var maxx: float32 = (float32)a->w;
+
+  var maxx: float32 = (float32)accum->w;
+
   if (x0 >= 0.0 && x1 >= 0.0 && x0 <= maxx && x1 <= maxx) {
-    acc_piece(a, x0, y0, x1, y1);
+    acc_piece(accum, x0, y0, x1, y1);
+
     return;
   }
+
   var dx: float32 = x1 - x0;
   var ta: float32 = 2.0;
   var xa: float32 = 0.0;
   var tb: float32 = 2.0;
   var xb: float32 = maxx;
-  if ((x0 < 0.0 && x1 > 0.0) || (x0 > 0.0 && x1 < 0.0)) { ta = (0.0 - x0) / dx; }
-  if ((x0 < maxx && x1 > maxx) || (x0 > maxx && x1 < maxx)) { tb = (maxx - x0) / dx; }
+
+  if ((x0 < 0.0 && x1 > 0.0) || (x0 > 0.0 && x1 < 0.0)) {
+    ta = (0.0 - x0) / dx;
+  }
+
+  if ((x0 < maxx && x1 > maxx) || (x0 > maxx && x1 < maxx)) {
+    tb = (maxx - x0) / dx;
+  }
+
   if (tb < ta) {
     var tt: float32 = ta;
     ta = tb;
@@ -59,59 +93,82 @@ export fn mythic_r_acc_line(a: MythicAccum*, x0: float32, y0: float32, x1: float
     xa = maxx;
     xb = 0.0;
   }
+
   var dy: float32 = y1 - y0;
   var px: float32 = x0;
   var py: float32 = y0;
+
   if (ta < 1.0) {
     var qy: float32 = y0 + ta * dy;
-    acc_piece(a, px, py, xa, qy);
+    acc_piece(accum, px, py, xa, qy);
     px = xa;
     py = qy;
   }
+
   if (tb < 1.0) {
     var ry: float32 = y0 + tb * dy;
-    acc_piece(a, px, py, xb, ry);
+    acc_piece(accum, px, py, xb, ry);
     px = xb;
     py = ry;
   }
-  acc_piece(a, px, py, x1, y1);
+
+  acc_piece(accum, px, py, x1, y1);
 }
 
 // acc_piece for a line straight up or down, with the same sums
-fn acc_upright(a: MythicAccum*, at: float32, y0: float32, y1: float32) {
+fn acc_upright(accum: MythicAccum*, at: float32, y0: float32, y1: float32) {
   var down: bool = y0 < y1;
   var dir: float32 = if (down) 1.0 else -1.0;
   var top: float32 = if (down) y0 else y1;
   var low: float32 = if (down) y1 else y0;
-  var x: float32 = at;
-  if (x < 0.0) { x = 0.0; }
-  if (x > (float32)a->w) { x = (float32)a->w; }
+  var across: float32 = at;
+
+  if (across < 0.0) {
+    across = 0.0;
+  }
+
+  if (across > (float32)accum->w) {
+    across = (float32)accum->w;
+  }
+
   var from: int32 = if (top > 0.0) (int32)top else 0;
   var end: int32 = floori(low);
-  if ((float32)end < low) { end = end + 1; }
-  if (end > a->h) { end = a->h; }
-  var cell: int32 = (int32)x;
-  var part: float32 = x - (float32)cell;
-  var stride: int64 = (int64)a->stride;
-  var acc: float32* = a->acc + (int64)from * stride + (int64)cell;
-  for y: int32 in from..end {
-    var fy: float32 = (float32)y;
+
+  if ((float32)end < low) {
+    end = end + 1;
+  }
+
+  if (end > accum->h) {
+    end = accum->h;
+  }
+
+  var cell: int32 = (int32)across;
+  var part: float32 = across - (float32)cell;
+  var stride: int64 = (int64)accum->stride;
+  var acc: float32* = accum->acc + (int64)from * stride + (int64)cell;
+
+  for row: int32 in from..end {
+    var fy: float32 = (float32)row;
     var ty: float32 = if (top > fy) top else fy;
     var by: float32 = if (low < fy + 1.0) low else fy + 1.0;
-    var d: float32 = (by - ty) * dir;
-    acc[0] += d - d * part;
-    acc[1] += d * part;
+    var change: float32 = (by - ty) * dir;
+    acc[0] += change - change * part;
+    acc[1] += change * part;
     acc = acc + stride;
   }
 }
 
-fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
-  if (y0 == y1) { return; }
+fn acc_piece(accum: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32) {
+  if (y0 == y1) {
+    return;
+  }
+
   var dir: float32 = 1.0;
   var ax: float32 = x0;
   var ay: float32 = y0;
   var bx: float32 = x1;
   var by: float32 = y1;
+
   if (y0 > y1) {
     dir = -1.0;
     ax = x1;
@@ -119,104 +176,141 @@ fn acc_piece(a: MythicAccum*, x0: float32, y0: float32, x1: float32, y1: float32
     bx = x0;
     by = y0;
   }
-  var maxx: float32 = (float32)a->w;
+
+  var maxx: float32 = (float32)accum->w;
+
   if (ax < 0.0) {
     ax = 0.0;
   }
+
   if (bx < 0.0) {
     bx = 0.0;
   }
+
   if (ax > maxx) {
     ax = maxx;
   }
+
   if (bx > maxx) {
     bx = maxx;
   }
+
   var dxdy: float32 = (bx - ax) / (by - ay);
-  var x: float32 = ax;
+  var across: float32 = ax;
   var ystart: int32 = floori(ay);
+
   if (ay < 0.0) {
-    x = x - ay * dxdy;
+    across = across - ay * dxdy;
     ystart = 0;
   }
+
   var yend: int32 = floori(by);
-  if ((float32)yend < by) { yend = yend + 1; }
-  if (yend > a->h) { yend = a->h; }
-  var stride: int32 = a->stride;
-  var acc: float32* = a->acc;
-  var y: int32 = ystart;
-  while (y < yend) {
-    var ls: int64 = (int64)y * (int64)stride;
-    var fy: float32 = (float32)y;
+
+  if ((float32)yend < by) {
+    yend = yend + 1;
+  }
+
+  if (yend > accum->h) {
+    yend = accum->h;
+  }
+
+  var stride: int32 = accum->stride;
+  var acc: float32* = accum->acc;
+  var row: int32 = ystart;
+
+  while (row < yend) {
+    var ls: int64 = (int64)row * (int64)stride;
+    var fy: float32 = (float32)row;
     var top: float32 = fy;
+
     if (ay > top) {
       top = ay;
     }
+
     var bot: float32 = fy + 1.0;
+
     if (by < bot) {
       bot = by;
     }
+
     var dy: float32 = bot - top;
-    var xnext: float32 = x + dxdy * dy;
+    var xnext: float32 = across + dxdy * dy;
+
     // the ends are in [0, w], but a step can round to about -1e-7 and index acc[-1]
-    if (x < 0.0) {
-      x = 0.0;
+    if (across < 0.0) {
+      across = 0.0;
     }
-    if (x > maxx) {
-      x = maxx;
+
+    if (across > maxx) {
+      across = maxx;
     }
+
     if (xnext < 0.0) {
       xnext = 0.0;
     }
+
     if (xnext > maxx) {
       xnext = maxx;
     }
-    var d: float32 = dy * dir;
-    var xa: float32 = x;
+
+    var change: float32 = dy * dir;
+    var xa: float32 = across;
     var xb: float32 = xnext;
+
     if (xa > xb) {
       xa = xnext;
-      xb = x;
+      xb = across;
     }
+
     var xaf: float32 = (float32)floori(xa);
     var xai: int32 = (int32)xaf;
     var xbi: int32 = floori(xb);
-    if ((float32)xbi < xb) { xbi = xbi + 1; }
+
+    if ((float32)xbi < xb) {
+      xbi = xbi + 1;
+    }
+
     var xbc: float32 = (float32)xbi;
+
     if (xbi <= xai + 1) {
-      var xmf: float32 = 0.5 * (x + xnext) - xaf;
-      acc[ls + (int64)xai] += d - d * xmf;
-      acc[ls + (int64)xai + 1] += d * xmf;
+      var xmf: float32 = 0.5 * (across + xnext) - xaf;
+      acc[ls + (int64)xai] += change - change * xmf;
+      acc[ls + (int64)xai + 1] += change * xmf;
     } else {
-      var s: float32 = 1.0 / (xb - xa);
+      var slope: float32 = 1.0 / (xb - xa);
       var x0f: float32 = xa - xaf;
-      var a0: float32 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
+      var a0: float32 = 0.5 * slope * (1.0 - x0f) * (1.0 - x0f);
       var x1f: float32 = xb - xbc + 1.0;
-      var am: float32 = 0.5 * s * x1f * x1f;
-      acc[ls + (int64)xai] += d * a0;
+      var am: float32 = 0.5 * slope * x1f * x1f;
+      acc[ls + (int64)xai] += change * a0;
+
       if (xbi == xai + 2) {
-        acc[ls + (int64)xai + 1] += d * (1.0 - a0 - am);
+        acc[ls + (int64)xai + 1] += change * (1.0 - a0 - am);
       } else {
-        var a1: float32 = s * (1.5 - x0f);
-        acc[ls + (int64)xai + 1] += d * (a1 - a0);
+        var a1: float32 = slope * (1.5 - x0f);
+        acc[ls + (int64)xai + 1] += change * (a1 - a0);
         var xi: int32 = xai + 2;
+
         while (xi < xbi - 1) {
-          acc[ls + (int64)xi] += d * s;
+          acc[ls + (int64)xi] += change * slope;
           xi = xi + 1;
         }
-        var a2: float32 = a1 + (float32)(xbi - xai - 3) * s;
-        acc[ls + (int64)xbi - 1] += d * (1.0 - a2 - am);
+
+        var a2: float32 = a1 + (float32)(xbi - xai - 3) * slope;
+        acc[ls + (int64)xbi - 1] += change * (1.0 - a2 - am);
       }
-      acc[ls + (int64)xbi] += d * am;
+
+      acc[ls + (int64)xbi] += change * am;
     }
-    x = xnext;
-    y = y + 1;
+
+    across = xnext;
+    row = row + 1;
   }
 }
 
 /// flattened adaptively with the font-rs tolerance rule
 export fn mythic_r_acc_quad(
-  a: MythicAccum*,
+  accum: MythicAccum*,
   x0: float32,
   y0: float32,
   cx: float32,
@@ -227,38 +321,51 @@ export fn mythic_r_acc_quad(
   var ddx: float32 = x0 - 2.0 * cx + x1;
   var ddy: float32 = y0 - 2.0 * cy + y1;
   var devsq: float32 = ddx * ddx + ddy * ddy;
+
   if (devsq < 0.333) {
-    mythic_r_acc_line(a, x0, y0, x1, y1);
+    mythic_r_acc_line(accum, x0, y0, x1, y1);
+
     return;
   }
-  var n: int32 = 1 + (int32)mythic_sqrtf(mythic_sqrtf(3.0 * devsq));
+
+  var pieces: int32 = 1 + (int32)mythic_sqrtf(mythic_sqrtf(3.0 * devsq));
   var px: float32 = x0;
   var py: float32 = y0;
-  var inv: float32 = 1.0 / (float32)n;
-  for i: int32 in 1..n {
-    var t: float32 = (float32)i * inv;
-    var mt: float32 = 1.0 - t;
-    var qx: float32 = mt * mt * x0 + 2.0 * mt * t * cx + t * t * x1;
-    var qy: float32 = mt * mt * y0 + 2.0 * mt * t * cy + t * t * y1;
-    mythic_r_acc_line(a, px, py, qx, qy);
+  var inv: float32 = 1.0 / (float32)pieces;
+
+  for i: int32 in 1..pieces {
+    var share: float32 = (float32)i * inv;
+    var mt: float32 = 1.0 - share;
+    var qx: float32 = mt * mt * x0 + 2.0 * mt * share * cx + share * share * x1;
+    var qy: float32 = mt * mt * y0 + 2.0 * mt * share * cy + share * share * y1;
+    mythic_r_acc_line(accum, px, py, qx, qy);
     px = qx;
     py = qy;
   }
-  mythic_r_acc_line(a, px, py, x1, y1);
+
+  mythic_r_acc_line(accum, px, py, x1, y1);
 }
 
-/// nonzero rule, 8-bit coverage into out[y * out_stride + x]
-export fn mythic_r_acc_to_a8(a: MythicAccum*, out: uint8*, out_stride: int32) {
-  for y: int32 in 0..a->h {
-    var s: float32 = 0.0;
-    var row: float32* = a->acc + (int64)y * (int64)a->stride;
-    var o: uint8* = out + (int64)y * (int64)out_stride;
-    for x: int32 in 0..a->w {
-      s = s + row[x];
-      var v: float32 = s;
-      if (v < 0.0) { v = -v; }
-      if (v > 1.0) { v = 1.0; }
-      o[x] = (uint8)(int32)(v * 255.0 + 0.5);
+/// nonzero rule, 8-bit coverage into out[line * out_stride + column]
+export fn mythic_r_acc_to_a8(accum: MythicAccum*, out: uint8*, out_stride: int32) {
+  for line: int32 in 0..accum->h {
+    var sum: float32 = 0.0;
+    var row: float32* = accum->acc + (int64)line * (int64)accum->stride;
+    var out_row: uint8* = out + (int64)line * (int64)out_stride;
+
+    for column: int32 in 0..accum->w {
+      sum = sum + row[column];
+      var cover: float32 = sum;
+
+      if (cover < 0.0) {
+        cover = -cover;
+      }
+
+      if (cover > 1.0) {
+        cover = 1.0;
+      }
+
+      out_row[column] = (uint8)(int32)(cover * 255.0 + 0.5);
     }
   }
 }

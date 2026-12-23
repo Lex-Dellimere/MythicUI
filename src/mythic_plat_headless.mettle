@@ -33,26 +33,43 @@ export struct MythicHeadless {
   drop: MythicBytes;
 }
 
-fn hl_drop_bytes(b: MythicBytes*) {
-  free(b->data);
-  b->data = (uint8*)0;
-  b->len = 0;
+fn hl_drop_bytes(bytes: MythicBytes*) {
+  free(bytes->data);
+  bytes->data = (uint8*)0;
+  bytes->len = 0;
 }
 
-fn hl_copy(dst: MythicBytes*, s: uint8*, n: int64) {
-  if (dst->data != 0) { free(dst->data); }
-  dst->data = (uint8*)mythic_malloc(n + 1);
-  for i: int64 in 0..n { dst->data[i] = s[i]; }
-  dst->data[n] = (uint8)0;
-  dst->len = n;
+fn hl_copy(dst: MythicBytes*, bytes: uint8*, byte_count: int64) {
+  if (dst->data != 0) {
+    free(dst->data);
+  }
+
+  dst->data = (uint8*)mythic_malloc(byte_count + 1);
+
+  for i: int64 in 0..byte_count {
+    dst->data[i] = bytes[i];
+  }
+
+  dst->data[byte_count] = (uint8)0;
+  dst->len = byte_count;
 }
 
 fn hl_push(hl: MythicHeadless*, ev: MythicEvent) {
-  if (hl->eq == 0) { hl->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * HL_EQCAP); }
-  if (hl->eq_tail - hl->eq_head >= HL_EQCAP) { return; }
-  var e: MythicEvent = ev;
-  if (e.time_us == 0) { e.time_us = hl->now_us; }
-  hl->eq[hl->eq_tail % HL_EQCAP] = e;
+  if (hl->eq == 0) {
+    hl->eq = (MythicEvent*)mythic_malloc(sizeof(MythicEvent) * HL_EQCAP);
+  }
+
+  if (hl->eq_tail - hl->eq_head >= HL_EQCAP) {
+    return;
+  }
+
+  var event: MythicEvent = ev;
+
+  if (event.time_us == 0) {
+    event.time_us = hl->now_us;
+  }
+
+  hl->eq[hl->eq_tail % HL_EQCAP] = event;
   hl->eq_tail = hl->eq_tail + 1;
 }
 
@@ -69,6 +86,7 @@ fn hl_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   re.width = hl->width;
   re.height = hl->height;
   hl_push(hl, re);
+
   return 0;
 }
 
@@ -90,6 +108,7 @@ fn hl_wait(self: rawptr, timeout_ms: int32) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   hl->wait_calls = hl->wait_calls + 1;
   hl->last_wait_ms = timeout_ms;
+
   for i: int32 in 0..hl->watches.n {
     hl->watches.ready[i] = hl->signaled[i];
     hl->signaled[i] = false;
@@ -106,13 +125,19 @@ fn hl_take_drop(self: rawptr, out: MythicBytes*) -> bool {
   *out = hl->drop;
   hl->drop.data = (uint8*)0;
   hl->drop.len = 0;
+
   return out->data != 0;
 }
 
 fn hl_watch(self: rawptr, handle: int64, on: bool) -> bool {
   var hl: MythicHeadless* = (MythicHeadless*)self;
-  if (on) { return mythic_watch_set_add(&hl->watches, handle); }
+
+  if (on) {
+    return mythic_watch_set_add(&hl->watches, handle);
+  }
+
   mythic_watch_set_remove(&hl->watches, handle);
+
   return true;
 }
 
@@ -122,53 +147,74 @@ fn hl_watch_ready(self: rawptr, handle: int64) -> bool {
 
 fn hl_next_event(self: rawptr, ev: MythicEvent*) -> bool {
   var hl: MythicHeadless* = (MythicHeadless*)self;
-  if (hl->eq_head == hl->eq_tail) { return false; }
+
+  if (hl->eq_head == hl->eq_tail) {
+    return false;
+  }
+
   *ev = hl->eq[hl->eq_head % HL_EQCAP];
   hl->eq_head = hl->eq_head + 1;
+
   return true;
 }
 
 fn hl_framebuffer(self: rawptr) -> MythicFramebuffer {
   var hl: MythicHeadless* = (MythicHeadless*)self;
-  var w: int32 = hl->width;
-  var h: int32 = hl->height;
-  if (w < 1) { w = 1; }
-  if (h < 1) { h = 1; }
-  if (hl->px == 0 || hl->fb_w != w || hl->fb_h != h) {
-    if (hl->px != 0) { free(hl->px); }
-    hl->px = (uint32*)mythic_calloc((int64)w * (int64)h, 4);
-    hl->fb_w = w;
-    hl->fb_h = h;
+  var width: int32 = hl->width;
+  var height: int32 = hl->height;
+
+  if (width < 1) {
+    width = 1;
   }
+
+  if (height < 1) {
+    height = 1;
+  }
+
+  if (hl->px == 0 || hl->fb_w != width || hl->fb_h != height) {
+    if (hl->px != 0) {
+      free(hl->px);
+    }
+
+    hl->px = (uint32*)mythic_calloc((int64)width * (int64)height, 4);
+    hl->fb_w = width;
+    hl->fb_h = height;
+  }
+
   var fb: MythicFramebuffer;
   fb.px = hl->px;
   fb.w = hl->fb_w;
   fb.h = hl->fb_h;
   fb.stride = hl->fb_w;
+
   return fb;
 }
 
-fn hl_present(self: rawptr, rects: MythicRectI*, n: int32) {
+fn hl_present(self: rawptr, rects: MythicRectI*, rect_count: int32) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
   hl->present_count = hl->present_count + 1;
-  if (n <= 0 || rects == 0) {
+
+  if (rect_count <= 0 || rects == 0) {
     hl->present_rects = hl->present_rects + 1;
     var full: MythicRectI = { x: 0, y: 0, w: hl->fb_w, h: hl->fb_h };
     hl->last_rect = full;
+
     return;
   }
-  hl->present_rects = hl->present_rects + (int64)n;
-  hl->last_rect = rects[n - 1];
+
+  hl->present_rects = hl->present_rects + (int64)rect_count;
+  hl->last_rect = rects[rect_count - 1];
 }
 
 fn hl_now_us(self: rawptr) -> int64 {
   var hl: MythicHeadless* = (MythicHeadless*)self;
+
   return hl->now_us;
 }
 
-fn hl_set_title(self: rawptr, s: uint8*, n: int64) {
+fn hl_set_title(self: rawptr, bytes: uint8*, byte_count: int64) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
-  hl_copy(&hl->title, s, n);
+  hl_copy(&hl->title, bytes, byte_count);
 }
 
 fn hl_set_cursor(self: rawptr, cursor: int32) {
@@ -176,7 +222,9 @@ fn hl_set_cursor(self: rawptr, cursor: int32) {
   hl->cursor = cursor;
 }
 
-fn hl_ask_attention(self: rawptr) { ((MythicHeadless*)self)->attention_count += 1; }
+fn hl_ask_attention(self: rawptr) {
+  ((MythicHeadless*)self)->attention_count += 1;
+}
 
 fn hl_set_scale(self: rawptr, scale: float32) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
@@ -187,17 +235,17 @@ fn hl_set_scale(self: rawptr, scale: float32) {
   hl_push(hl, ev);
 }
 
-fn hl_clipboard_set(self: rawptr, s: uint8*, n: int64) {
+fn hl_clipboard_set(self: rawptr, bytes: uint8*, byte_count: int64) {
   var hl: MythicHeadless* = (MythicHeadless*)self;
-  hl_copy(&hl->clip, s, n);
+  hl_copy(&hl->clip, bytes, byte_count);
 }
 
 fn hl_clipboard_get(self: rawptr, out: MythicBytes*) -> bool {
   return hl_copy_of(&((MythicHeadless*)self)->clip, out);
 }
 
-fn hl_primary_set(self: rawptr, s: uint8*, n: int64) {
-  hl_copy(&((MythicHeadless*)self)->picked, s, n);
+fn hl_primary_set(self: rawptr, bytes: uint8*, byte_count: int64) {
+  hl_copy(&((MythicHeadless*)self)->picked, bytes, byte_count);
 }
 
 fn hl_primary_get(self: rawptr, out: MythicBytes*) -> bool {
@@ -205,87 +253,119 @@ fn hl_primary_get(self: rawptr, out: MythicBytes*) -> bool {
 }
 
 fn hl_copy_of(from: MythicBytes*, out: MythicBytes*) -> bool {
-  if (from->data == 0) { return false; }
+  if (from->data == 0) {
+    return false;
+  }
+
   out->data = (uint8*)0;
   out->len = 0;
   hl_copy(out, from->data, from->len);
+
   return true;
 }
 
-fn hl_getenv(self: rawptr, name: uint8*, n: int64, out: MythicBytes*) -> bool { return false; }
+fn hl_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) -> bool {
+  return false;
+}
 
-/// w x h device px, with the clock at 0
-export fn mythic_plat_headless_create(w: int32, h: int32, scale: float32) -> MythicPlatform* {
+/// pixel_width x pixel_height device px, with the clock at 0
+export fn mythic_plat_headless_create(
+  pixel_width: int32,
+  pixel_height: int32,
+  scale: float32
+) -> MythicPlatform* {
   var hl: MythicHeadless* = new MythicHeadless;
-  hl->width = w;
-  hl->height = h;
+  hl->width = pixel_width;
+  hl->height = pixel_height;
   hl->scale = scale;
-  var p: MythicPlatform* = &hl->plat;
-  p->self = (rawptr)hl;
-  p->open = &hl_open;
-  p->close = &hl_close;
-  p->wait = &hl_wait;
-  p->next_event = &hl_next_event;
-  p->framebuffer = &hl_framebuffer;
-  p->present = &hl_present;
-  p->now_us = &hl_now_us;
-  p->set_title = &hl_set_title;
-  p->set_cursor = &hl_set_cursor;
-  p->clipboard_set = &hl_clipboard_set;
-  p->clipboard_get = &hl_clipboard_get;
-  p->primary_set = &hl_primary_set;
-  p->primary_get = &hl_primary_get;
-  p->getenv = &hl_getenv;
-  p->watch = &hl_watch;
-  p->watch_ready = &hl_watch_ready;
-  p->ask_attention = &hl_ask_attention;
-  p->wake = &hl_wake;
-  p->take_drop = &hl_take_drop;
-  p->set_scale = &hl_set_scale;
-  return p;
+  var platform: MythicPlatform* = &hl->plat;
+  platform->self = (rawptr)hl;
+  platform->open = &hl_open;
+  platform->close = &hl_close;
+  platform->wait = &hl_wait;
+  platform->next_event = &hl_next_event;
+  platform->framebuffer = &hl_framebuffer;
+  platform->present = &hl_present;
+  platform->now_us = &hl_now_us;
+  platform->set_title = &hl_set_title;
+  platform->set_cursor = &hl_set_cursor;
+  platform->clipboard_set = &hl_clipboard_set;
+  platform->clipboard_get = &hl_clipboard_get;
+  platform->primary_set = &hl_primary_set;
+  platform->primary_get = &hl_primary_get;
+  platform->getenv = &hl_getenv;
+  platform->watch = &hl_watch;
+  platform->watch_ready = &hl_watch_ready;
+  platform->ask_attention = &hl_ask_attention;
+  platform->wake = &hl_wake;
+  platform->take_drop = &hl_take_drop;
+  platform->set_scale = &hl_set_scale;
+
+  return platform;
 }
 
 /// time_us 0 takes the virtual clock. RESIZE and SCALE also change the window as a platform would.
-export fn mythic_headless_push(p: MythicPlatform*, ev: MythicEvent) {
-  var hl: MythicHeadless* = (MythicHeadless*)p->self;
+export fn mythic_headless_push(platform: MythicPlatform*, ev: MythicEvent) {
+  var hl: MythicHeadless* = (MythicHeadless*)platform->self;
+
   if (ev.kind == MYTHIC_EV_RESIZE) {
     hl->width = ev.width;
     hl->height = ev.height;
   }
-  if (ev.kind == MYTHIC_EV_SCALE) { hl->scale = ev.scale; }
+
+  if (ev.kind == MYTHIC_EV_SCALE) {
+    hl->scale = ev.scale;
+  }
+
   hl_push(hl, ev);
 }
 
-export fn mythic_headless_advance_us(p: MythicPlatform*, us: int64) {
-  var hl: MythicHeadless* = (MythicHeadless*)p->self;
+export fn mythic_headless_advance_us(platform: MythicPlatform*, us: int64) {
+  var hl: MythicHeadless* = (MythicHeadless*)platform->self;
   hl->now_us = hl->now_us + us;
 }
 
-/// drops files at device px x, y. paths are one per line
-export fn mythic_headless_drop(p: MythicPlatform*, paths: string, x: float32, y: float32) {
-  var hl: MythicHeadless* = (MythicHeadless*)p->self;
+/// drops files at device px across, down. paths are one per line
+export fn mythic_headless_drop(
+  platform: MythicPlatform*,
+  paths: string,
+  across: float32,
+  down: float32
+) {
+  var hl: MythicHeadless* = (MythicHeadless*)platform->self;
   hl_copy(&hl->drop, (uint8*)paths.chars, paths.length);
-  for i: int64 in 0..paths.length { if (hl->drop.data[i] == 10) { hl->drop.data[i] = 0; } }
+
+  for i: int64 in 0..paths.length {
+    if (hl->drop.data[i] == 10) {
+      hl->drop.data[i] = 0;
+    }
+  }
+
   hl->drop.len = paths.length + 1;
-  var ev: MythicEvent = { kind: MYTHIC_EV_DROP, x: x, y: y };
+  var ev: MythicEvent = { kind: MYTHIC_EV_DROP, x: across, y: down };
   hl_push(hl, ev);
 }
 
 /// makes a watched handle ready for one wait
-export fn mythic_headless_signal(p: MythicPlatform*, handle: int64) {
-  var hl: MythicHeadless* = (MythicHeadless*)p->self;
+export fn mythic_headless_signal(platform: MythicPlatform*, handle: int64) {
+  var hl: MythicHeadless* = (MythicHeadless*)platform->self;
   var at: int32 = mythic_watch_set_find(&hl->watches, handle);
-  if (at < 0) { return; }
+
+  if (at < 0) {
+    return;
+  }
+
   hl->signaled[at] = true;
-  hl_wake(p->self);
+  hl_wake(platform->self);
 }
 
 /// how often mythic_ask_attention reached the platform
-export fn mythic_headless_attention(p: MythicPlatform*) -> int32 {
-  return ((MythicHeadless*)p->self)->attention_count;
+export fn mythic_headless_attention(platform: MythicPlatform*) -> int32 {
+  return ((MythicHeadless*)platform->self)->attention_count;
 }
 
-export fn mythic_headless_cursor(p: MythicPlatform*) -> int32 {
-  var hl: MythicHeadless* = (MythicHeadless*)p->self;
+export fn mythic_headless_cursor(platform: MythicPlatform*) -> int32 {
+  var hl: MythicHeadless* = (MythicHeadless*)platform->self;
+
   return hl->cursor;
 }

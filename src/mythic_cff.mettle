@@ -28,180 +28,272 @@ struct Run {
   done: bool;
 }
 
-fn rd(c: MythicCff*, at: int64, bytes: int64) -> int64 {
-  if (at < 0 || at + bytes > c->len) { return 0; }
-  var v: int64 = 0;
-  for i: int64 in 0..bytes { v = (v << 8) | (int64)c->data[at + i]; }
-  return v;
+fn rd(cff: MythicCff*, at: int64, bytes: int64) -> int64 {
+  if (at < 0 || at + bytes > cff->len) {
+    return 0;
+  }
+
+  var value: int64 = 0;
+
+  for i: int64 in 0..bytes {
+    value = (value << 8) | (int64)cff->data[at + i];
+  }
+
+  return value;
 }
 
-fn count_of(c: MythicCff*, list: int64) -> int64 { return if (list == 0) 0 else rd(c, list, 2); }
+fn count_of(cff: MythicCff*, list: int64) -> int64 {
+  return if (list == 0) 0 else rd(cff, list, 2);
+}
 
-// where item i of a list starts, and its length
-fn item(c: MythicCff*, list: int64, i: int64, len: int64*) -> int64 {
+// where item_index of a list starts, and its length
+fn item(cff: MythicCff*, list: int64, item_index: int64, len: int64*) -> int64 {
   *len = 0;
-  var n: int64 = count_of(c, list);
-  if (i < 0 || i >= n) { return 0; }
-  var size: int64 = rd(c, list + 2, 1);
-  var from: int64 = rd(c, list + 3 + i * size, size);
-  var to: int64 = rd(c, list + 3 + (i + 1) * size, size);
-  var base: int64 = list + 2 + (n + 1) * size;
-  if (to < from || base + to > c->len) { return 0; }
+  var count: int64 = count_of(cff, list);
+
+  if (item_index < 0 || item_index >= count) {
+    return 0;
+  }
+
+  var size: int64 = rd(cff, list + 2, 1);
+  var from: int64 = rd(cff, list + 3 + item_index * size, size);
+  var to: int64 = rd(cff, list + 3 + (item_index + 1) * size, size);
+  var base: int64 = list + 2 + (count + 1) * size;
+
+  if (to < from || base + to > cff->len) {
+    return 0;
+  }
+
   *len = to - from;
+
   return base + from;
 }
 
-fn after(c: MythicCff*, list: int64) -> int64 {
-  var n: int64 = rd(c, list, 2);
-  if (n == 0) { return list + 2; }
-  var size: int64 = rd(c, list + 2, 1);
-  return list + 2 + (n + 1) * size + rd(c, list + 3 + n * size, size);
+fn after(cff: MythicCff*, list: int64) -> int64 {
+  var count: int64 = rd(cff, list, 2);
+
+  if (count == 0) {
+    return list + 2;
+  }
+
+  var size: int64 = rd(cff, list + 2, 1);
+
+  return list + 2 + (count + 1) * size + rd(cff, list + 3 + count * size, size);
 }
 
 // a whole number in a dictionary. bytes it takes, 0 when it is none
-fn dict_number(c: MythicCff*, at: int64, v: int64*) -> int64 {
-  var b: int64 = rd(c, at, 1);
-  if (b >= 32 && b <= 246) {
-    *v = b - 139;
+fn dict_number(cff: MythicCff*, at: int64, out_value: int64*) -> int64 {
+  var lead: int64 = rd(cff, at, 1);
+
+  if (lead >= 32 && lead <= 246) {
+    *out_value = lead - 139;
+
     return 1;
   }
-  if (b >= 247 && b <= 250) {
-    *v = (b - 247) * 256 + rd(c, at + 1, 1) + 108;
+
+  if (lead >= 247 && lead <= 250) {
+    *out_value = (lead - 247) * 256 + rd(cff, at + 1, 1) + 108;
+
     return 2;
   }
-  if (b >= 251 && b <= 254) {
-    *v = -(b - 251) * 256 - rd(c, at + 1, 1) - 108;
+
+  if (lead >= 251 && lead <= 254) {
+    *out_value = -(lead - 251) * 256 - rd(cff, at + 1, 1) - 108;
+
     return 2;
   }
-  if (b == 28) {
-    *v = (int64)(int16)rd(c, at + 1, 2);
+
+  if (lead == 28) {
+    *out_value = (int64)(int16)rd(cff, at + 1, 2);
+
     return 3;
   }
-  if (b == 29) {
-    *v = (int64)(int32)rd(c, at + 1, 4);
+
+  if (lead == 29) {
+    *out_value = (int64)(int32)rd(cff, at + 1, 4);
+
     return 5;
   }
+
   return 0;
 }
 
 // a decimal number, which nothing here needs
-fn skip_decimal(c: MythicCff*, at: int64) -> int64 {
+fn skip_decimal(cff: MythicCff*, at: int64) -> int64 {
   var i: int64 = at + 1;
-  while (i < c->len) {
-    var b: int64 = rd(c, i, 1);
+
+  while (i < cff->len) {
+    var pair: int64 = rd(cff, i, 1);
     i = i + 1;
-    if ((b & 15) == 15 || (b >> 4) == 15) { break; }
+
+    if ((pair & 15) == 15 || (pair >> 4) == 15) {
+      break;
+    }
   }
+
   return i - at;
 }
 
 // the last two numbers before key in a dictionary. two byte keys are 1200 and up
-fn dict_find(c: MythicCff*, at: int64, len: int64, key: int64, a: int64*, b: int64*) -> bool {
+fn dict_find(
+  cff: MythicCff*,
+  at: int64,
+  len: int64,
+  key: int64,
+  out_first: int64*,
+  out_second: int64*
+) -> bool {
   var i: int64 = at;
   var prev: int64 = 0;
   var last: int64 = 0;
+
   while (i < at + len) {
-    var v: int64 = 0;
-    var took: int64 = dict_number(c, i, &v);
+    var value: int64 = 0;
+    var took: int64 = dict_number(cff, i, &value);
+
     if (took > 0) {
       prev = last;
-      last = v;
+      last = value;
       i = i + took;
       continue;
     }
-    var op: int64 = rd(c, i, 1);
+
+    var op: int64 = rd(cff, i, 1);
+
     if (op == 30) {
-      i = i + skip_decimal(c, i);
+      i = i + skip_decimal(cff, i);
       continue;
     }
+
     i = i + 1;
+
     if (op == 12) {
-      op = 1200 + rd(c, i, 1);
+      op = 1200 + rd(cff, i, 1);
       i = i + 1;
     }
+
     if (op == key) {
-      *a = prev;
-      *b = last;
+      *out_first = prev;
+      *out_second = last;
+
       return true;
     }
+
     prev = 0;
     last = 0;
   }
+
   return false;
 }
 
 // the subroutines of the private part that this dictionary names
-fn own_of(c: MythicCff*, dict: int64, len: int64) -> int64 {
+fn own_of(cff: MythicCff*, dict: int64, len: int64) -> int64 {
   var size: int64 = 0;
   var at: int64 = 0;
-  if (!dict_find(c, dict, len, 18, &size, &at)) { return 0; }
+
+  if (!dict_find(cff, dict, len, 18, &size, &at)) {
+    return 0;
+  }
+
   var none: int64 = 0;
   var list: int64 = 0;
-  if (!dict_find(c, at, size, 19, &none, &list) || list == 0) { return 0; }
+
+  if (!dict_find(cff, at, size, 19, &none, &list) || list == 0) {
+    return 0;
+  }
+
   return at + list;
 }
 
 /// false when data is no CFF table
-export fn mythic_cff_init(c: MythicCff*, data: uint8*, len: int64) -> bool {
-  c->data = data;
-  c->len = len;
-  if (len < 8 || rd(c, 0, 1) != 1) { return false; }
-  var tops: int64 = after(c, rd(c, 2, 1));
-  c->shared = after(c, after(c, tops));
-  var n: int64 = 0;
-  var top: int64 = item(c, tops, 0, &n);
-  var none: int64 = 0;
-  c->glyphs = 0;
-  if (top == 0 || !dict_find(c, top, n, 17, &none, &c->glyphs)) { return false; }
-  c->parts = 0;
-  c->part_of = 0;
-  c->own = own_of(c, top, n);
-  if (dict_find(c, top, n, 1236, &none, &c->parts)) {
-    dict_find(c, top, n, 1237, &none, &c->part_of);
+export fn mythic_cff_init(cff: MythicCff*, data: uint8*, len: int64) -> bool {
+  cff->data = data;
+  cff->len = len;
+
+  if (len < 8 || rd(cff, 0, 1) != 1) {
+    return false;
   }
-  return count_of(c, c->glyphs) > 0;
+
+  var tops: int64 = after(cff, rd(cff, 2, 1));
+  cff->shared = after(cff, after(cff, tops));
+  var count: int64 = 0;
+  var top: int64 = item(cff, tops, 0, &count);
+  var none: int64 = 0;
+  cff->glyphs = 0;
+
+  if (top == 0 || !dict_find(cff, top, count, 17, &none, &cff->glyphs)) {
+    return false;
+  }
+
+  cff->parts = 0;
+  cff->part_of = 0;
+  cff->own = own_of(cff, top, count);
+
+  if (dict_find(cff, top, count, 1236, &none, &cff->parts)) {
+    dict_find(cff, top, count, 1237, &none, &cff->part_of);
+  }
+
+  return count_of(cff, cff->glyphs) > 0;
 }
 
-fn part_of(c: MythicCff*, g: int64) -> int64 {
-  var at: int64 = c->part_of;
-  if (rd(c, at, 1) == 0) { return rd(c, at + 1 + g, 1); }
+fn part_of(cff: MythicCff*, glyph_index: int64) -> int64 {
+  var at: int64 = cff->part_of;
+
+  if (rd(cff, at, 1) == 0) {
+    return rd(cff, at + 1 + glyph_index, 1);
+  }
+
   var lo: int64 = 0;
-  var hi: int64 = rd(c, at + 1, 2) - 1;
+  var hi: int64 = rd(cff, at + 1, 2) - 1;
+
   while (lo < hi) {
     var mid: int64 = (lo + hi + 1) / 2;
-    if (rd(c, at + 3 + mid * 3, 2) <= g) { lo = mid; } else { hi = mid - 1; }
+
+    if (rd(cff, at + 3 + mid * 3, 2) <= glyph_index) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return rd(c, at + 5 + lo * 3, 1);
+
+  return rd(cff, at + 5 + lo * 3, 1);
 }
 
-fn subroutines_for(c: MythicCff*, g: int64) -> int64 {
-  if (c->parts == 0) { return c->own; }
-  var n: int64 = 0;
-  var dict: int64 = item(c, c->parts, part_of(c, g), &n);
-  return if (dict == 0) 0 else own_of(c, dict, n);
+fn subroutines_for(cff: MythicCff*, glyph_index: int64) -> int64 {
+  if (cff->parts == 0) {
+    return cff->own;
+  }
+
+  var count: int64 = 0;
+  var dict: int64 = item(cff, cff->parts, part_of(cff, glyph_index), &count);
+
+  return if (dict == 0) 0 else own_of(cff, dict, count);
 }
 
-fn close(r: Run*) {
-  if (r->open) { mythic_outline_close(r->out); }
-  r->open = false;
+fn close(run: Run*) {
+  if (run->open) {
+    mythic_outline_close(run->out);
+  }
+
+  run->open = false;
 }
 
-fn move(r: Run*, dx: float32, dy: float32) {
-  close(r);
-  r->x = r->x + dx;
-  r->y = r->y + dy;
-  mythic_outline_point(r->out, r->x, r->y, true);
-  r->open = true;
+fn move(run: Run*, dx: float32, dy: float32) {
+  close(run);
+  run->x = run->x + dx;
+  run->y = run->y + dy;
+  mythic_outline_point(run->out, run->x, run->y, true);
+  run->open = true;
 }
 
-fn line(r: Run*, dx: float32, dy: float32) {
-  r->x = r->x + dx;
-  r->y = r->y + dy;
-  mythic_outline_point(r->out, r->x, r->y, true);
+fn line(run: Run*, dx: float32, dy: float32) {
+  run->x = run->x + dx;
+  run->y = run->y + dy;
+  mythic_outline_point(run->out, run->x, run->y, true);
 }
 
 fn curve(
-  r: Run*,
+  run: Run*,
   dx1: float32,
   dy1: float32,
   dx2: float32,
@@ -209,197 +301,307 @@ fn curve(
   dx3: float32,
   dy3: float32
 ) {
-  var p: MythicVec2[4];
-  p[0].x = r->x;
-  p[0].y = r->y;
-  p[1].x = p[0].x + dx1;
-  p[1].y = p[0].y + dy1;
-  p[2].x = p[1].x + dx2;
-  p[2].y = p[1].y + dy2;
-  p[3].x = p[2].x + dx3;
-  p[3].y = p[2].y + dy3;
-  mythic_outline_cubic(r->out, &p[0]);
-  r->x = p[3].x;
-  r->y = p[3].y;
+  var list: MythicVec2[4];
+  list[0].x = run->x;
+  list[0].y = run->y;
+  list[1].x = list[0].x + dx1;
+  list[1].y = list[0].y + dy1;
+  list[2].x = list[1].x + dx2;
+  list[2].y = list[1].y + dy2;
+  list[3].x = list[2].x + dx3;
+  list[3].y = list[2].y + dy3;
+  mythic_outline_cubic(run->out, &list[0]);
+  run->x = list[3].x;
+  run->y = list[3].y;
 }
 
 // lines that go sideways and up in turn
-fn turning_lines(r: Run*, sideways: bool) {
+fn turning_lines(run: Run*, sideways: bool) {
   var side: bool = sideways;
-  for i: int32 in 0..r->n {
-    if (side) { line(r, r->v[i], 0.0); } else { line(r, 0.0, r->v[i]); }
+
+  for i: int32 in 0..run->n {
+    if (side) {
+      line(run, run->v[i], 0.0);
+    } else {
+      line(run, 0.0, run->v[i]);
+    }
+
     side = !side;
   }
 }
 
-fn curves(r: Run*, from: int32, to: int32) {
-  var v: float32* = &r->v[0];
+fn curves(run: Run*, from: int32, to: int32) {
+  var stack: float32* = &run->v[0];
   var i: int32 = from;
+
   while (i + 6 <= to) {
-    curve(r, v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]);
+    curve(run, stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
     i = i + 6;
   }
 }
 
-fn lines(r: Run*, from: int32, to: int32) {
+fn lines(run: Run*, from: int32, to: int32) {
   var i: int32 = from;
+
   while (i + 2 <= to) {
-    line(r, r->v[i], r->v[i + 1]);
+    line(run, run->v[i], run->v[i + 1]);
     i = i + 2;
   }
 }
 
 // curves that start and end along one axis. an odd first number bends the first one
-fn straight_ends(r: Run*, sideways: bool) {
-  var v: float32* = &r->v[0];
-  var i: int32 = r->n % 4 % 2;
-  var bend: float32 = if (i == 1) v[0] else 0.0;
-  while (i + 4 <= r->n) {
-    if (sideways) { curve(r, v[i], bend, v[i + 1], v[i + 2], v[i + 3], 0.0); }
-    else { curve(r, bend, v[i], v[i + 1], v[i + 2], 0.0, v[i + 3]); }
+fn straight_ends(run: Run*, sideways: bool) {
+  var stack: float32* = &run->v[0];
+  var i: int32 = run->n % 4 % 2;
+  var bend: float32 = if (i == 1) stack[0] else 0.0;
+
+  while (i + 4 <= run->n) {
+    if (sideways) {
+      curve(run, stack[i], bend, stack[i + 1], stack[i + 2], stack[i + 3], 0.0);
+    } else {
+      curve(run, bend, stack[i], stack[i + 1], stack[i + 2], 0.0, stack[i + 3]);
+    }
+
     bend = 0.0;
     i = i + 4;
   }
 }
 
 // curves that start along one axis and end along the other, in turn
-fn turning_curves(r: Run*, sideways: bool) {
-  var v: float32* = &r->v[0];
+fn turning_curves(run: Run*, sideways: bool) {
+  var stack: float32* = &run->v[0];
   var side: bool = sideways;
   var i: int32 = 0;
-  while (i + 4 <= r->n) {
-    var bend: float32 = if (r->n - i == 5) v[i + 4] else 0.0;
-    if (side) { curve(r, v[i], 0.0, v[i + 1], v[i + 2], bend, v[i + 3]); }
-    else { curve(r, 0.0, v[i], v[i + 1], v[i + 2], v[i + 3], bend); }
+
+  while (i + 4 <= run->n) {
+    var bend: float32 = if (run->n - i == 5) stack[i + 4] else 0.0;
+
+    if (side) {
+      curve(run, stack[i], 0.0, stack[i + 1], stack[i + 2], bend, stack[i + 3]);
+    } else {
+      curve(run, 0.0, stack[i], stack[i + 1], stack[i + 2], stack[i + 3], bend);
+    }
+
     side = !side;
     i = i + 4;
   }
 }
 
 // two curves drawn flat at small sizes in print. here they are always curves
-fn flex(r: Run*, op: int64) -> bool {
-  var v: float32* = &r->v[0];
+fn flex(run: Run*, op: int64) -> bool {
+  var stack: float32* = &run->v[0];
+
   if (op == 35) {
-    curves(r, 0, 12);
+    curves(run, 0, 12);
   } else if (op == 34) {
-    curve(r, v[0], 0.0, v[1], v[2], v[3], 0.0);
-    curve(r, v[4], 0.0, v[5], -v[2], v[6], 0.0);
+    curve(run, stack[0], 0.0, stack[1], stack[2], stack[3], 0.0);
+    curve(run, stack[4], 0.0, stack[5], -stack[2], stack[6], 0.0);
   } else if (op == 36) {
-    curve(r, v[0], v[1], v[2], v[3], v[4], 0.0);
-    curve(r, v[5], 0.0, v[6], v[7], v[8], -(v[1] + v[3] + v[7]));
+    curve(run, stack[0], stack[1], stack[2], stack[3], stack[4], 0.0);
+    curve(run, stack[5], 0.0, stack[6], stack[7], stack[8], -(stack[1] + stack[3] + stack[7]));
   } else if (op == 37) {
-    var dx: float32 = v[0] + v[2] + v[4] + v[6] + v[8];
-    var dy: float32 = v[1] + v[3] + v[5] + v[7] + v[9];
+    var dx: float32 = stack[0] + stack[2] + stack[4] + stack[6] + stack[8];
+    var dy: float32 = stack[1] + stack[3] + stack[5] + stack[7] + stack[9];
     var flat: bool = mythic_absf(dx) > mythic_absf(dy);
-    curves(r, 0, 6);
-    if (flat) { curve(r, v[6], v[7], v[8], v[9], v[10], -dy); }
-    else { curve(r, v[6], v[7], v[8], v[9], -dx, v[10]); }
+    curves(run, 0, 6);
+
+    if (flat) {
+      curve(run, stack[6], stack[7], stack[8], stack[9], stack[10], -dy);
+    } else {
+      curve(run, stack[6], stack[7], stack[8], stack[9], -dx, stack[10]);
+    }
   } else {
     return false;
   }
+
   return true;
 }
 
-fn draw(r: Run*, op: int64) -> bool {
-  var n: int32 = r->n;
-  var v: float32* = &r->v[0];
+fn draw(run: Run*, op: int64) -> bool {
+  var count: int32 = run->n;
+  var stack: float32* = &run->v[0];
+
   switch (op) {
-    case 4: { if (n > 0) { move(r, 0.0, v[n - 1]); } }
-    case 5: { lines(r, 0, n); }
-    case 6: { turning_lines(r, true); }
-    case 7: { turning_lines(r, false); }
-    case 8: { curves(r, 0, n); }
-    case 21: { if (n > 1) { move(r, v[n - 2], v[n - 1]); } }
-    case 22: { if (n > 0) { move(r, v[n - 1], 0.0); } }
+    case 4: {
+      if (count > 0) {
+        move(run, 0.0, stack[count - 1]);
+      }
+    }
+
+    case 5: {
+      lines(run, 0, count);
+    }
+
+    case 6: {
+      turning_lines(run, true);
+    }
+
+    case 7: {
+      turning_lines(run, false);
+    }
+
+    case 8: {
+      curves(run, 0, count);
+    }
+
+    case 21: {
+      if (count > 1) {
+        move(run, stack[count - 2], stack[count - 1]);
+      }
+    }
+
+    case 22: {
+      if (count > 0) {
+        move(run, stack[count - 1], 0.0);
+      }
+    }
+
     case 24: {
-      if (n < 2) { return false; }
-      curves(r, 0, n - 2);
-      lines(r, n - 2, n);
+      if (count < 2) {
+        return false;
+      }
+
+      curves(run, 0, count - 2);
+      lines(run, count - 2, count);
     }
+
     case 25: {
-      if (n < 6) { return false; }
-      lines(r, 0, n - 6);
-      curves(r, n - 6, n);
+      if (count < 6) {
+        return false;
+      }
+
+      lines(run, 0, count - 6);
+      curves(run, count - 6, count);
     }
-    case 26: { straight_ends(r, false); }
-    case 27: { straight_ends(r, true); }
-    case 30: { turning_curves(r, false); }
-    case 31: { turning_curves(r, true); }
-    default: { return false; }
+
+    case 26: {
+      straight_ends(run, false);
+    }
+
+    case 27: {
+      straight_ends(run, true);
+    }
+
+    case 30: {
+      turning_curves(run, false);
+    }
+
+    case 31: {
+      turning_curves(run, true);
+    }
+
+    default: {
+      return false;
+    }
   }
+
   return true;
 }
 
 // a number in an outline. bytes it takes, 0 when it is an operator
-fn number(c: MythicCff*, at: int64, v: float32*) -> int64 {
-  if (rd(c, at, 1) == 255) {
-    *v = (float32)(int32)rd(c, at + 1, 4) / 65536.0;
+fn number(cff: MythicCff*, at: int64, out_value: float32*) -> int64 {
+  if (rd(cff, at, 1) == 255) {
+    *out_value = (float32)(int32)rd(cff, at + 1, 4) / 65536.0;
+
     return 5;
   }
-  if (rd(c, at, 1) == 29) { return 0; }
+
+  if (rd(cff, at, 1) == 29) {
+    return 0;
+  }
+
   var whole: int64 = 0;
-  var took: int64 = dict_number(c, at, &whole);
-  *v = (float32)whole;
+  var took: int64 = dict_number(cff, at, &whole);
+  *out_value = (float32)whole;
+
   return took;
 }
 
-fn run_shared(r: Run*, list: int64, depth: int32) -> bool {
-  if (r->n < 1 || depth >= DEPTH) { return false; }
-  r->n = r->n - 1;
-  var many: int64 = count_of(r->c, list);
+fn run_shared(reader: Run*, list: int64, depth: int32) -> bool {
+  if (reader->n < 1 || depth >= DEPTH) {
+    return false;
+  }
+
+  reader->n = reader->n - 1;
+  var many: int64 = count_of(reader->c, list);
   var bias: int64 = if (many < 1240) 107 else (if (many < 33900) 1131 else 32768);
   var len: int64 = 0;
-  var at: int64 = item(r->c, list, (int64)r->v[r->n] + bias, &len);
-  return at != 0 && run(r, at, len, depth + 1);
+  var at: int64 = item(reader->c, list, (int64)reader->v[reader->n] + bias, &len);
+
+  return at != 0 && run(reader, at, len, depth + 1);
 }
 
-fn run(r: Run*, from: int64, len: int64, depth: int32) -> bool {
+fn run(reader: Run*, from: int64, len: int64, depth: int32) -> bool {
   var at: int64 = from;
-  while (at < from + len && !r->done) {
-    var v: float32 = 0.0;
-    var took: int64 = number(r->c, at, &v);
+
+  while (at < from + len && !reader->done) {
+    var value: float32 = 0.0;
+    var took: int64 = number(reader->c, at, &value);
+
     if (took > 0) {
-      if (r->n >= STACK) { return false; }
-      r->v[r->n] = v;
-      r->n = r->n + 1;
+      if (reader->n >= STACK) {
+        return false;
+      }
+
+      reader->v[reader->n] = value;
+      reader->n = reader->n + 1;
       at = at + took;
       continue;
     }
-    var op: int64 = rd(r->c, at, 1);
+
+    var op: int64 = rd(reader->c, at, 1);
     at = at + 1;
-    if (op == 11) { return true; }
+
+    if (op == 11) {
+      return true;
+    }
+
     if (op == 10 || op == 29) {
-      if (!run_shared(r, if (op == 10) r->own else r->c->shared, depth)) { return false; }
+      if (!run_shared(reader, if (op == 10) reader->own else reader->c->shared, depth)) {
+        return false;
+      }
+
       continue;
     }
+
     if (op == 14) {
-      r->done = true;
+      reader->done = true;
     } else if (op == 1 || op == 3 || op == 18 || op == 23) {
-      r->stems = r->stems + r->n / 2;
+      reader->stems = reader->stems + reader->n / 2;
     } else if (op == 19 || op == 20) {
-      r->stems = r->stems + r->n / 2;
-      at = at + (int64)(r->stems + 7) / 8;
+      reader->stems = reader->stems + reader->n / 2;
+      at = at + (int64)(reader->stems + 7) / 8;
     } else if (op == 12) {
-      if (!flex(r, rd(r->c, at, 1))) { return false; }
+      if (!flex(reader, rd(reader->c, at, 1))) {
+        return false;
+      }
+
       at = at + 1;
-    } else if (!draw(r, op)) {
+    } else if (!draw(reader, op)) {
       return false;
     }
-    r->n = 0;
+
+    reader->n = 0;
   }
+
   return true;
 }
 
-/// adds the outline of glyph g. false on malformed data
-export fn mythic_cff_outline(c: MythicCff*, g: int32, out: MythicOutline*) -> bool {
+/// adds the outline of glyph_index. false on malformed data
+export fn mythic_cff_outline(cff: MythicCff*, glyph_index: int32, out: MythicOutline*) -> bool {
   var len: int64 = 0;
-  var at: int64 = item(c, c->glyphs, (int64)g, &len);
-  if (at == 0) { return len == 0; }
-  var r: Run;
-  r.c = c;
-  r.out = out;
-  r.own = subroutines_for(c, (int64)g);
-  var ok: bool = run(&r, at, len, 0);
-  close(&r);
+  var at: int64 = item(cff, cff->glyphs, (int64)glyph_index, &len);
+
+  if (at == 0) {
+    return len == 0;
+  }
+
+  var reader: Run;
+  reader.c = cff;
+  reader.out = out;
+  reader.own = subroutines_for(cff, (int64)glyph_index);
+  var ok: bool = run(&reader, at, len, 0);
+  close(&reader);
+
   return ok;
 }

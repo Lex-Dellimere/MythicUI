@@ -36,267 +36,383 @@ struct Best {
   found: bool;
 }
 
-fn paint_graph(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var g: MythicGraph* = (MythicGraph*)data;
-  var st: MythicGraphState* = mythic_graph_state(ui, g->id);
-  g->box = r;
-  mythic_graph_lay_out(ui, p, g, st);
-  mythic_graph_glide(ui, g, st);
-  mythic_graph_grid(ui, p, g);
-  mythic_graph_highlight(p, g);
-  mythic_graph_times(ui, p, g, mythic_graph_ends(g).lo);
-  mythic_graph_header(ui, p, g);
-  for i: int32 in 0..g->n {
+fn paint_graph(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var graph: MythicGraph* = (MythicGraph*)data;
+  var st: MythicGraphState* = mythic_graph_state(ui, graph->id);
+  graph->box = rect;
+  mythic_graph_lay_out(ui, painter, graph, st);
+  mythic_graph_glide(ui, graph, st);
+  mythic_graph_grid(ui, painter, graph);
+  mythic_graph_highlight(painter, graph);
+  mythic_graph_times(ui, painter, graph, mythic_graph_ends(graph).lo);
+  mythic_graph_header(ui, painter, graph);
+
+  for i: int32 in 0..graph->n {
     mythic_graph_draw_line(
-      p,
-      &g->scale,
-      g->cols[i],
-      g->counts[i],
-      WIDTH * p->scale,
-      mythic_roundf(SPILL * p->scale),
-      mythic_graph_color(g, i)
+      painter,
+      &graph->scale,
+      graph->cols[i],
+      graph->counts[i],
+      WIDTH * painter->scale,
+      mythic_roundf(SPILL * painter->scale),
+      mythic_graph_color(graph, i)
     );
   }
-  mythic_graph_marks(ui, p, g);
-  if (g->shown) { mythic_graph_readout(ui, p, g); }
-  mythic_paint_focus_ring(p, r, g->theme->radius.sm, g->theme->colors.focus_ring, g->focus);
-  var moved: bool = !st->drawn || !same(st->plot, g->plot);
-  st->plot = g->plot;
+
+  mythic_graph_marks(ui, painter, graph);
+
+  if (graph->shown) {
+    mythic_graph_readout(ui, painter, graph);
+  }
+
+  mythic_paint_focus_ring(
+    painter,
+    rect,
+    graph->theme->radius.sm,
+    graph->theme->colors.focus_ring,
+    graph->focus
+  );
+  var moved: bool = !st->drawn || !same(st->plot, graph->plot);
+  st->plot = graph->plot;
   st->drawn = true;
+
   // the read-out was found with the plot of the frame before
-  if (moved && mythic_in_rect(r, ui->in.mouse)) { mythic_request_frame_in(ui, 1); }
+  if (moved && mythic_in_rect(rect, ui->in.mouse)) {
+    mythic_request_frame_in(ui, 1);
+  }
 }
 
-fn same(a: MythicRect, b: MythicRect) -> bool {
-  return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+fn same(first: MythicRect, second: MythicRect) -> bool {
+  return first.x == second.x && first.y == second.y && first.w == second.w && first.h == second.h;
 }
 
-fn offer(b: Best*, line: int32, l: MythicGraphLine*, i: int64, far: float64, off: float32) {
-  var nearer: bool = far < b->far - 0.01 || (far < b->far + 0.01 && off < b->off);
-  if (b->found && !nearer) { return; }
-  b->found = true;
-  b->far = far;
-  b->off = off;
-  b->spot.line = line;
-  b->spot.index = i;
-  b->spot.x = mythic_graph_x(l, i);
-  b->spot.y = mythic_graph_y(l, i);
+fn offer(
+  best: Best*,
+  line: int32,
+  graph_line: MythicGraphLine*,
+  sample_index: int64,
+  far: float64,
+  off: float32
+) {
+  var nearer: bool = far < best->far - 0.01 || (far < best->far + 0.01 && off < best->off);
+
+  if (best->found && !nearer) {
+    return;
+  }
+
+  best->found = true;
+  best->far = far;
+  best->off = off;
+  best->spot.line = line;
+  best->spot.index = sample_index;
+  best->spot.x = mythic_graph_x(graph_line, sample_index);
+  best->spot.y = mythic_graph_y(graph_line, sample_index);
 }
 
 // the sample nearest to the pointer. where a column holds many, the one nearest in height, so
 // that pointing at a spike reads the spike
-fn spot_at(g: MythicGraph*, st: MythicGraphState*, at: MythicVec2) -> Best {
-  var b: Best;
+fn spot_at(graph: MythicGraph*, st: MythicGraphState*, at: MythicVec2) -> Best {
+  var best: Best;
   var part: float64 = (at.x - st->plot.x) / st->plot.w;
-  var x: float64 = ((float64)g->view.first + part * (float64)g->view.w) * g->view.size;
+  var across: float64 =
+      ((float64)graph->view.first + part * (float64)graph->view.w) * graph->view.size;
   var tall: float64 = (st->hi - st->lo) / st->plot.h;
   var level: float64 = st->hi - (at.y - st->plot.y) * tall;
-  for i: int32 in 0..g->n {
-    var l: MythicGraphLine* = &g->lines[i];
-    var from: int64 = mythic_graph_at(l, x - g->view.size);
-    var end: int64 = mythic_graph_at(l, x + g->view.size);
+
+  for i: int32 in 0..graph->n {
+    var line: MythicGraphLine* = &graph->lines[i];
+    var from: int64 = mythic_graph_at(line, across - graph->view.size);
+    var end: int64 = mythic_graph_at(line, across + graph->view.size);
     var any: bool = false;
+
     for k: int64 in from..end {
-      var y: float64 = mythic_graph_y(l, k);
-      if (!mythic_graph_valid(y)) { continue; }
+      var down: float64 = mythic_graph_y(line, k);
+
+      if (!mythic_graph_valid(down)) {
+        continue;
+      }
+
       any = true;
-      offer(&b, i, l, k, 0.0, (float32)(mythic_abs64(y - level) / tall));
+      offer(&best, i, line, k, 0.0, (float32)(mythic_abs64(down - level) / tall));
     }
-    if (any) { continue; }
-    var near: int64 = mythic_graph_near(l, x);
-    if (near < 0) { continue; }
-    var far: float64 = mythic_abs64(mythic_graph_x(l, near) - x) / g->view.size;
-    var y: float64 = mythic_graph_y(l, near);
-    offer(&b, i, l, near, far, (float32)(mythic_abs64(y - level) / tall));
+
+    if (any) {
+      continue;
+    }
+
+    var near: int64 = mythic_graph_near(line, across);
+
+    if (near < 0) {
+      continue;
+    }
+
+    var far: float64 = mythic_abs64(mythic_graph_x(line, near) - across) / graph->view.size;
+    var down: float64 = mythic_graph_y(line, near);
+    offer(&best, i, line, near, far, (float32)(mythic_abs64(down - level) / tall));
   }
-  return b;
+
+  return best;
 }
 
-// the sample of any line nearest to x
-fn spot_near(g: MythicGraph*, x: float64) -> Best {
-  var b: Best;
-  for i: int32 in 0..g->n {
-    var l: MythicGraphLine* = &g->lines[i];
-    var near: int64 = mythic_graph_near(l, x);
-    if (near < 0) { continue; }
-    offer(&b, i, l, near, mythic_abs64(mythic_graph_x(l, near) - x) / g->view.size, 0.0);
+// the sample of any line nearest to across
+fn spot_near(graph: MythicGraph*, across: float64) -> Best {
+  var best: Best;
+
+  for i: int32 in 0..graph->n {
+    var line: MythicGraphLine* = &graph->lines[i];
+    var near: int64 = mythic_graph_near(line, across);
+
+    if (near < 0) {
+      continue;
+    }
+
+    offer(
+      &best,
+      i,
+      line,
+      near,
+      mythic_abs64(mythic_graph_x(line, near) - across) / graph->view.size,
+      0.0
+    );
   }
-  return b;
+
+  return best;
 }
 
-// x of the next sample of any line after x, or before it with dir -1. x itself at the ends
-fn next_x(g: MythicGraph*, x: float64, dir: int64) -> float64 {
-  var best: float64 = x;
-  for i: int32 in 0..g->n {
-    var l: MythicGraphLine* = &g->lines[i];
-    var k: int64 = mythic_graph_at(l, x);
-    if (dir < 0) { k = k - 1; }
-    while (k >= 0 && k < l->count) {
-      var here: float64 = mythic_graph_x(l, k);
-      if (here != x && mythic_graph_valid(mythic_graph_y(l, k))) {
-        var first: bool = best == x;
+//  across of the next sample of any line after across, or before it with dir -1. across itself at
+// the ends
+fn next_x(graph: MythicGraph*, across: float64, dir: int64) -> float64 {
+  var best: float64 = across;
+
+  for i: int32 in 0..graph->n {
+    var line: MythicGraphLine* = &graph->lines[i];
+    var k: int64 = mythic_graph_at(line, across);
+
+    if (dir < 0) {
+      k = k - 1;
+    }
+
+    while (k >= 0 && k < line->count) {
+      var here: float64 = mythic_graph_x(line, k);
+
+      if (here != across && mythic_graph_valid(mythic_graph_y(line, k))) {
+        var first: bool = best == across;
         var nearer: bool = if (dir < 0) here > best else here < best;
-        if (first || nearer) { best = here; }
+
+        if (first || nearer) {
+          best = here;
+        }
+
         break;
       }
+
       k = k + dir;
     }
   }
+
   return best;
 }
 
 // a sample may be a px outside, so that the one next to the edge stays when it is reached
-fn on_screen(g: MythicGraph*, x: float64) -> float64 {
-  var from: float64 = (float64)(g->view.first - 1) * g->view.size;
-  var to: float64 = from + (float64)(g->view.w + 2) * g->view.size;
-  if (x < from) { return next_x(g, from, 1); }
-  if (x > to) { return next_x(g, to, -1); }
-  return x;
+fn on_screen(graph: MythicGraph*, across: float64) -> float64 {
+  var from: float64 = (float64)(graph->view.first - 1) * graph->view.size;
+  var to: float64 = from + (float64)(graph->view.w + 2) * graph->view.size;
+
+  if (across < from) {
+    return next_x(graph, from, 1);
+  }
+
+  if (across > to) {
+    return next_x(graph, to, -1);
+  }
+
+  return across;
 }
 
-fn keys(ui: MythicUi*, g: MythicGraph*, st: MythicGraphState*) {
-  var from: float64 = (float64)g->view.first * g->view.size;
-  var wide: float64 = (float64)g->view.w * g->view.size;
-  var x: float64 = if (g->shown) g->spot.x else from + wide * 2.0;
+fn keys(ui: MythicUi*, graph: MythicGraph*, st: MythicGraphState*) {
+  var from: float64 = (float64)graph->view.first * graph->view.size;
+  var wide: float64 = (float64)graph->view.w * graph->view.size;
+  var across: float64 = if (graph->shown) graph->spot.x else from + wide * 2.0;
   var by_key: bool = false;
+
   while (mythic_key_consume(ui, MYTHIC_KEY_LEFT, 0)) {
-    x = next_x(g, x, -1);
+    across = next_x(graph, across, -1);
     by_key = true;
   }
+
   while (mythic_key_consume(ui, MYTHIC_KEY_RIGHT, 0)) {
-    x = next_x(g, x, 1);
+    across = next_x(graph, across, 1);
     by_key = true;
   }
+
   while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_UP, 0)) {
-    x = x - wide * PAGE;
+    across = across - wide * PAGE;
     by_key = true;
   }
+
   while (mythic_key_consume(ui, MYTHIC_KEY_PAGE_DOWN, 0)) {
-    x = x + wide * PAGE;
+    across = across + wide * PAGE;
     by_key = true;
   }
+
   if (mythic_key_consume(ui, MYTHIC_KEY_HOME, 0)) {
-    x = from;
+    across = from;
     by_key = true;
   }
+
   if (mythic_key_consume(ui, MYTHIC_KEY_END, 0)) {
-    x = from + wide;
+    across = from + wide;
     by_key = true;
   }
+
   if (by_key) {
-    var b: Best = spot_near(g, on_screen(g, x));
-    st->by_key = b.found;
-    st->key_x = b.spot.x;
-    show(g, b);
+    var best: Best = spot_near(graph, on_screen(graph, across));
+    st->by_key = best.found;
+    st->key_x = best.spot.x;
+    show(graph, best);
   }
+
   if (st->by_key && mythic_key_consume(ui, MYTHIC_KEY_ESCAPE, -1)) {
     st->by_key = false;
-    g->shown = false;
+    graph->shown = false;
   }
 }
 
-fn show(g: MythicGraph*, b: Best) {
-  g->shown = b.found;
-  g->spot = b.spot;
+fn show(graph: MythicGraph*, best: Best) {
+  graph->shown = best.found;
+  graph->spot = best.spot;
 }
 
-fn mark_near(g: MythicGraph*, st: MythicGraphState*) -> int32 {
+fn mark_near(graph: MythicGraph*, st: MythicGraphState*) -> int32 {
   var best: int32 = -1;
-  var wide: float64 = g->view.size * (float64)g->view.w;
+  var wide: float64 = graph->view.size * (float64)graph->view.w;
   var reach: float64 = MARK_NEAR / st->plot.w * wide;
-  for i: int32 in 0..g->o.mark_count {
-    var far: float64 = mythic_abs64(g->o.marks[i].x - g->spot.x);
-    if (far > reach) { continue; }
+
+  for i: int32 in 0..graph->o.mark_count {
+    var far: float64 = mythic_abs64(graph->o.marks[i].x - graph->spot.x);
+
+    if (far > reach) {
+      continue;
+    }
+
     best = i;
     reach = far;
   }
+
   return best;
 }
 
 // finds the read-out with the plot of the latest paint, which is what the user sees
-fn point(ui: MythicUi*, g: MythicGraph*, st: MythicGraphState*, r: MythicResp) {
-  g->mark = -1;
-  if (!st->drawn) { return; }
-  var w: int32 = mythic_maxi(1, mythic_iround(st->plot.w * ui->scale));
-  g->view = mythic_graph_view(ui, g, st, w);
-  if ((r.hovered && ui->in.moved) || !r.focused) { st->by_key = false; }
-  var at: MythicVec2 = ui->in.mouse;
-  var over: bool = r.hovered && at.x >= st->plot.x && at.x <= st->plot.x + st->plot.w;
-  if (st->by_key) {
-    show(g, spot_near(g, on_screen(g, st->key_x)));
-  } else if (over) {
-    show(g, spot_at(g, st, at));
+fn point(ui: MythicUi*, graph: MythicGraph*, st: MythicGraphState*, response: MythicResp) {
+  graph->mark = -1;
+
+  if (!st->drawn) {
+    return;
   }
-  if (r.focused) { keys(ui, g, st); }
-  if (g->shown) { g->mark = mark_near(g, st); }
+
+  var width: int32 = mythic_maxi(1, mythic_iround(st->plot.w * ui->scale));
+  graph->view = mythic_graph_view(ui, graph, st, width);
+
+  if ((response.hovered && ui->in.moved) || !response.focused) {
+    st->by_key = false;
+  }
+
+  var at: MythicVec2 = ui->in.mouse;
+  var over: bool = response.hovered && at.x >= st->plot.x && at.x <= st->plot.x + st->plot.w;
+
+  if (st->by_key) {
+    show(graph, spot_near(graph, on_screen(graph, st->key_x)));
+  } else if (over) {
+    show(graph, spot_at(graph, st, at));
+  }
+
+  if (response.focused) {
+    keys(ui, graph, st);
+  }
+
+  if (graph->shown) {
+    graph->mark = mark_near(graph, st);
+  }
 }
 
 fn graph_new(
   ui: MythicUi*,
   id: uint64,
   lines: MythicGraphLine*,
-  n: int32,
-  o: MythicGraphOpts
+  line_count: int32,
+  options: MythicGraphOpts
 ) -> MythicGraph* {
-  var g: MythicGraph* = (MythicGraph*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicGraph));
-  g->id = id;
-  g->n = n;
-  g->o = o;
-  g->theme = mythic_theme(ui);
-  g->live = o.seconds > 0.0;
-  g->o.unit = mythic_arena_str(ui->arena, o.unit);
-  g->lines = (MythicGraphLine*)mythic_arena_alloc(ui->arena, (int64)n * sizeof(MythicGraphLine));
-  g->cols = (MythicGraphColumn**)mythic_arena_alloc_zero(ui->arena, (int64)n * 8);
-  g->counts = (int32*)mythic_arena_alloc_zero(ui->arena, (int64)n * 4);
-  for i: int32 in 0..n {
-    g->lines[i] = lines[i];
-    g->lines[i].name = mythic_arena_str(ui->arena, lines[i].name);
+  var graph: MythicGraph* = (MythicGraph*)mythic_arena_alloc_zero(ui->arena, sizeof(MythicGraph));
+  graph->id = id;
+  graph->n = line_count;
+  graph->o = options;
+  graph->theme = mythic_theme(ui);
+  graph->live = options.seconds > 0.0;
+  graph->o.unit = mythic_arena_str(ui->arena, options.unit);
+  graph->lines = (MythicGraphLine*)mythic_arena_alloc(
+    ui->arena,
+    (int64)line_count * sizeof(MythicGraphLine)
+  );
+  graph->cols = (MythicGraphColumn**)mythic_arena_alloc_zero(ui->arena, (int64)line_count * 8);
+  graph->counts = (int32*)mythic_arena_alloc_zero(ui->arena, (int64)line_count * 4);
+
+  for i: int32 in 0..line_count {
+    graph->lines[i] = lines[i];
+    graph->lines[i].name = mythic_arena_str(ui->arena, lines[i].name);
   }
-  var bytes: int64 = (int64)o.mark_count * sizeof(MythicGraphMark);
-  g->o.marks = (MythicGraphMark*)mythic_arena_alloc(ui->arena, bytes);
-  for i: int32 in 0..o.mark_count {
-    g->o.marks[i] = o.marks[i];
-    g->o.marks[i].label = mythic_arena_str(ui->arena, o.marks[i].label);
+
+  var bytes: int64 = (int64)options.mark_count * sizeof(MythicGraphMark);
+  graph->o.marks = (MythicGraphMark*)mythic_arena_alloc(ui->arena, bytes);
+
+  for i: int32 in 0..options.mark_count {
+    graph->o.marks[i] = options.marks[i];
+    graph->o.marks[i].label = mythic_arena_str(ui->arena, options.marks[i].label);
   }
-  return g;
+
+  return graph;
 }
 
-/// n lines over one horizontal axis. The samples stay yours and are read until the frame is drawn
+/// lines over one horizontal axis. The samples stay yours and are read until the frame is drawn
 export fn mythic_graph(
   ui: MythicUi*,
   id_label: string,
   lines: MythicGraphLine*,
-  n: int32,
-  o: MythicGraphOpts
+  line_count: int32,
+  options: MythicGraphOpts
 ) -> MythicGraphEvent {
   var id: uint64 = mythic_id(ui, id_label);
   var box: MythicBox = {
     id: id,
-    width: mythic_graph_size_or(o.width, mythic_grow()),
-    height: mythic_graph_size_or(o.height, mythic_fixed(HEIGHT))
+    width: mythic_graph_size_or(options.width, mythic_grow()),
+    height: mythic_graph_size_or(options.height, mythic_fixed(HEIGHT))
   };
   mythic_box_begin(ui, box);
   mythic_end(ui);
-  var r: MythicResp = mythic_interact(ui, id, 0);
+  var response: MythicResp = mythic_interact(ui, id, 0);
   mythic_focusable(
     ui,
     id,
     MYTHIC_FOCUS_WANTS_ARROWS | MYTHIC_FOCUS_ACTIVATE_ENTER | MYTHIC_FOCUS_ACTIVATE_SPACE
   );
-  var g: MythicGraph* = graph_new(ui, id, lines, n, o);
+  var graph: MythicGraph* = graph_new(ui, id, lines, line_count, options);
   var st: MythicGraphState* = mythic_graph_state(ui, id);
-  mythic_graph_follow(ui, g, st);
-  point(ui, g, st, r);
+  mythic_graph_follow(ui, graph, st);
+  point(ui, graph, st, response);
   var ring: float32 = if (mythic_focus_ring_on(ui, id)) 1.0 else 0.0;
-  var tau: float32 = g->theme->motion.focus_tau;
-  g->focus = mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ring, tau, tau);
-  mythic_node_paint(ui, &paint_graph, (rawptr)g);
-  var e: MythicGraphEvent = { shown: g->shown, line: -1, index: -1, mark: g->mark };
-  if (!g->shown) { return e; }
-  e.clicked = r.clicked;
-  e.line = g->spot.line;
-  e.index = mythic_graph_slot(&g->lines[e.line], g->spot.index);
-  e.x = g->spot.x;
-  e.y = g->spot.y;
-  return e;
+  var tau: float32 = graph->theme->motion.focus_tau;
+  graph->focus = mythic_anim_smooth(ui, id, 2 | MYTHIC_ANIM_COLOR, ring, tau, tau);
+  mythic_node_paint(ui, &paint_graph, (rawptr)graph);
+  var event: MythicGraphEvent = { shown: graph->shown, line: -1, index: -1, mark: graph->mark };
+
+  if (!graph->shown) {
+    return event;
+  }
+
+  event.clicked = response.clicked;
+  event.line = graph->spot.line;
+  event.index = mythic_graph_slot(&graph->lines[event.line], graph->spot.index);
+  event.x = graph->spot.x;
+  event.y = graph->spot.y;
+
+  return event;
 }

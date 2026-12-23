@@ -8,173 +8,274 @@ import "mythic_x11_clipboard";
 const VERSION: int64 = 5;
 const ATOM: int64 = 4;
 
-export fn mythic_x11_drop_init(x: MythicX11*) {
-  var d: MythicX11Drag* = &x->drag;
-  d->a_enter = mythic_x11_intern_atom(x, "XdndEnter", false);
-  d->a_position = mythic_x11_intern_atom(x, "XdndPosition", false);
-  d->a_status = mythic_x11_intern_atom(x, "XdndStatus", false);
-  d->a_leave = mythic_x11_intern_atom(x, "XdndLeave", false);
-  d->a_drop = mythic_x11_intern_atom(x, "XdndDrop", false);
-  d->a_finished = mythic_x11_intern_atom(x, "XdndFinished", false);
-  d->a_selection = mythic_x11_intern_atom(x, "XdndSelection", false);
-  d->a_copy = mythic_x11_intern_atom(x, "XdndActionCopy", false);
-  d->a_types = mythic_x11_intern_atom(x, "XdndTypeList", false);
-  d->a_files = mythic_x11_intern_atom(x, "text/uri-list", false);
+export fn mythic_x11_drop_init(x11: MythicX11*) {
+  var drag: MythicX11Drag* = &x11->drag;
+  drag->a_enter = mythic_x11_intern_atom(x11, "XdndEnter", false);
+  drag->a_position = mythic_x11_intern_atom(x11, "XdndPosition", false);
+  drag->a_status = mythic_x11_intern_atom(x11, "XdndStatus", false);
+  drag->a_leave = mythic_x11_intern_atom(x11, "XdndLeave", false);
+  drag->a_drop = mythic_x11_intern_atom(x11, "XdndDrop", false);
+  drag->a_finished = mythic_x11_intern_atom(x11, "XdndFinished", false);
+  drag->a_selection = mythic_x11_intern_atom(x11, "XdndSelection", false);
+  drag->a_copy = mythic_x11_intern_atom(x11, "XdndActionCopy", false);
+  drag->a_types = mythic_x11_intern_atom(x11, "XdndTypeList", false);
+  drag->a_files = mythic_x11_intern_atom(x11, "text/uri-list", false);
 }
 
 /// tells other programs that this window takes drops
-export fn mythic_x11_drop_announce(x: MythicX11*) {
-  var v: uint8[4];
-  mythic_x11_wr32(&v[0], 0, VERSION);
-  mythic_x11_change_property(x, mythic_x11_intern_atom(x, "XdndAware", false), ATOM, 32, &v[0], 4);
+export fn mythic_x11_drop_announce(x11: MythicX11*) {
+  var version: uint8[4];
+  mythic_x11_wr32(&version[0], 0, VERSION);
+  mythic_x11_change_property(
+    x11,
+    mythic_x11_intern_atom(x11, "XdndAware", false),
+    ATOM,
+    32,
+    &version[0],
+    4
+  );
 }
 
-fn push(x: MythicX11*, kind: int32) {
-  var ev: MythicEvent = { kind: kind, x: x->drag.x, y: x->drag.y };
-  mythic_x11_push_ev(x, ev);
+fn push(x11: MythicX11*, kind: int32) {
+  var ev: MythicEvent = { kind: kind, x: x11->drag.x, y: x11->drag.y };
+  mythic_x11_push_ev(x11, ev);
 }
 
-fn offers_files(x: MythicX11*, e: uint8*) -> bool {
-  for i: int64 in 0..3 { if (mythic_x11_rd32(e, 20 + i * 4) == x->drag.a_files) { return true; } }
-  if ((mythic_x11_rd32(e, 16) & 1) == 0) { return false; }
-  var list: MythicBytes;
-  var kind: int64 = 0;
-  if (!mythic_x11_read_property_of(x, x->drag.source, x->drag.a_types, &list, &kind)) {
+fn offers_files(x11: MythicX11*, event: uint8*) -> bool {
+  for i: int64 in 0..3 {
+    if (mythic_x11_rd32(event, 20 + i * 4) == x11->drag.a_files) {
+      return true;
+    }
+  }
+
+  if ((mythic_x11_rd32(event, 16) & 1) == 0) {
     return false;
   }
-  var found: bool = false;
-  for i: int64 in 0..list.len / 4 {
-    if (mythic_x11_rd32(list.data, i * 4) == x->drag.a_files) { found = true; }
+
+  var list: MythicBytes;
+  var kind: int64 = 0;
+
+  if (!mythic_x11_read_property_of(x11, x11->drag.source, x11->drag.a_types, &list, &kind)) {
+    return false;
   }
+
+  var found: bool = false;
+
+  for i: int64 in 0..list.len / 4 {
+    if (mythic_x11_rd32(list.data, i * 4) == x11->drag.a_files) {
+      found = true;
+    }
+  }
+
   free(list.data);
+
   return found;
 }
 
 // XdndStatus and XdndFinished: our window, whether we take it, and the action
-fn answer(x: MythicX11*, kind: int64, take: bool) {
-  var r: uint8[44];
-  mythic_x11_zero(&r[0], 44);
-  mythic_x11_wr8(&r[0], 0, 25);              // SendEvent
-  mythic_x11_wr16(&r[0], 2, 11);
-  mythic_x11_wr32(&r[0], 4, x->drag.source);
-  mythic_x11_wr8(&r[0], 12, 33);             // ClientMessage
-  mythic_x11_wr8(&r[0], 13, 32);
-  mythic_x11_wr32(&r[0], 16, x->drag.source);
-  mythic_x11_wr32(&r[0], 20, kind);
-  mythic_x11_wr32(&r[0], 24, x->win);
+fn answer(x11: MythicX11*, kind: int64, take: bool) {
+  var request: uint8[44];
+  mythic_x11_zero(&request[0], 44);
+  mythic_x11_wr8(&request[0], 0, 25);              // SendEvent
+  mythic_x11_wr16(&request[0], 2, 11);
+  mythic_x11_wr32(&request[0], 4, x11->drag.source);
+  mythic_x11_wr8(&request[0], 12, 33);             // ClientMessage
+  mythic_x11_wr8(&request[0], 13, 32);
+  mythic_x11_wr32(&request[0], 16, x11->drag.source);
+  mythic_x11_wr32(&request[0], 20, kind);
+  mythic_x11_wr32(&request[0], 24, x11->win);
+
   if (take) {
-    mythic_x11_wr32(&r[0], 28, 1);
+    mythic_x11_wr32(&request[0], 28, 1);
     var action: int64 = 32;
-    if (kind == x->drag.a_status) { action = 40; }
-    mythic_x11_wr32(&r[0], action, x->drag.a_copy);
+
+    if (kind == x11->drag.a_status) {
+      action = 40;
+    }
+
+    mythic_x11_wr32(&request[0], action, x11->drag.a_copy);
   }
-  mythic_x11_send_req(x, &r[0], 44);
+
+  mythic_x11_send_req(x11, &request[0], 44);
 }
 
-fn move_to(x: MythicX11*, root: int64) {
-  var r: uint8[16];
-  mythic_x11_wr8(&r[0], 0, 40);              // TranslateCoordinates
-  mythic_x11_wr8(&r[0], 1, 0);
-  mythic_x11_wr16(&r[0], 2, 4);
-  mythic_x11_wr32(&r[0], 4, x->root);
-  mythic_x11_wr32(&r[0], 8, x->win);
-  mythic_x11_wr16(&r[0], 12, root >> 16);
-  mythic_x11_wr16(&r[0], 14, root & 0xFFFF);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 16));
-  if (p == 0) { return; }
-  x->drag.x = (float32)mythic_x11_rds16(p, 12);
-  x->drag.y = (float32)mythic_x11_rds16(p, 14);
-  free(p);
+fn move_to(x11: MythicX11*, root: int64) {
+  var request: uint8[16];
+  mythic_x11_wr8(&request[0], 0, 40);              // TranslateCoordinates
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 4);
+  mythic_x11_wr32(&request[0], 4, x11->root);
+  mythic_x11_wr32(&request[0], 8, x11->win);
+  mythic_x11_wr16(&request[0], 12, root >> 16);
+  mythic_x11_wr16(&request[0], 14, root & 0xFFFF);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 16));
+
+  if (reply == 0) {
+    return;
+  }
+
+  x11->drag.x = (float32)mythic_x11_rds16(reply, 12);
+  x11->drag.y = (float32)mythic_x11_rds16(reply, 14);
+  free(reply);
 }
 
-fn hex(c: uint8) -> int32 {
-  if (c >= 48 && c <= 57) { return (int32)c - 48; }
-  if (c >= 65 && c <= 70) { return (int32)c - 55; }
-  if (c >= 97 && c <= 102) { return (int32)c - 87; }
+fn hex(digit_code: uint8) -> int32 {
+  if (digit_code >= 48 && digit_code <= 57) {
+    return (int32)digit_code - 48;
+  }
+
+  if (digit_code >= 65 && digit_code <= 70) {
+    return (int32)digit_code - 55;
+  }
+
+  if (digit_code >= 97 && digit_code <= 102) {
+    return (int32)digit_code - 87;
+  }
+
   return -1;
 }
 
-fn starts_with(s: uint8*, n: int64, want: string) -> bool {
-  if (n < want.length) { return false; }
-  for i: int64 in 0..want.length { if (s[i] != want.chars[i]) { return false; } }
+fn starts_with(bytes: uint8*, byte_count: int64, want: string) -> bool {
+  if (byte_count < want.length) {
+    return false;
+  }
+
+  for i: int64 in 0..want.length {
+    if (bytes[i] != want.chars[i]) {
+      return false;
+    }
+  }
+
   return true;
 }
 
 // decodes one file: URI in place, 0 for anything else. the host part is skipped
-fn path_of(s: uint8*, n: int64, out: uint8*) -> int64 {
-  if (!starts_with(s, n, "file:/")) { return 0; }
-  var i: int64 = 5;
-  if (starts_with(s, n, "file://")) {
-    i = 7;
-    while (i < n && s[i] != 47) { i = i + 1; }
+fn path_of(bytes: uint8*, byte_count: int64, out: uint8*) -> int64 {
+  if (!starts_with(bytes, byte_count, "file:/")) {
+    return 0;
   }
-  var o: int64 = 0;
-  while (i < n) {
-    var c: uint8 = s[i];
-    if (c == 37 && i + 2 < n && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
-      c = (uint8)(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+
+  var i: int64 = 5;
+
+  if (starts_with(bytes, byte_count, "file://")) {
+    i = 7;
+
+    while (i < byte_count && bytes[i] != 47) {
+      i = i + 1;
+    }
+  }
+
+  var written: int64 = 0;
+
+  while (i < byte_count) {
+    var letter: uint8 = bytes[i];
+
+    if (letter == 37 && i + 2 < byte_count && hex(bytes[i + 1]) >= 0 && hex(bytes[i + 2]) >= 0) {
+      letter = (uint8)(hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]));
       i = i + 2;
     }
-    out[o] = c;
-    o = o + 1;
+
+    out[written] = letter;
+    written = written + 1;
     i = i + 1;
   }
-  return o;
+
+  return written;
 }
 
 /// turns a text/uri-list into paths, each ended by a zero byte, in place
-export fn mythic_x11_drop_paths_from_uris(b: MythicBytes*) {
+export fn mythic_x11_drop_paths_from_uris(bytes: MythicBytes*) {
   var at: int64 = 0;
-  var o: int64 = 0;
-  while (at < b->len) {
+  var written: int64 = 0;
+
+  while (at < bytes->len) {
     var end: int64 = at;
-    while (end < b->len && b->data[end] != 13 && b->data[end] != 10) { end = end + 1; }
-    var n: int64 = path_of(b->data + at, end - at, b->data + o);
-    if (n > 0) {
-      o = o + n;
-      b->data[o] = 0;
-      o = o + 1;
+
+    while (end < bytes->len && bytes->data[end] != 13 && bytes->data[end] != 10) {
+      end = end + 1;
     }
+
+    var added: int64 = path_of(bytes->data + at, end - at, bytes->data + written);
+
+    if (added > 0) {
+      written = written + added;
+      bytes->data[written] = 0;
+      written = written + 1;
+    }
+
     at = end + 1;
   }
-  b->len = o;
+
+  bytes->len = written;
 }
 
-fn receive(x: MythicX11*, time: int64) {
+fn receive(x11: MythicX11*, time: int64) {
   var list: MythicBytes;
-  var got: bool = mythic_x11_clip_fetch(x, x->drag.a_selection, x->drag.a_files, time, &list) == 1;
+  var got: bool = mythic_x11_clip_fetch(
+    x11,
+    x11->drag.a_selection,
+    x11->drag.a_files,
+    time,
+    &list
+  ) == 1;
+
   if (got) {
     mythic_x11_drop_paths_from_uris(&list);
-    if (x->drag.paths.data != 0) { free(x->drag.paths.data); }
-    x->drag.paths = list;
-    push(x, MYTHIC_EV_DROP);
+
+    if (x11->drag.paths.data != 0) {
+      free(x11->drag.paths.data);
+    }
+
+    x11->drag.paths = list;
+    push(x11, MYTHIC_EV_DROP);
   } else {
-    push(x, MYTHIC_EV_DROP_LEAVE);
+    push(x11, MYTHIC_EV_DROP_LEAVE);
   }
-  answer(x, x->drag.a_finished, got);
+
+  answer(x11, x11->drag.a_finished, got);
 }
 
-/// true when e, a ClientMessage, belongs to a drag
-export fn mythic_x11_drop_client_message(x: MythicX11*, e: uint8*) -> bool {
-  var d: MythicX11Drag* = &x->drag;
-  var kind: int64 = mythic_x11_rd32(e, 8);
-  var source: int64 = mythic_x11_rd32(e, 12);
-  if (kind == d->a_enter) {
-    d->source = source;
-    d->files = offers_files(x, e);
+/// true when event, a ClientMessage, belongs to a drag
+export fn mythic_x11_drop_client_message(x11: MythicX11*, event: uint8*) -> bool {
+  var drag: MythicX11Drag* = &x11->drag;
+  var kind: int64 = mythic_x11_rd32(event, 8);
+  var source: int64 = mythic_x11_rd32(event, 12);
+
+  if (kind == drag->a_enter) {
+    drag->source = source;
+    drag->files = offers_files(x11, event);
+
     return true;
   }
-  if (kind != d->a_position && kind != d->a_leave && kind != d->a_drop) { return false; }
-  if (source != d->source) { return true; }
-  if (kind == d->a_position) {
-    move_to(x, mythic_x11_rd32(e, 20));
-    if (d->files) { push(x, MYTHIC_EV_DROP_MOVE); }
-    answer(x, d->a_status, d->files);
+
+  if (kind != drag->a_position && kind != drag->a_leave && kind != drag->a_drop) {
+    return false;
+  }
+
+  if (source != drag->source) {
     return true;
   }
-  if (kind == d->a_drop && d->files) { receive(x, mythic_x11_rd32(e, 20)); }
-  else if (d->files) { push(x, MYTHIC_EV_DROP_LEAVE); }
-  d->source = 0;
-  d->files = false;
+
+  if (kind == drag->a_position) {
+    move_to(x11, mythic_x11_rd32(event, 20));
+
+    if (drag->files) {
+      push(x11, MYTHIC_EV_DROP_MOVE);
+    }
+
+    answer(x11, drag->a_status, drag->files);
+
+    return true;
+  }
+
+  if (kind == drag->a_drop && drag->files) {
+    receive(x11, mythic_x11_rd32(event, 20));
+  } else if (drag->files) {
+    push(x11, MYTHIC_EV_DROP_LEAVE);
+  }
+
+  drag->source = 0;
+  drag->files = false;
+
   return true;
 }

@@ -13,63 +13,93 @@ export struct MythicCell {
   span: int32;      // places the letter is centered in, 0 counts as 1
 }
 
-fn is_blank(cell: MythicCell*) -> bool { return cell->code == 0 || cell->code == 32; }
+fn is_blank(cell: MythicCell*) -> bool {
+  return cell->code == 0 || cell->code == 32;
+}
 
 // from the left of its places to where the letter starts, in device px
-fn letter_inset(t: MythicTtf*, glyph: int32, size: float32, room: float32) -> float32 {
-  var advance: float32 = (float32)mythic_ttf_advance(t, glyph) * size / (float32)t->upem;
+fn letter_inset(face: MythicTtf*, glyph: int32, size: float32, room: float32) -> float32 {
+  var advance: float32 = (float32)mythic_ttf_advance(face, glyph) * size / (float32)face->upem;
+
   // a mark reaches back over the letter before it
-  if (advance == 0.0) { return room; }
+  if (advance == 0.0) {
+    return room;
+  }
+
   return (room - advance) / 2.0;
 }
 
 /// one line box with its top at pos, in logical px, and a place each width px. a mark that takes no
 /// room lands over its place, so draw marks with a second call
 export fn mythic_paint_cells(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   pos: MythicVec2,
   cells: MythicCell*,
-  n: int32,
+  cell_count: int32,
   width: float32,
   style: MythicTextStyle
 ) {
-  if (p->fonts == 0) { return; }
-  var spec: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
-  var base: float32 = mythic_paint_line_baseline(p, style, pos.y);
-  var first: int32 = (int32)p->dl->glyphs.len;
+  if (painter->fonts == 0) {
+    return;
+  }
+
+  var spec: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
+  var base: float32 = mythic_paint_line_baseline(painter, style, pos.y);
+  var first: int32 = (int32)painter->dl->glyphs.len;
   var color: uint32 = 0;
-  for i: int32 in 0..n {
+
+  for i: int32 in 0..cell_count {
     var cell: MythicCell* = &cells[i];
-    if (is_blank(cell)) { continue; }
-    var font: int32 = if (cell->font < 0) style.font else cell->font;
-    var t: MythicTtf* = mythic_fonts_ttf(p->fonts, font);
-    var glyph: int32 = mythic_ttf_glyph_index(t, cell->code);
-    if (glyph == 0) {
-      font = mythic_fonts_pick(p->fonts, font, cell->code);
-      t = mythic_fonts_ttf(p->fonts, font);
-      glyph = mythic_ttf_glyph_index(t, cell->code);
+
+    if (is_blank(cell)) {
+      continue;
     }
+
+    var font: int32 = if (cell->font < 0) style.font else cell->font;
+    var face: MythicTtf* = mythic_fonts_ttf(painter->fonts, font);
+    var glyph: int32 = mythic_ttf_glyph_index(face, cell->code);
+
+    if (glyph == 0) {
+      font = mythic_fonts_pick(painter->fonts, font, cell->code);
+      face = mythic_fonts_ttf(painter->fonts, font);
+      glyph = mythic_ttf_glyph_index(face, cell->code);
+    }
+
     if (font != spec.font || cell->color != color) {
-      emit(p, first, spec, style, color);
-      first = (int32)p->dl->glyphs.len;
+      emit(painter, first, spec, style, color);
+      first = (int32)painter->dl->glyphs.len;
       spec.font = font;
       color = cell->color;
     }
-    var room: float32 = (float32)mythic_maxi(1, cell->span) * width * p->scale;
+
+    var room: float32 = (float32)mythic_maxi(1, cell->span) * width * painter->scale;
     var at: MythicGlyphPos = { glyph: glyph, y: base };
-    at.x = (pos.x + (float32)i * width) * p->scale + letter_inset(t, glyph, spec.size_px, room);
-    mythic_vec_push<MythicGlyphPos>(&p->dl->glyphs, at);
+    at.x = (pos.x + (float32)i * width) * painter->scale + letter_inset(
+      face,
+      glyph,
+      spec.size_px,
+      room
+    );
+    mythic_vec_push<MythicGlyphPos>(&painter->dl->glyphs, at);
   }
-  emit(p, first, spec, style, color);
+
+  emit(painter, first, spec, style, color);
 }
 
 fn emit(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   first: int32,
   spec: MythicTextSpec,
   style: MythicTextStyle,
   color: uint32
 ) {
   var darken: bool = mythic_paint_darkens(style, color);
-  mythic_text_emit_pushed(p->dl, p->fonts, first, spec, mythic_paint_color(p, color), darken);
+  mythic_text_emit_pushed(
+    painter->dl,
+    painter->fonts,
+    first,
+    spec,
+    mythic_paint_color(painter, color),
+    darken
+  );
 }

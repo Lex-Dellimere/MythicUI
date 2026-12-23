@@ -14,142 +14,212 @@ const PLAIN_DPI: float32 = 110.0;
 
 // a television or projector gives the shape of its picture as if it were its size
 fn only_shape(mm_w: int64, mm_h: int64) -> bool {
-  if (mm_w == 160) { return mm_h == 90 || mm_h == 100; }
+  if (mm_w == 160) {
+    return mm_h == 90 || mm_h == 100;
+  }
+
   return mm_w == 16 && (mm_h == 9 || mm_h == 10);
 }
 
 /// 1 to 3 in quarters, 1 for a monitor that does not know its size
-export fn mythic_x11_mon_scale_for(w: int64, h: int64, mm_w: int64, mm_h: int64) -> float32 {
-  if (mm_w <= 0 || mm_h <= 0 || only_shape(mm_w, mm_h)) { return 1.0; }
-  var dpi: float32 = (float32)(w + h) * 25.4 / (float32)(mm_w + mm_h);
+export fn mythic_x11_mon_scale_for(
+  pixel_width: int64,
+  pixel_height: int64,
+  mm_w: int64,
+  mm_h: int64
+) -> float32 {
+  if (mm_w <= 0 || mm_h <= 0 || only_shape(mm_w, mm_h)) {
+    return 1.0;
+  }
+
+  var dpi: float32 = (float32)(pixel_width + pixel_height) * 25.4 / (float32)(mm_w + mm_h);
+
   return mythic_clampf(mythic_roundf(dpi / PLAIN_DPI * 4.0) / 4.0, 1.0, 3.0);
 }
 
 /// takes the monitors out of an RRGetMonitors reply
-export fn mythic_x11_mon_read_list(m: MythicX11Monitors*, p: uint8*) {
-  m->n = 0;
+export fn mythic_x11_mon_read_list(monitors: MythicX11Monitors*, reply: uint8*) {
+  monitors->n = 0;
   var at: int64 = 32;
-  for i: int64 in 0..mythic_x11_rd32(p, 12) {
-    if (i == MOST) { return; }
-    var o: MythicX11Monitor* = &m->list[i];
-    o->x = mythic_x11_rds16(p, at + 8);
-    o->y = mythic_x11_rds16(p, at + 10);
-    o->w = mythic_x11_rd16(p, at + 12);
-    o->h = mythic_x11_rd16(p, at + 14);
-    var mm_w: int64 = mythic_x11_rd32(p, at + 16);
-    var mm_h: int64 = mythic_x11_rd32(p, at + 20);
-    o->scale = mythic_x11_mon_scale_for(o->w, o->h, mm_w, mm_h);
-    m->n = m->n + 1;
-    at = at + 24 + mythic_x11_rd16(p, at + 6) * 4;
+
+  for i: int64 in 0..mythic_x11_rd32(reply, 12) {
+    if (i == MOST) {
+      return;
+    }
+
+    var monitor: MythicX11Monitor* = &monitors->list[i];
+    monitor->x = mythic_x11_rds16(reply, at + 8);
+    monitor->y = mythic_x11_rds16(reply, at + 10);
+    monitor->w = mythic_x11_rd16(reply, at + 12);
+    monitor->h = mythic_x11_rd16(reply, at + 14);
+    var mm_w: int64 = mythic_x11_rd32(reply, at + 16);
+    var mm_h: int64 = mythic_x11_rd32(reply, at + 20);
+    monitor->scale = mythic_x11_mon_scale_for(monitor->w, monitor->h, mm_w, mm_h);
+    monitors->n = monitors->n + 1;
+    at = at + 24 + mythic_x11_rd16(reply, at + 6) * 4;
   }
 }
 
-fn load(x: MythicX11*) {
-  var r: uint8[12];
-  mythic_x11_zero(&r[0], 12);
-  mythic_x11_wr8(&r[0], 0, x->monitors.major);
-  mythic_x11_wr8(&r[0], 1, GET_MONITORS);
-  mythic_x11_wr16(&r[0], 2, 3);
-  mythic_x11_wr32(&r[0], 4, x->root);
-  mythic_x11_wr8(&r[0], 8, 1);             // only those that are on
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 12));
-  if (p == 0) { return; }
-  mythic_x11_mon_read_list(&x->monitors, p);
-  free(p);
+fn load(x11: MythicX11*) {
+  var request: uint8[12];
+  mythic_x11_zero(&request[0], 12);
+  mythic_x11_wr8(&request[0], 0, x11->monitors.major);
+  mythic_x11_wr8(&request[0], 1, GET_MONITORS);
+  mythic_x11_wr16(&request[0], 2, 3);
+  mythic_x11_wr32(&request[0], 4, x11->root);
+  mythic_x11_wr8(&request[0], 8, 1);             // only those that are on
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 12));
+
+  if (reply == 0) {
+    return;
+  }
+
+  mythic_x11_mon_read_list(&x11->monitors, reply);
+  free(reply);
 }
 
-export fn mythic_x11_mon_init(x: MythicX11*) {
-  var m: MythicX11Monitors* = &x->monitors;
+export fn mythic_x11_mon_init(x11: MythicX11*) {
+  var monitors: MythicX11Monitors* = &x11->monitors;
   var first: int64 = 0;
-  m->major = mythic_x11_query_extension(x, "RANDR", &first);
-  if (m->major == 0) { return; }
-  var r: uint8[12];
-  mythic_x11_wr8(&r[0], 0, m->major);
-  mythic_x11_wr8(&r[0], 1, QUERY_VERSION);
-  mythic_x11_wr16(&r[0], 2, 3);
-  mythic_x11_wr32(&r[0], 4, 1);
-  mythic_x11_wr32(&r[0], 8, 5);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 12));
+  monitors->major = mythic_x11_query_extension(x11, "RANDR", &first);
+
+  if (monitors->major == 0) {
+    return;
+  }
+
+  var request: uint8[12];
+  mythic_x11_wr8(&request[0], 0, monitors->major);
+  mythic_x11_wr8(&request[0], 1, QUERY_VERSION);
+  mythic_x11_wr16(&request[0], 2, 3);
+  mythic_x11_wr32(&request[0], 4, 1);
+  mythic_x11_wr32(&request[0], 8, 5);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 12));
+
   // the list of monitors came with 1.5
-  if (p == 0 || (mythic_x11_rd32(p, 8) == 1 && mythic_x11_rd32(p, 12) < 5)) { m->major = 0; }
-  if (p != 0) { free(p); }
-  if (m->major == 0) { return; }
+  if (reply == 0 || (mythic_x11_rd32(reply, 8) == 1 && mythic_x11_rd32(reply, 12) < 5)) {
+    monitors->major = 0;
+  }
+
+  if (reply != 0) {
+    free(reply);
+  }
+
+  if (monitors->major == 0) {
+    return;
+  }
+
   // the root is told of every change of the monitors, also of one RandR sends no event for
-  mythic_x11_select_events(x, x->root, STRUCTURE_EVENTS);
-  load(x);
+  mythic_x11_select_events(x11, x11->root, STRUCTURE_EVENTS);
+  load(x11);
 }
 
-fn overlap(a: int64, a_len: int64, b: int64, b_len: int64) -> int64 {
-  var from: int64 = if (a > b) a else b;
-  var to: int64 = if (a + a_len < b + b_len) a + a_len else b + b_len;
+fn overlap(first: int64, a_len: int64, second_value: int64, b_len: int64) -> int64 {
+  var from: int64 = if (first > second_value) first else second_value;
+  var to: int64 = if (first + a_len < second_value + b_len) first + a_len else second_value + b_len;
+
   return if (to > from) to - from else 0;
 }
 
 /// the monitor with the largest part of this rect in root px, or -1
 export fn mythic_x11_mon_holding(
-  m: MythicX11Monitors*,
-  x: int64,
-  y: int64,
-  w: int64,
-  h: int64
+  monitors: MythicX11Monitors*,
+  pixel_column: int64,
+  pixel_row: int64,
+  pixel_width: int64,
+  pixel_height: int64
 ) -> int32 {
   var best: int32 = -1;
   var most: int64 = 0;
-  for i: int32 in 0..m->n {
-    var o: MythicX11Monitor* = &m->list[i];
-    var area: int64 = overlap(x, w, o->x, o->w) * overlap(y, h, o->y, o->h);
+
+  for i: int32 in 0..monitors->n {
+    var monitor: MythicX11Monitor* = &monitors->list[i];
+    var area: int64 = overlap(
+      pixel_column,
+      pixel_width,
+      monitor->x,
+      monitor->w
+    ) * overlap(pixel_row, pixel_height, monitor->y, monitor->h);
+
     if (area > most) {
       most = area;
       best = i;
     }
   }
+
   return best;
 }
 
-fn all_alike(m: MythicX11Monitors*) -> bool {
-  for i: int32 in 1..m->n { if (m->list[i].scale != m->list[0].scale) { return false; } }
+fn all_alike(monitors: MythicX11Monitors*) -> bool {
+  for i: int32 in 1..monitors->n {
+    if (monitors->list[i].scale != monitors->list[0].scale) {
+      return false;
+    }
+  }
+
   return true;
 }
 
 // where the pointer is, as a rect of one px
-fn at_pointer(x: MythicX11*) -> int32 {
-  var r: uint8[8];
-  mythic_x11_wr8(&r[0], 0, 38);            // QueryPointer
-  mythic_x11_wr8(&r[0], 1, 0);
-  mythic_x11_wr16(&r[0], 2, 2);
-  mythic_x11_wr32(&r[0], 4, x->root);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 8));
-  if (p == 0) { return -1; }
-  var at_x: int64 = mythic_x11_rds16(p, 16);
-  var at_y: int64 = mythic_x11_rds16(p, 18);
-  var on: int32 = mythic_x11_mon_holding(&x->monitors, at_x, at_y, 1, 1);
-  free(p);
+fn at_pointer(x11: MythicX11*) -> int32 {
+  var request: uint8[8];
+  mythic_x11_wr8(&request[0], 0, 38);            // QueryPointer
+  mythic_x11_wr8(&request[0], 1, 0);
+  mythic_x11_wr16(&request[0], 2, 2);
+  mythic_x11_wr32(&request[0], 4, x11->root);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 8));
+
+  if (reply == 0) {
+    return -1;
+  }
+
+  var at_x: int64 = mythic_x11_rds16(reply, 16);
+  var at_y: int64 = mythic_x11_rds16(reply, 18);
+  var on: int32 = mythic_x11_mon_holding(&x11->monitors, at_x, at_y, 1, 1);
+  free(reply);
+
   return on;
 }
 
-fn at_window(x: MythicX11*) -> int32 {
-  var r: uint8[16];
-  mythic_x11_zero(&r[0], 16);
-  mythic_x11_wr8(&r[0], 0, 40);            // TranslateCoordinates
-  mythic_x11_wr16(&r[0], 2, 4);
-  mythic_x11_wr32(&r[0], 4, x->win);
-  mythic_x11_wr32(&r[0], 8, x->root);
-  var p: uint8* = mythic_x11_wait_reply(x, mythic_x11_send_req(x, &r[0], 16));
-  if (p == 0) { return -1; }
-  var left: int64 = mythic_x11_rds16(p, 12);
-  var top: int64 = mythic_x11_rds16(p, 14);
-  free(p);
-  return mythic_x11_mon_holding(&x->monitors, left, top, (int64)x->win_w, (int64)x->win_h);
+fn at_window(x11: MythicX11*) -> int32 {
+  var request: uint8[16];
+  mythic_x11_zero(&request[0], 16);
+  mythic_x11_wr8(&request[0], 0, 40);            // TranslateCoordinates
+  mythic_x11_wr16(&request[0], 2, 4);
+  mythic_x11_wr32(&request[0], 4, x11->win);
+  mythic_x11_wr32(&request[0], 8, x11->root);
+  var reply: uint8* = mythic_x11_wait_reply(x11, mythic_x11_send_req(x11, &request[0], 16));
+
+  if (reply == 0) {
+    return -1;
+  }
+
+  var left: int64 = mythic_x11_rds16(reply, 12);
+  var top: int64 = mythic_x11_rds16(reply, 14);
+  free(reply);
+
+  return mythic_x11_mon_holding(&x11->monitors, left, top, (int64)x11->win_w, (int64)x11->win_h);
 }
 
 /// the scale of the window's monitor, or before it opens of the pointer's, where window managers
 /// put new windows. 0 when it is on none
-export fn mythic_x11_mon_scale_here(x: MythicX11*) -> float32 {
-  var m: MythicX11Monitors* = &x->monitors;
-  if (m->changed) { load(x); }
-  m->changed = false;
-  if (m->n == 0) { return 0.0; }
-  if (all_alike(m)) { return m->list[0].scale; }
-  var on: int32 = if (x->win == 0) at_pointer(x) else at_window(x);
-  return if (on < 0) 0.0 else m->list[on].scale;
+export fn mythic_x11_mon_scale_here(x11: MythicX11*) -> float32 {
+  var monitors: MythicX11Monitors* = &x11->monitors;
+
+  if (monitors->changed) {
+    load(x11);
+  }
+
+  monitors->changed = false;
+
+  if (monitors->n == 0) {
+    return 0.0;
+  }
+
+  if (all_alike(monitors)) {
+    return monitors->list[0].scale;
+  }
+
+  var on: int32 = if (x11->win == 0) at_pointer(x11) else at_window(x11);
+
+  return if (on < 0) 0.0 else monitors->list[on].scale;
 }

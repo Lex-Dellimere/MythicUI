@@ -106,17 +106,23 @@ const X_KS_TABLE: uint32[763] = [
 fn x11_ks_lookup(ks: int64) -> uint32 {
   var lo: int64 = 0;
   var hi: int64 = X_KS_N - 1;
+
   while (lo <= hi) {
     var mid: int64 = (lo + hi) / 2;
-    var e: int64 = (int64)X_KS_TABLE[mid];
-    var k: int64 = (e >> 16) & 0xFFFF;
-    if (k == ks) { return (uint32)(e & 0xFFFF); }
-    if (k < ks) {
+    var entry: int64 = (int64)X_KS_TABLE[mid];
+    var key: int64 = (entry >> 16) & 0xFFFF;
+
+    if (key == ks) {
+      return (uint32)(entry & 0xFFFF);
+    }
+
+    if (key < ks) {
       lo = mid + 1;
     } else {
       hi = mid - 1;
     }
   }
+
   return (uint32)0;
 }
 
@@ -124,69 +130,227 @@ fn x11_ks_lookup(ks: int64) -> uint32 {
 /// to ASCII uppercase, other printable ASCII to itself.
 export fn mythic_x11_keysym_to_key(keysym: uint32) -> int32 {
   var ks: int64 = (int64)keysym;
-  if (ks >= 97 && ks <= 122) { return (int32)(ks - 32); }
-  if (ks >= 32 && ks <= 126) { return (int32)ks; }
-  if (ks >= 0xFFBE && ks <= 0xFFC9) { return MYTHIC_KEY_F1 + (int32)(ks - 0xFFBE); }
-  // KP_Multiply to KP_9 and KP_Equal lie at their ASCII code
-  if ((ks >= 0xFFAA && ks <= 0xFFB9) || ks == 0xFFBD) { return (int32)(ks - 0xFF80); }
-  switch (ks) {
-    case 0xFF09: { return MYTHIC_KEY_TAB; }
-    case 0xFE20: { return MYTHIC_KEY_TAB; }         // ISO_Left_Tab (Shift+Tab)
-    case 0xFF80: { return MYTHIC_KEY_SPACE; }       // KP_Space
-    case 0xFF0D: { return MYTHIC_KEY_ENTER; }
-    case 0xFF8D: { return MYTHIC_KEY_ENTER; }       // KP_Enter
-    case 0xFF1B: { return MYTHIC_KEY_ESCAPE; }
-    case 0xFF08: { return MYTHIC_KEY_BACKSPACE; }
-    // dead quote keys keep their ASCII key for shortcuts
-    case 0xFE50: { return 96; }
-    case 0xFE51: { return 39; }
-    case 0xFE52: { return 94; }
-    case 0xFE53: { return 126; }
-    case 0xFFFF: { return MYTHIC_KEY_DELETE; }
-    case 0xFF9F: { return MYTHIC_KEY_DELETE; }      // KP_Delete
-    case 0xFF51: { return MYTHIC_KEY_LEFT; }
-    case 0xFF96: { return MYTHIC_KEY_LEFT; }
-    case 0xFF53: { return MYTHIC_KEY_RIGHT; }
-    case 0xFF98: { return MYTHIC_KEY_RIGHT; }
-    case 0xFF52: { return MYTHIC_KEY_UP; }
-    case 0xFF97: { return MYTHIC_KEY_UP; }
-    case 0xFF54: { return MYTHIC_KEY_DOWN; }
-    case 0xFF99: { return MYTHIC_KEY_DOWN; }
-    case 0xFF50: { return MYTHIC_KEY_HOME; }
-    case 0xFF95: { return MYTHIC_KEY_HOME; }
-    case 0xFF57: { return MYTHIC_KEY_END; }
-    case 0xFF9C: { return MYTHIC_KEY_END; }
-    case 0xFF55: { return MYTHIC_KEY_PAGE_UP; }
-    case 0xFF9A: { return MYTHIC_KEY_PAGE_UP; }
-    case 0xFF56: { return MYTHIC_KEY_PAGE_DOWN; }
-    case 0xFF9B: { return MYTHIC_KEY_PAGE_DOWN; }
-    case 0xFF63: { return MYTHIC_KEY_INSERT; }
-    case 0xFF9E: { return MYTHIC_KEY_INSERT; }
-    case 0xFF9D: { return MYTHIC_KEY_PAD_MIDDLE; }  // KP_Begin
-    case 0xFFE9: { return MYTHIC_KEY_ALT; }         // Alt_L
-    case 0xFFEA: { return MYTHIC_KEY_ALT; }         // Alt_R
-    default: { return 0; }
+
+  if (ks >= 97 && ks <= 122) {
+    return (int32)(ks - 32);
   }
+
+  if (ks >= 32 && ks <= 126) {
+    return (int32)ks;
+  }
+
+  if (ks >= 0xFFBE && ks <= 0xFFC9) {
+    return MYTHIC_KEY_F1 + (int32)(ks - 0xFFBE);
+  }
+
+  // KP_Multiply to KP_9 and KP_Equal lie at their ASCII code
+  if ((ks >= 0xFFAA && ks <= 0xFFB9) || ks == 0xFFBD) {
+    return (int32)(ks - 0xFF80);
+  }
+
+  switch (ks) {
+    case 0xFF09: {
+      return MYTHIC_KEY_TAB;
+    }
+
+    case 0xFE20: {  // ISO_Left_Tab (Shift+Tab)
+      return MYTHIC_KEY_TAB;
+    }
+
+    case 0xFF80: {  // KP_Space
+      return MYTHIC_KEY_SPACE;
+    }
+
+    case 0xFF0D: {
+      return MYTHIC_KEY_ENTER;
+    }
+
+    case 0xFF8D: {  // KP_Enter
+      return MYTHIC_KEY_ENTER;
+    }
+
+    case 0xFF1B: {
+      return MYTHIC_KEY_ESCAPE;
+    }
+
+    case 0xFF08: {
+      return MYTHIC_KEY_BACKSPACE;
+    }
+
+    // dead quote keys keep their ASCII key for shortcuts
+    case 0xFE50: {
+      return 96;
+    }
+
+    case 0xFE51: {
+      return 39;
+    }
+
+    case 0xFE52: {
+      return 94;
+    }
+
+    case 0xFE53: {
+      return 126;
+    }
+
+    case 0xFFFF: {
+      return MYTHIC_KEY_DELETE;
+    }
+
+    case 0xFF9F: {  // KP_Delete
+      return MYTHIC_KEY_DELETE;
+    }
+
+    case 0xFF51: {
+      return MYTHIC_KEY_LEFT;
+    }
+
+    case 0xFF96: {
+      return MYTHIC_KEY_LEFT;
+    }
+
+    case 0xFF53: {
+      return MYTHIC_KEY_RIGHT;
+    }
+
+    case 0xFF98: {
+      return MYTHIC_KEY_RIGHT;
+    }
+
+    case 0xFF52: {
+      return MYTHIC_KEY_UP;
+    }
+
+    case 0xFF97: {
+      return MYTHIC_KEY_UP;
+    }
+
+    case 0xFF54: {
+      return MYTHIC_KEY_DOWN;
+    }
+
+    case 0xFF99: {
+      return MYTHIC_KEY_DOWN;
+    }
+
+    case 0xFF50: {
+      return MYTHIC_KEY_HOME;
+    }
+
+    case 0xFF95: {
+      return MYTHIC_KEY_HOME;
+    }
+
+    case 0xFF57: {
+      return MYTHIC_KEY_END;
+    }
+
+    case 0xFF9C: {
+      return MYTHIC_KEY_END;
+    }
+
+    case 0xFF55: {
+      return MYTHIC_KEY_PAGE_UP;
+    }
+
+    case 0xFF9A: {
+      return MYTHIC_KEY_PAGE_UP;
+    }
+
+    case 0xFF56: {
+      return MYTHIC_KEY_PAGE_DOWN;
+    }
+
+    case 0xFF9B: {
+      return MYTHIC_KEY_PAGE_DOWN;
+    }
+
+    case 0xFF63: {
+      return MYTHIC_KEY_INSERT;
+    }
+
+    case 0xFF9E: {
+      return MYTHIC_KEY_INSERT;
+    }
+
+    case 0xFF9D: {  // KP_Begin
+      return MYTHIC_KEY_PAD_MIDDLE;
+    }
+
+    case 0xFFE9: {  // Alt_L
+      return MYTHIC_KEY_ALT;
+    }
+
+    case 0xFFEA: {  // Alt_R
+      return MYTHIC_KEY_ALT;
+    }
+
+    default: {
+      return 0;
+    }
+  }
+
   return 0;
 }
 
 /// 0 when the keysym types no text
 export fn mythic_x11_keysym_to_ucs(keysym: uint32) -> uint32 {
   var ks: int64 = (int64)keysym;
-  if ((ks >= 32 && ks <= 126) || (ks >= 160 && ks <= 255)) { return (uint32)ks; }
-  if ((ks >> 24) == 1) { return (uint32)(ks & 0x00FFFFFF); }
-  if (ks >= 0xFFB0 && ks <= 0xFFB9) { return (uint32)(48 + ks - 0xFFB0); }
-  if (ks >= 0x100 && ks <= 0x20FF) { return x11_ks_lookup(ks); }
-  switch (ks) {
-    case 0xFF80: { return (uint32)32; }   // KP_Space
-    case 0xFFAA: { return (uint32)42; }   // KP_Multiply
-    case 0xFFAB: { return (uint32)43; }   // KP_Add
-    case 0xFFAC: { return (uint32)44; }   // KP_Separator
-    case 0xFFAD: { return (uint32)45; }   // KP_Subtract
-    case 0xFFAE: { return (uint32)46; }   // KP_Decimal
-    case 0xFFAF: { return (uint32)47; }   // KP_Divide
-    case 0xFFBD: { return (uint32)61; }   // KP_Equal
-    default: { return (uint32)0; }
+
+  if ((ks >= 32 && ks <= 126) || (ks >= 160 && ks <= 255)) {
+    return (uint32)ks;
   }
+
+  if ((ks >> 24) == 1) {
+    return (uint32)(ks & 0x00FFFFFF);
+  }
+
+  if (ks >= 0xFFB0 && ks <= 0xFFB9) {
+    return (uint32)(48 + ks - 0xFFB0);
+  }
+
+  if (ks >= 0x100 && ks <= 0x20FF) {
+    return x11_ks_lookup(ks);
+  }
+
+  switch (ks) {
+    case 0xFF80: {  // KP_Space
+      return (uint32)32;
+    }
+
+    case 0xFFAA: {  // KP_Multiply
+      return (uint32)42;
+    }
+
+    case 0xFFAB: {  // KP_Add
+      return (uint32)43;
+    }
+
+    case 0xFFAC: {  // KP_Separator
+      return (uint32)44;
+    }
+
+    case 0xFFAD: {  // KP_Subtract
+      return (uint32)45;
+    }
+
+    case 0xFFAE: {  // KP_Decimal
+      return (uint32)46;
+    }
+
+    case 0xFFAF: {  // KP_Divide
+      return (uint32)47;
+    }
+
+    case 0xFFBD: {  // KP_Equal
+      return (uint32)61;
+    }
+
+    default: {
+      return (uint32)0;
+    }
+  }
+
   return (uint32)0;
 }

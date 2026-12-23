@@ -29,41 +29,58 @@ struct Split {
   thick: float32;
 }
 
-fn first_size(s: Split*, scale: float32) -> float32 {
-  var size: float32 = *s->pos;
-  if (!s->opts.pixels) { size = size * s->room; }
-  size = limit(s, size);
+fn first_size(split: Split*, scale: float32) -> float32 {
+  var size: float32 = *split->pos;
+
+  if (!split->opts.pixels) {
+    size = size * split->room;
+  }
+
+  size = limit(split, size);
+
   return mythic_roundf(size * scale) / scale;
 }
 
-fn limit(s: Split*, size: float32) -> float32 {
-  var most: float32 = mythic_maxf(s->opts.min_a, s->room - s->opts.min_b);
-  return mythic_clampf(size, s->opts.min_a, most);
+fn limit(split: Split*, size: float32) -> float32 {
+  var most: float32 = mythic_maxf(split->opts.min_a, split->room - split->opts.min_b);
+
+  return mythic_clampf(size, split->opts.min_a, most);
 }
 
 // panes are sized from the last layout, so a new size needs another pass
-fn settle(ui: MythicUi*, s: Split*) {
-  var st: MythicWState* = mythic_state(ui, s->id);
+fn settle(ui: MythicUi*, split: Split*) {
+  var st: MythicWState* = mythic_state(ui, split->id);
   var resized: bool = st->f[1] != ui->size.x || st->f[2] != ui->size.y;
-  if (s->room == st->f[0] && !resized) { return; }
-  st->f[0] = s->room;
+
+  if (split->room == st->f[0] && !resized) {
+    return;
+  }
+
+  st->f[0] = split->room;
   st->f[1] = ui->size.x;
   st->f[2] = ui->size.y;
   ui->repass = true;
-  if (ui->pass >= 2) { mythic_request_frame_in(ui, 1); }
+
+  if (ui->pass >= 2) {
+    mythic_request_frame_in(ui, 1);
+  }
 }
 
-fn pane_begin(ui: MythicUi*, s: Split*, main: MythicSize) {
+fn pane_begin(ui: MythicUi*, split: Split*, main: MythicSize) {
   var pane: MythicBox = { width: mythic_grow(), height: mythic_grow(), clip: true };
-  if (s->row) {
+
+  if (split->row) {
     pane.width = main;
   } else {
     pane.height = main;
   }
+
   mythic_box_begin(ui, pane);
 }
 
-fn split_of(ui: MythicUi*) -> Split* { return (Split*)ui->cur->ext; }
+fn split_of(ui: MythicUi*) -> Split* {
+  return (Split*)ui->cur->ext;
+}
 
 /// opens a split and its first pane. dir is MYTHIC_DIR_ROW or MYTHIC_DIR_COLUMN and *pos the first
 /// pane's share, 0 to 1. then mythic_split_next and mythic_split_end
@@ -72,9 +89,9 @@ export fn mythic_split_begin(
   id_label: string,
   dir: int32,
   pos: float32*,
-  b: MythicBox
+  box: MythicBox
 ) {
-  mythic_split_begin_ex(ui, id_label, dir, pos, b, { });
+  mythic_split_begin_ex(ui, id_label, dir, pos, box, { });
 }
 
 export fn mythic_split_begin_ex(
@@ -82,107 +99,157 @@ export fn mythic_split_begin_ex(
   id_label: string,
   dir: int32,
   pos: float32*,
-  b: MythicBox,
-  o: MythicSplitOpts
+  outer: MythicBox,
+  options: MythicSplitOpts
 ) {
-  var box: MythicBox = b;
+  var box: MythicBox = outer;
   box.id = mythic_id(ui, id_label);
   box.dir = dir;
   box.gap = 0.0;
   mythic_box_begin(ui, box);
-  var s: Split* = (Split*)mythic_arena_alloc_zero(ui->arena, sizeof(Split));
-  ui->cur->ext = (rawptr)s;
-  s->id = box.id;
-  s->row = dir == MYTHIC_DIR_ROW;
-  s->pos = pos;
-  s->opts = o;
-  if (o.min_a <= 0.0) { s->opts.min_a = MIN_PANE; }
-  if (o.min_b <= 0.0) { s->opts.min_b = MIN_PANE; }
-  if (o.line == 0) { s->opts.line = mythic_theme(ui)->colors.border_default; }
-  var r: MythicRect = mythic_interact(ui, s->id, 0).rect;
-  s->room = r.h - b.pad.t - b.pad.b - LINE;
-  if (s->row) { s->room = r.w - b.pad.l - b.pad.r - LINE; }
-  s->room = mythic_maxf(0.0, s->room);
-  settle(ui, s);
-  s->size = first_size(s, ui->scale);
-  pane_begin(ui, s, mythic_fixed(s->size));
+  var split: Split* = (Split*)mythic_arena_alloc_zero(ui->arena, sizeof(Split));
+  ui->cur->ext = (rawptr)split;
+  split->id = box.id;
+  split->row = dir == MYTHIC_DIR_ROW;
+  split->pos = pos;
+  split->opts = options;
+
+  if (options.min_a <= 0.0) {
+    split->opts.min_a = MIN_PANE;
+  }
+
+  if (options.min_b <= 0.0) {
+    split->opts.min_b = MIN_PANE;
+  }
+
+  if (options.line == 0) {
+    split->opts.line = mythic_theme(ui)->colors.border_default;
+  }
+
+  var rect: MythicRect = mythic_interact(ui, split->id, 0).rect;
+  split->room = rect.h - outer.pad.t - outer.pad.b - LINE;
+
+  if (split->row) {
+    split->room = rect.w - outer.pad.l - outer.pad.r - LINE;
+  }
+
+  split->room = mythic_maxf(0.0, split->room);
+  settle(ui, split);
+  split->size = first_size(split, ui->scale);
+  pane_begin(ui, split, mythic_fixed(split->size));
 }
 
 /// closes the first pane and opens the second
 export fn mythic_split_next(ui: MythicUi*) {
   mythic_end(ui);
-  var s: Split* = split_of(ui);
+  var split: Split* = split_of(ui);
   var line: MythicBox = { width: mythic_grow(), height: mythic_grow() };
-  if (s->row) {
+
+  if (split->row) {
     line.width = mythic_fixed(LINE);
   } else {
     line.height = mythic_fixed(LINE);
   }
-  line.bg = s->opts.line;
+
+  line.bg = split->opts.line;
   mythic_box_begin(ui, line);
   mythic_end(ui);
-  pane_begin(ui, s, mythic_grow());
+  pane_begin(ui, split, mythic_grow());
 }
 
-fn paint_grip(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var s: Split* = (Split*)data;
-  var bar: MythicRect = r;
-  if (s->row) {
-    bar.x = r.x + (r.w - s->thick) / 2.0;
-    bar.w = s->thick;
+fn paint_grip(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var split: Split* = (Split*)data;
+  var bar: MythicRect = rect;
+
+  if (split->row) {
+    bar.x = rect.x + (rect.w - split->thick) / 2.0;
+    bar.w = split->thick;
   } else {
-    bar.y = r.y + (r.h - s->thick) / 2.0;
-    bar.h = s->thick;
+    bar.y = rect.y + (rect.h - split->thick) / 2.0;
+    bar.h = split->thick;
   }
-  mythic_paint_fill(p, bar, mythic_radius(0.0), s->line);
+
+  mythic_paint_fill(painter, bar, mythic_radius(0.0), split->line);
 }
 
 // over both panes and declared last, so it takes the pointer before them
-fn grip_begin(ui: MythicUi*, s: Split*, id: uint64) {
-  var at: float32 = s->size + (LINE - GRAB) / 2.0;
+fn grip_begin(ui: MythicUi*, split: Split*, id: uint64) {
+  var at: float32 = split->size + (LINE - GRAB) / 2.0;
   var grip: MythicBox = { id: id, width: mythic_grow(), height: mythic_grow() };
   var shift: MythicVec2;
-  if (s->row) {
+
+  if (split->row) {
     grip.width = mythic_fixed(GRAB);
     shift.x = ui->cur->box.pad.l + at;
   } else {
     grip.height = mythic_fixed(GRAB);
     shift.y = ui->cur->box.pad.t + at;
   }
+
   mythic_overlay_begin(ui, grip, shift);
 }
 
-fn drag_to(ui: MythicUi*, s: Split*, r: MythicResp) -> bool {
-  var st: MythicWState* = mythic_state(ui, r.id);
-  if (r.press_count > 0) { st->f[0] = s->size; }
-  if (!r.pressed && !r.released) { return false; }
-  var moved: float32 = r.pointer.y - r.drag_start.y;
-  if (s->row) { moved = r.pointer.x - r.drag_start.x; }
-  var size: float32 = limit(s, st->f[0] + moved);
-  if (mythic_absf(size - s->size) * ui->scale < 0.5 || s->room <= 0.0) { return false; }
-  *s->pos = size;
-  if (!s->opts.pixels) { *s->pos = size / s->room; }
+fn drag_to(ui: MythicUi*, split: Split*, response: MythicResp) -> bool {
+  var st: MythicWState* = mythic_state(ui, response.id);
+
+  if (response.press_count > 0) {
+    st->f[0] = split->size;
+  }
+
+  if (!response.pressed && !response.released) {
+    return false;
+  }
+
+  var moved: float32 = response.pointer.y - response.drag_start.y;
+
+  if (split->row) {
+    moved = response.pointer.x - response.drag_start.x;
+  }
+
+  var size: float32 = limit(split, st->f[0] + moved);
+
+  if (mythic_absf(size - split->size) * ui->scale < 0.5 || split->room <= 0.0) {
+    return false;
+  }
+
+  *split->pos = size;
+
+  if (!split->opts.pixels) {
+    *split->pos = size / split->room;
+  }
+
   ui->repass = true;
+
   return true;
 }
 
 /// closes the split. true when the user moved the divider
 export fn mythic_split_end(ui: MythicUi*) -> bool {
   mythic_end(ui);
-  var s: Split* = split_of(ui);
+  var split: Split* = split_of(ui);
   var id: uint64 = mythic_id(ui, "##grip");
-  grip_begin(ui, s, id);
-  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
-  var hot: MythicStateAnim = mythic_anim_states(ui, id, r);
-  s->line = mythic_color_lerp(s->opts.line, mythic_theme(ui)->colors.accent, hot.hover);
-  s->thick = LINE + hot.hover;
-  if (r.hovered || r.pressed) {
+  grip_begin(ui, split, id);
+  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_DRAG);
+  var hot: MythicStateAnim = mythic_anim_states(ui, id, response);
+  split->line = mythic_color_lerp(split->opts.line, mythic_theme(ui)->colors.accent, hot.hover);
+  split->thick = LINE + hot.hover;
+
+  if (response.hovered || response.pressed) {
     mythic_set_cursor(ui, MYTHIC_CURSOR_RESIZE_V);
-    if (s->row) { mythic_set_cursor(ui, MYTHIC_CURSOR_RESIZE_H); }
+
+    if (split->row) {
+      mythic_set_cursor(ui, MYTHIC_CURSOR_RESIZE_H);
+    }
   }
+
   mythic_end(ui);
-  if (hot.hover > 0.0) { mythic_node_paint(ui, &paint_grip, (rawptr)s); }
-  var moved: bool = drag_to(ui, s, r);
+
+  if (hot.hover > 0.0) {
+    mythic_node_paint(ui, &paint_grip, (rawptr)split);
+  }
+
+  var moved: bool = drag_to(ui, split, response);
   mythic_end(ui);
+
   return moved;
 }

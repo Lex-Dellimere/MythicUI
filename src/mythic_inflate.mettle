@@ -39,187 +39,327 @@ const BACK_MORE: int32[30] = [
 ];
 const ORDER: int32[19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-fn fill(s: Stream*) {
-  while (s->have <= 48) {
-    if (s->at < s->n) { s->hold = s->hold | ((uint64)s->p[s->at] << (uint64)s->have); }
-    else { s->over = s->over + 8; }
-    s->at = s->at + 1;
-    s->have = s->have + 8;
+fn fill(stream: Stream*) {
+  while (stream->have <= 48) {
+    if (stream->at < stream->n) {
+      stream->hold = stream->hold | ((uint64)stream->p[stream->at] << (uint64)stream->have);
+    } else {
+      stream->over = stream->over + 8;
+    }
+
+    stream->at = stream->at + 1;
+    stream->have = stream->have + 8;
   }
 }
 
-fn bits(s: Stream*, n: int32) -> int32 {
-  if (s->have < n) { fill(s); }
-  var v: int32 = (int32)(s->hold & (((uint64)1 << (uint64)n) - (uint64)1));
-  s->hold = s->hold >> (uint64)n;
-  s->have = s->have - n;
-  return v;
+fn bits(stream: Stream*, bit_count: int32) -> int32 {
+  if (stream->have < bit_count) {
+    fill(stream);
+  }
+
+  var value: int32 = (int32)(stream->hold & (((uint64)1 << (uint64)bit_count) - (uint64)1));
+  stream->hold = stream->hold >> (uint64)bit_count;
+  stream->have = stream->have - bit_count;
+
+  return value;
 }
 
 // true once more was taken than there is
-fn ran_out(s: Stream*) -> bool { return s->over > s->have; }
+fn ran_out(stream: Stream*) -> bool {
+  return stream->over > stream->have;
+}
 
-fn make_codes(c: Codes*, length: uint8*, n: int32) -> bool {
+fn make_codes(codes: Codes*, length: uint8*, symbol_count: int32) -> bool {
   var next: int32[16];
   var first: int32[16];
-  for i: int32 in 0..16 { c->count[i] = 0; }
-  for i: int32 in 0..FAST_SIZE { c->fast[i] = (uint16)0; }
-  for i: int32 in 0..n { c->count[(int32)length[i]] = c->count[(int32)length[i]] + 1; }
-  c->count[0] = 0;
+
+  for i: int32 in 0..16 {
+    codes->count[i] = 0;
+  }
+
+  for i: int32 in 0..FAST_SIZE {
+    codes->fast[i] = (uint16)0;
+  }
+
+  for i: int32 in 0..symbol_count {
+    codes->count[(int32)length[i]] = codes->count[(int32)length[i]] + 1;
+  }
+
+  codes->count[0] = 0;
   var left: int32 = 1;
   var code: int32 = 0;
+
   for i: int32 in 1..16 {
-    left = left * 2 - c->count[i];
-    if (left < 0) { return false; }
-    next[i] = next[i - 1] + c->count[i - 1];
-    code = (code + c->count[i - 1]) * 2;
+    left = left * 2 - codes->count[i];
+
+    if (left < 0) {
+      return false;
+    }
+
+    next[i] = next[i - 1] + codes->count[i - 1];
+    code = (code + codes->count[i - 1]) * 2;
     first[i] = code;
   }
-  for i: int32 in 0..n {
+
+  for i: int32 in 0..symbol_count {
     var long: int32 = (int32)length[i];
-    if (long == 0) { continue; }
-    c->symbol[next[long]] = (uint16)i;
+
+    if (long == 0) {
+      continue;
+    }
+
+    codes->symbol[next[long]] = (uint16)i;
     next[long] = next[long] + 1;
     var one: int32 = first[long];
     first[long] = first[long] + 1;
-    if (long > FAST) { continue; }
+
+    if (long > FAST) {
+      continue;
+    }
+
     var turned: int32 = 0;
-    for k: int32 in 0..long { turned = turned | (((one >> k) & 1) << (long - 1 - k)); }
+
+    for k: int32 in 0..long {
+      turned = turned | (((one >> k) & 1) << (long - 1 - k));
+    }
+
     while (turned < FAST_SIZE) {
-      c->fast[turned] = (uint16)((long << 9) | i);
+      codes->fast[turned] = (uint16)((long << 9) | i);
       turned = turned + (1 << long);
     }
   }
+
   return true;
 }
 
-fn slow_symbol(s: Stream*, c: Codes*) -> int32 {
+fn slow_symbol(stream: Stream*, codes: Codes*) -> int32 {
   var code: int32 = 0;
   var first: int32 = 0;
   var index: int32 = 0;
+
   for long: int32 in 1..16 {
-    code = code | bits(s, 1);
-    var n: int32 = c->count[long];
-    if (code - n < first) { return (int32)c->symbol[index + code - first]; }
-    index = index + n;
-    first = (first + n) * 2;
+    code = code | bits(stream, 1);
+    var count: int32 = codes->count[long];
+
+    if (code - count < first) {
+      return (int32)codes->symbol[index + code - first];
+    }
+
+    index = index + count;
+    first = (first + count) * 2;
     code = code * 2;
   }
+
   return -1;
 }
 
-fn symbol(s: Stream*, c: Codes*) -> int32 {
-  if (s->have < 15) { fill(s); }
-  var e: int32 = (int32)c->fast[(int32)(s->hold & (uint64)1023)];
-  if (e == 0) { return slow_symbol(s, c); }
-  s->hold = s->hold >> (uint64)(e >> 9);
-  s->have = s->have - (e >> 9);
-  return e & 511;
+fn symbol(stream: Stream*, codes: Codes*) -> int32 {
+  if (stream->have < 15) {
+    fill(stream);
+  }
+
+  var entry: int32 = (int32)codes->fast[(int32)(stream->hold & (uint64)1023)];
+
+  if (entry == 0) {
+    return slow_symbol(stream, codes);
+  }
+
+  stream->hold = stream->hold >> (uint64)(entry >> 9);
+  stream->have = stream->have - (entry >> 9);
+
+  return entry & 511;
 }
 
-fn stored(s: Stream*) -> bool {
-  bits(s, s->have & 7);
-  var n: int32 = bits(s, 16);
-  if ((n ^ 0xFFFF) != bits(s, 16) || s->len + (int64)n > s->room) { return false; }
-  for i: int32 in 0..n { s->out[s->len + (int64)i] = (uint8)bits(s, 8); }
-  s->len = s->len + (int64)n;
-  return !ran_out(s);
+fn stored(stream: Stream*) -> bool {
+  bits(stream, stream->have & 7);
+  var count: int32 = bits(stream, 16);
+
+  if ((count ^ 0xFFFF) != bits(stream, 16) || stream->len + (int64)count > stream->room) {
+    return false;
+  }
+
+  for i: int32 in 0..count {
+    stream->out[stream->len + (int64)i] = (uint8)bits(stream, 8);
+  }
+
+  stream->len = stream->len + (int64)count;
+
+  return !ran_out(stream);
 }
 
 fn fixed_codes(lengths: Codes*, backs: Codes*) {
   var long: uint8[288];
+
   for i: int32 in 0..288 {
     long[i] = if (i < 144) 8 else if (i < 256) 9 else if (i < 280) 7 else 8;
   }
+
   make_codes(lengths, &long[0], 288);
-  for i: int32 in 0..30 { long[i] = 5; }
+
+  for i: int32 in 0..30 {
+    long[i] = 5;
+  }
+
   make_codes(backs, &long[0], 30);
 }
 
-fn read_codes(s: Stream*, lengths: Codes*, backs: Codes*) -> bool {
-  var n: int32 = bits(s, 5) + 257;
-  var nback: int32 = bits(s, 5) + 1;
-  var nlong: int32 = bits(s, 4) + 4;
+fn read_codes(stream: Stream*, lengths: Codes*, backs: Codes*) -> bool {
+  var count: int32 = bits(stream, 5) + 257;
+  var nback: int32 = bits(stream, 5) + 1;
+  var nlong: int32 = bits(stream, 4) + 4;
   var long: uint8[320];
-  if (n > 286 || nback > 30) { return false; }
-  for i: int32 in 0..nlong { long[ORDER[i]] = (uint8)bits(s, 3); }
-  if (!make_codes(lengths, &long[0], 19)) { return false; }
+
+  if (count > 286 || nback > 30) {
+    return false;
+  }
+
+  for i: int32 in 0..nlong {
+    long[ORDER[i]] = (uint8)bits(stream, 3);
+  }
+
+  if (!make_codes(lengths, &long[0], 19)) {
+    return false;
+  }
+
   var i: int32 = 0;
   var last: int32 = 0;
-  while (i < n + nback) {
-    var one: int32 = symbol(s, lengths);
-    if (one < 0 || ran_out(s)) { return false; }
+
+  while (i < count + nback) {
+    var one: int32 = symbol(stream, lengths);
+
+    if (one < 0 || ran_out(stream)) {
+      return false;
+    }
+
     if (one < 16) {
       long[i] = (uint8)one;
       last = one;
       i = i + 1;
       continue;
     }
+
     var again: int32 = 0;
+
     if (one == 16) {
-      if (i == 0) { return false; }
-      again = 3 + bits(s, 2);
+      if (i == 0) {
+        return false;
+      }
+
+      again = 3 + bits(stream, 2);
     } else {
       last = 0;
-      again = if (one == 17) 3 + bits(s, 3) else 11 + bits(s, 7);
+      again = if (one == 17) 3 + bits(stream, 3) else 11 + bits(stream, 7);
     }
-    if (i + again > n + nback) { return false; }
-    for k: int32 in 0..again { long[i + k] = (uint8)last; }
+
+    if (i + again > count + nback) {
+      return false;
+    }
+
+    for k: int32 in 0..again {
+      long[i + k] = (uint8)last;
+    }
+
     i = i + again;
   }
-  return make_codes(lengths, &long[0], n) && make_codes(backs, &long[n], nback);
+
+  return make_codes(lengths, &long[0], count) && make_codes(backs, &long[count], nback);
 }
 
-fn copy_back(s: Stream*, one: int32, backs: Codes*) -> bool {
-  if (one > 285) { return false; }
-  var n: int64 = (int64)(LENGTH_BASE[one - 257] + bits(s, LENGTH_MORE[one - 257]));
-  var way: int32 = symbol(s, backs);
-  if (way < 0 || way > 29) { return false; }
-  var back: int64 = (int64)(BACK_BASE[way] + bits(s, BACK_MORE[way]));
-  if (back > s->len || s->len + n > s->room) { return false; }
-  var to: uint8* = s->out + s->len;
-  for i: int64 in 0..n { to[i] = to[i - back]; }
-  s->len = s->len + n;
+fn copy_back(stream: Stream*, one: int32, backs: Codes*) -> bool {
+  if (one > 285) {
+    return false;
+  }
+
+  var length: int64 = (int64)(LENGTH_BASE[one - 257] + bits(stream, LENGTH_MORE[one - 257]));
+  var way: int32 = symbol(stream, backs);
+
+  if (way < 0 || way > 29) {
+    return false;
+  }
+
+  var back: int64 = (int64)(BACK_BASE[way] + bits(stream, BACK_MORE[way]));
+
+  if (back > stream->len || stream->len + length > stream->room) {
+    return false;
+  }
+
+  var to: uint8* = stream->out + stream->len;
+
+  for i: int64 in 0..length {
+    to[i] = to[i - back];
+  }
+
+  stream->len = stream->len + length;
+
   return true;
 }
 
-fn block(s: Stream*, lengths: Codes*, backs: Codes*) -> bool {
+fn block(stream: Stream*, lengths: Codes*, backs: Codes*) -> bool {
   while (true) {
-    var one: int32 = symbol(s, lengths);
-    if (one < 0 || ran_out(s)) { return false; }
-    if (one == 256) { return true; }
+    var one: int32 = symbol(stream, lengths);
+
+    if (one < 0 || ran_out(stream)) {
+      return false;
+    }
+
+    if (one == 256) {
+      return true;
+    }
+
     if (one > 256) {
-      if (!copy_back(s, one, backs)) { return false; }
+      if (!copy_back(stream, one, backs)) {
+        return false;
+      }
+
       continue;
     }
-    if (s->len >= s->room) { return false; }
-    s->out[s->len] = (uint8)one;
-    s->len = s->len + 1;
+
+    if (stream->len >= stream->room) {
+      return false;
+    }
+
+    stream->out[stream->len] = (uint8)one;
+    stream->len = stream->len + 1;
   }
+
   return false;
 }
 
 /// unpacks into out and returns how many bytes came, -1 for damaged data or too little room
-export fn mythic_inflate_unpack(p: uint8*, n: int64, out: uint8*, room: int64) -> int64 {
-  if (n < 6 || ((int32)p[0] & 15) != 8 || (((int32)p[0] << 8) | (int32)p[1]) % 31 != 0) {
+export fn mythic_inflate_unpack(
+  bytes: uint8*,
+  byte_count: int64,
+  out: uint8*,
+  room: int64
+) -> int64 {
+  if (byte_count < 6 || ((int32)bytes[0] & 15) != 8
+      || (((int32)bytes[0] << 8) | (int32)bytes[1]) % 31 != 0) {
     return -1;
   }
-  var s: Stream = { p: p, n: n, at: 2, out: out, room: room };
+
+  var stream: Stream = { p: bytes, n: byte_count, at: 2, out: out, room: room };
   var lengths: Codes;
   var backs: Codes;
   var last: bool = false;
+
   while (!last) {
-    last = bits(&s, 1) != 0;
-    var kind: int32 = bits(&s, 2);
+    last = bits(&stream, 1) != 0;
+    var kind: int32 = bits(&stream, 2);
     var ok: bool = false;
-    if (kind == 0) { ok = stored(&s); }
-    else if (kind == 1) {
+
+    if (kind == 0) {
+      ok = stored(&stream);
+    } else if (kind == 1) {
       fixed_codes(&lengths, &backs);
-      ok = block(&s, &lengths, &backs);
+      ok = block(&stream, &lengths, &backs);
     } else if (kind == 2) {
-      ok = read_codes(&s, &lengths, &backs) && block(&s, &lengths, &backs);
+      ok = read_codes(&stream, &lengths, &backs) && block(&stream, &lengths, &backs);
     }
-    if (!ok) { return -1; }
+
+    if (!ok) {
+      return -1;
+    }
   }
-  return s.len;
+
+  return stream.len;
 }

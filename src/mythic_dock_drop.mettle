@@ -17,36 +17,60 @@ export struct MythicDockTarget {
   rect: MythicRect;
 }
 
-fn seen(p: MythicDockPane*) -> int32 {
-  var n: int32 = 0;
-  for i: int64 in 0..p->tabs.len { if (mythic_dock_tree_is_shown(&p->tabs.data[i])) { n = n + 1; } }
-  return n;
+fn seen(pane: MythicDockPane*) -> int32 {
+  var count: int32 = 0;
+
+  for i: int64 in 0..pane->tabs.len {
+    if (mythic_dock_tree_is_shown(&pane->tabs.data[i])) {
+      count = count + 1;
+    }
+  }
+
+  return count;
 }
 
 // the part of rect at a side, size px deep
 fn part_of(rect: MythicRect, side: int32, size: float32) -> MythicRect {
   var out: MythicRect = rect;
-  if (side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_RIGHT) { out.w = size; }
-  if (side == MYTHIC_SIDE_TOP || side == MYTHIC_SIDE_BOTTOM) { out.h = size; }
-  if (side == MYTHIC_SIDE_RIGHT) { out.x = rect.x + rect.w - size; }
-  if (side == MYTHIC_SIDE_BOTTOM) { out.y = rect.y + rect.h - size; }
+
+  if (side == MYTHIC_SIDE_LEFT || side == MYTHIC_SIDE_RIGHT) {
+    out.w = size;
+  }
+
+  if (side == MYTHIC_SIDE_TOP || side == MYTHIC_SIDE_BOTTOM) {
+    out.h = size;
+  }
+
+  if (side == MYTHIC_SIDE_RIGHT) {
+    out.x = rect.x + rect.w - size;
+  }
+
+  if (side == MYTHIC_SIDE_BOTTOM) {
+    out.y = rect.y + rect.h - size;
+  }
+
   return out;
 }
 
-// the side of rect that p is in the band of, or the middle
-fn side_at(rect: MythicRect, p: MythicVec2, across: float32, down: float32) -> int32 {
+// the side of rect that point is in the band of, or the middle
+fn side_at(rect: MythicRect, point: MythicVec2, across: float32, down: float32) -> int32 {
   var best: float32 = 1.0;
   var side: int32 = MYTHIC_SIDE_MIDDLE;
   var depth: float32[5];
-  depth[MYTHIC_SIDE_LEFT] = (p.x - rect.x) / across;
-  depth[MYTHIC_SIDE_RIGHT] = (rect.x + rect.w - p.x) / across;
-  depth[MYTHIC_SIDE_TOP] = (p.y - rect.y) / down;
-  depth[MYTHIC_SIDE_BOTTOM] = (rect.y + rect.h - p.y) / down;
+  depth[MYTHIC_SIDE_LEFT] = (point.x - rect.x) / across;
+  depth[MYTHIC_SIDE_RIGHT] = (rect.x + rect.w - point.x) / across;
+  depth[MYTHIC_SIDE_TOP] = (point.y - rect.y) / down;
+  depth[MYTHIC_SIDE_BOTTOM] = (rect.y + rect.h - point.y) / down;
+
   for i: int32 in 1..5 {
-    if (depth[i] < 0.0 || depth[i] >= best) { continue; }
+    if (depth[i] < 0.0 || depth[i] >= best) {
+      continue;
+    }
+
     best = depth[i];
     side = i;
   }
+
   return side;
 }
 
@@ -54,37 +78,67 @@ fn band(extent: float32) -> float32 {
   return mythic_clampf(extent * 0.25, BAND_MIN, BAND_MAX);
 }
 
-/// the place at p, in dock px, among the stacks that are seen
+/// the place at point, in dock px, among the stacks that are seen
 export fn mythic_dock_target(
-  d: MythicDock*,
+  dock: MythicDock*,
   key: uint64,
   stack: int32*,
   count: int32,
-  p: MythicVec2
+  point: MythicVec2
 ) -> MythicDockTarget {
-  var t: MythicDockTarget;
-  var all: MythicRect = mythic_dock_tree_pane_at(d, d->root)->rect;
-  if (!mythic_in_rect(all, p)) { return t; }
+  var target: MythicDockTarget;
+  var all: MythicRect = mythic_dock_tree_pane_at(dock, dock->root)->rect;
+
+  if (!mythic_in_rect(all, point)) {
+    return target;
+  }
+
   if (count > 1) {
-    t.side = side_at(all, p, EDGE, EDGE);
-    if (t.side != MYTHIC_SIDE_MIDDLE) {
-      t.pane = d->root;
-      t.rect = part_of(all, t.side, mythic_dock_tree_drop_size(d, key, d->root, t.side));
-      return t;
+    target.side = side_at(all, point, EDGE, EDGE);
+
+    if (target.side != MYTHIC_SIDE_MIDDLE) {
+      target.pane = dock->root;
+      target.rect = part_of(
+        all,
+        target.side,
+        mythic_dock_tree_drop_size(dock, key, dock->root, target.side)
+      );
+
+      return target;
     }
   }
-  var from: int32 = mythic_dock_tree_find(d, key).pane;
+
+  var from: int32 = mythic_dock_tree_find(dock, key).pane;
+
   for i: int32 in 0..count {
-    var pane: MythicDockPane* = mythic_dock_tree_pane_at(d, stack[i]);
-    if (!mythic_in_rect(pane->rect, p)) { continue; }
-    t.side = side_at(pane->rect, p, band(pane->rect.w), band(pane->rect.h));
-    if (stack[i] == from && (t.side == MYTHIC_SIDE_MIDDLE || seen(pane) < 2)) { return t; }
-    t.pane = stack[i];
-    t.at = (int32)pane->tabs.len;
-    t.rect = pane->rect;
-    if (t.side == MYTHIC_SIDE_MIDDLE) { return t; }
-    t.rect = part_of(pane->rect, t.side, mythic_dock_tree_drop_size(d, key, t.pane, t.side));
-    return t;
+    var pane: MythicDockPane* = mythic_dock_tree_pane_at(dock, stack[i]);
+
+    if (!mythic_in_rect(pane->rect, point)) {
+      continue;
+    }
+
+    target.side = side_at(pane->rect, point, band(pane->rect.w), band(pane->rect.h));
+
+    if (stack[i] == from && (target.side == MYTHIC_SIDE_MIDDLE || seen(pane) < 2)) {
+      return target;
+    }
+
+    target.pane = stack[i];
+    target.at = (int32)pane->tabs.len;
+    target.rect = pane->rect;
+
+    if (target.side == MYTHIC_SIDE_MIDDLE) {
+      return target;
+    }
+
+    target.rect = part_of(
+      pane->rect,
+      target.side,
+      mythic_dock_tree_drop_size(dock, key, target.pane, target.side)
+    );
+
+    return target;
   }
-  return t;
+
+  return target;
 }

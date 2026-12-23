@@ -75,72 +75,186 @@ const MARK_DIAERESIS: int64 = 0x308;
 // the combining mark of a dead keysym, else 0
 fn dead_mark(ks: int64) -> int64 {
   switch (ks) {
-    case 0xFE50: { return 0x300; }   // grave
-    case 0xFE51: { return MARK_ACUTE; }
-    case 0xFE52: { return 0x302; }   // circumflex
-    case 0xFE53: { return 0x303; }   // tilde
-    case 0xFE54: { return 0x304; }   // macron
-    case 0xFE55: { return 0x306; }   // breve
-    case 0xFE56: { return 0x307; }   // dot above
-    case 0xFE57: { return MARK_DIAERESIS; }
-    case 0xFE58: { return 0x30A; }   // ring
-    case 0xFE59: { return 0x30B; }   // double acute
-    case 0xFE5A: { return 0x30C; }   // caron
-    case 0xFE5B: { return 0x327; }   // cedilla
-    case 0xFE5C: { return 0x328; }   // ogonek
-    case 0xFE60: { return 0x323; }   // dot below
-    case 0xFE61: { return 0x309; }   // hook
-    case 0xFE62: { return 0x31B; }   // horn
-    case 0xFE63: { return 0x335; }   // stroke
-    default: { return 0; }
+    case 0xFE50: {  // grave
+      return 0x300;
+    }
+
+    case 0xFE51: {
+      return MARK_ACUTE;
+    }
+
+    case 0xFE52: {  // circumflex
+      return 0x302;
+    }
+
+    case 0xFE53: {  // tilde
+      return 0x303;
+    }
+
+    case 0xFE54: {  // macron
+      return 0x304;
+    }
+
+    case 0xFE55: {  // breve
+      return 0x306;
+    }
+
+    case 0xFE56: {  // dot above
+      return 0x307;
+    }
+
+    case 0xFE57: {
+      return MARK_DIAERESIS;
+    }
+
+    case 0xFE58: {  // ring
+      return 0x30A;
+    }
+
+    case 0xFE59: {  // double acute
+      return 0x30B;
+    }
+
+    case 0xFE5A: {  // caron
+      return 0x30C;
+    }
+
+    case 0xFE5B: {  // cedilla
+      return 0x327;
+    }
+
+    case 0xFE5C: {  // ogonek
+      return 0x328;
+    }
+
+    case 0xFE60: {  // dot below
+      return 0x323;
+    }
+
+    case 0xFE61: {  // hook
+      return 0x309;
+    }
+
+    case 0xFE62: {  // horn
+      return 0x31B;
+    }
+
+    case 0xFE63: {  // stroke
+      return 0x335;
+    }
+
+    default: {
+      return 0;
+    }
   }
+
   return 0;
 }
 
 // the accent as a character of its own
 fn spacing_accent(mark: int64) -> uint32 {
   switch (mark) {
-    case 0x300: { return 0x60; }
-    case MARK_ACUTE: { return 0xB4; }
-    case 0x302: { return 0x5E; }
-    case 0x303: { return 0x7E; }
-    case 0x304: { return 0xAF; }
-    case 0x306: { return 0x2D8; }
-    case 0x307: { return 0x2D9; }
-    case MARK_DIAERESIS: { return 0xA8; }
-    case 0x30A: { return 0xB0; }
-    case 0x30B: { return 0x2DD; }
-    case 0x30C: { return 0x2C7; }
-    case 0x327: { return 0xB8; }
-    case 0x328: { return 0x2DB; }
-    case 0x335: { return 0x2F; }
-    default: { return (uint32)mark; }
+    case 0x300: {
+      return 0x60;
+    }
+
+    case MARK_ACUTE: {
+      return 0xB4;
+    }
+
+    case 0x302: {
+      return 0x5E;
+    }
+
+    case 0x303: {
+      return 0x7E;
+    }
+
+    case 0x304: {
+      return 0xAF;
+    }
+
+    case 0x306: {
+      return 0x2D8;
+    }
+
+    case 0x307: {
+      return 0x2D9;
+    }
+
+    case MARK_DIAERESIS: {
+      return 0xA8;
+    }
+
+    case 0x30A: {
+      return 0xB0;
+    }
+
+    case 0x30B: {
+      return 0x2DD;
+    }
+
+    case 0x30C: {
+      return 0x2C7;
+    }
+
+    case 0x327: {
+      return 0xB8;
+    }
+
+    case 0x328: {
+      return 0x2DB;
+    }
+
+    case 0x335: {
+      return 0x2F;
+    }
+
+    default: {
+      return (uint32)mark;
+    }
   }
+
   return (uint32)mark;
 }
 
 // quotes on layouts whose quote keys are dead, such as US international
 fn ascii_accent(mark: int64) -> uint32 {
-  if (mark == MARK_ACUTE) { return 0x27; }
-  if (mark == MARK_DIAERESIS) { return 0x22; }
+  if (mark == MARK_ACUTE) {
+    return 0x27;
+  }
+
+  if (mark == MARK_DIAERESIS) {
+    return 0x22;
+  }
+
   return spacing_accent(mark);
 }
 
 fn accented(mark: int64, letter: uint32) -> uint32 {
-  if (letter > (uint32)0xFFFF) { return 0; }
+  if (letter > (uint32)0xFFFF) {
+    return 0;
+  }
+
   var want: int64 = (mark << 16) | (int64)letter;
   var lo: int64 = 0;
   var hi: int64 = X_DEAD_N - 1;
+
   while (lo <= hi) {
     var mid: int64 = (lo + hi) / 2;
     var got: int64 = X_DEAD_TABLE[mid] >> 16;
-    if (got == want) { return (uint32)(X_DEAD_TABLE[mid] & 0xFFFF); }
+
+    if (got == want) {
+      return (uint32)(X_DEAD_TABLE[mid] & 0xFFFF);
+    }
+
     if (got < want) {
       lo = mid + 1;
     } else {
       hi = mid - 1;
     }
   }
+
   return 0;
 }
 
@@ -149,32 +263,62 @@ fn is_modifier(ks: int64) -> bool {
       || ks == 0xFF7F;
 }
 
-export fn mythic_x11_is_dead(keysym: int64) -> bool { return dead_mark(keysym) != 0; }
+export fn mythic_x11_is_dead(keysym: int64) -> bool {
+  return dead_mark(keysym) != 0;
+}
 
 /// the text a key press types. *waiting holds an accent between calls, 0 at first. returns how
 /// many code points it wrote to out, at most 2
 export fn mythic_x11_compose(waiting: int64*, keysym: int64, out: uint32*) -> int32 {
-  if (is_modifier(keysym)) { return 0; }
+  if (is_modifier(keysym)) {
+    return 0;
+  }
+
   var mark: int64 = *waiting;
   var next: int64 = dead_mark(keysym);
   *waiting = next;
+
   if (next != 0) {
-    if (mark == 0) { return 0; }
-    if (mark == next) { *waiting = 0; }
+    if (mark == 0) {
+      return 0;
+    }
+
+    if (mark == next) {
+      *waiting = 0;
+    }
+
     out[0] = spacing_accent(mark);
+
     return 1;
   }
+
   var cp: uint32 = mythic_x11_keysym_to_ucs((uint32)keysym);
-  if (cp < (uint32)32 || cp == (uint32)127) { return 0; }
+
+  if (cp < (uint32)32 || cp == (uint32)127) {
+    return 0;
+  }
+
   out[0] = cp;
-  if (mark == 0) { return 1; }
+
+  if (mark == 0) {
+    return 1;
+  }
+
   var both: uint32 = accented(mark, cp);
+
   if (both != (uint32)0) {
     out[0] = both;
+
     return 1;
   }
+
   out[0] = ascii_accent(mark);
-  if (cp == (uint32)32) { return 1; }
+
+  if (cp == (uint32)32) {
+    return 1;
+  }
+
   out[1] = cp;
+
   return 2;
 }

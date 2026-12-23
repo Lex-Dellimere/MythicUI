@@ -14,19 +14,24 @@ const DT_LINK: uint8 = 10;
 export const SEPARATOR: uint8 = 47;
 
 export fn c_path(path: string) -> uint8* {
-  var p: uint8* = (uint8*)mythic_malloc(path.length + 1);
-  memcpy((rawptr)p, (rawptr)path.chars, path.length);
-  p[path.length] = 0;
-  return p;
+  var ended: uint8* = (uint8*)mythic_malloc(path.length + 1);
+  memcpy((rawptr)ended, (rawptr)path.chars, path.length);
+  ended[path.length] = 0;
+
+  return ended;
 }
 
 /// 0 for nothing there, 1 for a file, 2 for a folder
 export fn kind_of(path: string) -> int32 {
   var st: uint32[36];
-  var p: uint8* = c_path(path);
-  var rc: int64 = syscall(4, p, &st[0]);   // stat
-  free(p);
-  if (rc != 0) { return 0; }
+  var ended: uint8* = c_path(path);
+  var rc: int64 = syscall(4, ended, &st[0]);   // stat
+  free(ended);
+
+  if (rc != 0) {
+    return 0;
+  }
+
   return if ((st[6] & 0xF000) == 0x4000) 2 else 1;
 }
 
@@ -36,72 +41,105 @@ export fn each_entry(
   mythic_entry_cb: fn(rawptr, uint8*, int64, bool) -> void,
   data: rawptr
 ) -> bool {
-  var p: uint8* = c_path(path);
-  var fd: int64 = syscall(2, p, O_DIRECTORY | O_CLOEXEC, 0);   // open
-  free(p);
-  if (fd < 0) { return false; }
+  var ended: uint8* = c_path(path);
+  var fd: int64 = syscall(2, ended, O_DIRECTORY | O_CLOEXEC, 0);   // open
+  free(ended);
+
+  if (fd < 0) {
+    return false;
+  }
+
   var buf: uint8* = (uint8*)mythic_malloc(BUFFER);
+
   while (true) {
-    var n: int64 = syscall(217, fd, buf, BUFFER);              // getdents64
-    if (n <= 0) { break; }
+    var filled: int64 = syscall(217, fd, buf, BUFFER);              // getdents64
+
+    if (filled <= 0) {
+      break;
+    }
+
     var at: int64 = 0;
-    while (at < n) {
+
+    while (at < filled) {
       var name: uint8* = buf + at + 19;
       var len: int64 = 0;
-      while (name[len] != 0) { len = len + 1; }
+
+      while (name[len] != 0) {
+        len = len + 1;
+      }
+
       mythic_entry_cb(data, name, len, is_folder(path, name, len, buf[at + 18]));
       at = at + (int64)buf[at + 16] + ((int64)buf[at + 17] << 8);
     }
   }
+
   free(buf);
   syscall(3, fd);
+
   return true;
 }
 
 // links and file systems that keep no type need a second look
 fn is_folder(folder: string, name: uint8*, len: int64, kind: uint8) -> bool {
-  if (kind != DT_UNKNOWN && kind != DT_LINK) { return kind == DT_DIR; }
+  if (kind != DT_UNKNOWN && kind != DT_LINK) {
+    return kind == DT_DIR;
+  }
+
   var full: uint8* = (uint8*)mythic_malloc(folder.length + len + 2);
   memcpy((rawptr)full, (rawptr)folder.chars, folder.length);
   full[folder.length] = SEPARATOR;
   memcpy((rawptr)(full + folder.length + 1), (rawptr)name, len);
   var folder_too: bool = kind_of(mythic_str_view(full, folder.length + len + 1)) == 2;
   free(full);
+
   return folder_too;
 }
 
-/// the folder the program runs in. out holds n bytes, returns the length
-export fn current_folder(out: uint8*, n: int64) -> int64 {
-  var len: int64 = syscall(79, out, n);    // getcwd counts the zero at the end
+/// the folder the program runs in. out holds room_bytes, returns the length
+export fn current_folder(out: uint8*, room_bytes: int64) -> int64 {
+  var len: int64 = syscall(79, out, room_bytes);    // getcwd counts the zero at the end
+
   return if (len > 0) len - 1 else 0;
 }
 
-export fn is_separator(c: uint8) -> bool { return c == SEPARATOR; }
+export fn is_separator(path_byte: uint8) -> bool {
+  return path_byte == SEPARATOR;
+}
 
 export fn is_absolute(path: string) -> bool {
   return path.length > 0 && path.chars[0] == SEPARATOR;
 }
 
 /// length of the part of an absolute path that has no parent
-export fn root_length(path: string) -> int64 { return 1; }
+export fn root_length(path: string) -> int64 {
+  return 1;
+}
 
 /// the bytes of a file, read by the system as they are used. 0 when it cannot be opened
 export fn map_file(path: string, len: int64*) -> uint8* {
-  var p: uint8* = c_path(path);
-  var fd: int64 = syscall(2, p, O_CLOEXEC, 0);
-  free(p);
-  if (fd < 0) { return 0; }
+  var ended: uint8* = c_path(path);
+  var fd: int64 = syscall(2, ended, O_CLOEXEC, 0);
+  free(ended);
+
+  if (fd < 0) {
+    return 0;
+  }
+
   *len = syscall(8, fd, 0, 2);                          // lseek to the end
   var at: int64 = syscall(9, 0, *len, 1, 2, fd, 0);     // mmap, read only and private
   syscall(3, fd);
+
   return if (at > 0) (uint8*)at else (uint8*)0;
 }
 
-export fn unmap_file(data: uint8*, len: int64) { syscall(11, data, len); }
+export fn unmap_file(data: uint8*, len: int64) {
+  syscall(11, data, len);
+}
 
 export fn open_read(path: string) -> cstring {
-  var p: uint8* = c_path(path);
-  var fp: cstring = fopen((cstring)p, "rb");
-  free(p);
+  var ended: uint8* = c_path(path);
+  var fp: cstring = fopen((cstring)ended, "rb");
+  free(ended);
+
   return fp;
 }

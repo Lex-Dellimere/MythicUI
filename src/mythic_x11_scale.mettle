@@ -10,79 +10,103 @@ import "mythic_x11_monitors";
 const MIN_SIZE: int64 = 16;
 const MAX_SIZE: int64 = 32;
 
-export fn mythic_x11_scale_device_px(x: MythicX11*, logical: int32) -> int32 {
-  return mythic_maxi(1, (int32)((float32)logical * x->scale + 0.5));
+export fn mythic_x11_scale_device_px(x11: MythicX11*, logical: int32) -> int32 {
+  return mythic_maxi(1, (int32)((float32)logical * x11->scale + 0.5));
 }
 
 // MYTHIC_SCALE, else the desktop's Xft.dpi. 0 without either
-fn configured(x: MythicX11*) -> float32 {
-  var scale: float32 = mythic_x11_link_read_xft_dpi(x) / 96.0;
+fn configured(x11: MythicX11*) -> float32 {
+  var scale: float32 = mythic_x11_link_read_xft_dpi(x11) / 96.0;
   var text: MythicBytes;
+
   if (mythic_x11_link_env_str("MYTHIC_SCALE", &text)) {
-    var f: float32 = mythic_x11_link_parse_float(text.data, text.len);
-    if (f > 0.0) { scale = f; }
+    var factor: float32 = mythic_x11_link_parse_float(text.data, text.len);
+
+    if (factor > 0.0) {
+      scale = factor;
+    }
+
     free(text.data);
   }
+
   return if (scale > 0.0) mythic_clampf(scale, 0.5, 8.0) else 0.0;
 }
 
 /// picks the scale the window opens with
-export fn mythic_x11_scale_start(x: MythicX11*, desc: MythicWindowDesc*) {
-  var s: MythicX11Sizing* = &x->sizing;
-  s->min_width = desc->min_width;
-  s->min_height = desc->min_height;
-  s->resizable = desc->resizable;
-  s->configured = configured(x);
-  x->scale = s->configured;
-  if (x->scale == 0.0) {
-    mythic_x11_mon_init(x);
-    x->scale = mythic_x11_mon_scale_here(x);
+export fn mythic_x11_scale_start(x11: MythicX11*, desc: MythicWindowDesc*) {
+  var sizing: MythicX11Sizing* = &x11->sizing;
+  sizing->min_width = desc->min_width;
+  sizing->min_height = desc->min_height;
+  sizing->resizable = desc->resizable;
+  sizing->configured = configured(x11);
+  x11->scale = sizing->configured;
+
+  if (x11->scale == 0.0) {
+    mythic_x11_mon_init(x11);
+    x11->scale = mythic_x11_mon_scale_here(x11);
   }
-  if (x->scale == 0.0) { x->scale = 1.0; }
+
+  if (x11->scale == 0.0) {
+    x11->scale = 1.0;
+  }
 }
 
 /// tells the window manager the smallest size
-export fn mythic_x11_scale_set_size_hints(x: MythicX11*) {
-  var s: MythicX11Sizing* = &x->sizing;
+export fn mythic_x11_scale_set_size_hints(x11: MythicX11*) {
+  var sizing: MythicX11Sizing* = &x11->sizing;
   var hints: uint8[72];
   mythic_x11_zero(&hints[0], 72);
-  if (s->resizable) {
+
+  if (sizing->resizable) {
     mythic_x11_wr32(&hints[0], 0, MIN_SIZE);
-    mythic_x11_wr32(&hints[0], 20, (int64)mythic_x11_scale_device_px(x, s->min_width));
-    mythic_x11_wr32(&hints[0], 24, (int64)mythic_x11_scale_device_px(x, s->min_height));
+    mythic_x11_wr32(&hints[0], 20, (int64)mythic_x11_scale_device_px(x11, sizing->min_width));
+    mythic_x11_wr32(&hints[0], 24, (int64)mythic_x11_scale_device_px(x11, sizing->min_height));
   } else {
     mythic_x11_wr32(&hints[0], 0, MIN_SIZE | MAX_SIZE);
-    mythic_x11_wr32(&hints[0], 20, (int64)x->win_w);
-    mythic_x11_wr32(&hints[0], 24, (int64)x->win_h);
-    mythic_x11_wr32(&hints[0], 28, (int64)x->win_w);
-    mythic_x11_wr32(&hints[0], 32, (int64)x->win_h);
+    mythic_x11_wr32(&hints[0], 20, (int64)x11->win_w);
+    mythic_x11_wr32(&hints[0], 24, (int64)x11->win_h);
+    mythic_x11_wr32(&hints[0], 28, (int64)x11->win_w);
+    mythic_x11_wr32(&hints[0], 32, (int64)x11->win_h);
   }
-  mythic_x11_change_property(x, 40, 41, 32, &hints[0], 72);   // WM_NORMAL_HINTS, WM_SIZE_HINTS
+
+  mythic_x11_change_property(x11, 40, 41, 32, &hints[0], 72);   // WM_NORMAL_HINTS, WM_SIZE_HINTS
 }
 
-fn apply(x: MythicX11*, scale: float32) {
-  if (scale <= 0.0 || scale == x->scale) { return; }
-  x->scale = scale;
-  mythic_x11_scale_set_size_hints(x);
+fn apply(x11: MythicX11*, scale: float32) {
+  if (scale <= 0.0 || scale == x11->scale) {
+    return;
+  }
+
+  x11->scale = scale;
+  mythic_x11_scale_set_size_hints(x11);
   var ev: MythicEvent = { kind: MYTHIC_EV_SCALE, scale: scale };
-  mythic_x11_push_ev(x, ev);
+  mythic_x11_push_ev(x11, ev);
 }
 
 /// after the window or a monitor moved. it waits for replies, so only the wait loop calls it.
 /// true when it asked the server
-export fn mythic_x11_scale_follow(x: MythicX11*) -> bool {
-  var s: MythicX11Sizing* = &x->sizing;
-  if (!s->moved || s->asked > 0.0 || x->monitors.major == 0) { return false; }
-  s->moved = false;
-  apply(x, mythic_x11_mon_scale_here(x));
+export fn mythic_x11_scale_follow(x11: MythicX11*) -> bool {
+  var sizing: MythicX11Sizing* = &x11->sizing;
+
+  if (!sizing->moved || sizing->asked > 0.0 || x11->monitors.major == 0) {
+    return false;
+  }
+
+  sizing->moved = false;
+  apply(x11, mythic_x11_mon_scale_here(x11));
+
   return true;
 }
 
 /// what mythic_set_scale asks for. 0 goes back to the scale from outside the program
 export fn mythic_x11_scale_set(self: rawptr, scale: float32) {
-  var x: MythicX11* = (MythicX11*)self;
-  if (!x->opened || x->dead) { return; }
-  x->sizing.asked = scale;
-  x->sizing.moved = true;
-  apply(x, if (scale > 0.0) scale else x->sizing.configured);
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (!x11->opened || x11->dead) {
+    return;
+  }
+
+  x11->sizing.asked = scale;
+  x11->sizing.moved = true;
+  apply(x11, if (scale > 0.0) scale else x11->sizing.configured);
 }

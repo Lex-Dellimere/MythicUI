@@ -38,29 +38,43 @@ struct ResetPaint {
   focus: float32;
 }
 
-fn paint_row(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var d: RowPaint* = (RowPaint*)data;
-  var top: float32 = mythic_paint_snap(p, r.y - d->up) / p->scale;
-  var line: MythicRect = { x: r.x, y: top, w: r.w, h: mythic_paint_line_w(p, 1.0) / p->scale };
+fn paint_row(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: RowPaint* = (RowPaint*)data;
+  var top: float32 = mythic_paint_snap(painter, rect.y - paint->up) / painter->scale;
+  var line: MythicRect = {
+    x: rect.x,
+    y: top,
+    w: rect.w,
+    h: mythic_paint_line_w(painter, 1.0) / painter->scale
+  };
   var square: MythicCorners;
-  mythic_paint_fill(p, line, square, d->line);
+  mythic_paint_fill(painter, line, square, paint->line);
 }
 
-fn words_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: uint32) {
+fn words_text(ui: MythicUi*, text: string, style: MythicTextStyle, color: uint32) {
   var off: bool = ui->disabled_depth > 0;
   var st: MythicTextStyle = style;
   st.flags = MYTHIC_TEXT_WRAP;
-  mythic_text(ui, s, st, if (off) mythic_theme(ui)->colors.text_disabled else color);
-  if (off) { ui->last_node->opacity = ui->opacity_base; }
+  mythic_text(ui, text, st, if (off) mythic_theme(ui)->colors.text_disabled else color);
+
+  if (off) {
+    ui->last_node->opacity = ui->opacity_base;
+  }
 }
 
 // the words stand for the row's switch or checkbox
-fn close_setting(ui: MythicUi*, n: MythicNode*) {
-  var s: Setting* = (Setting*)n->ext;
-  for i: int64 in s->focus_at..ui->focus_cur->len {
-    var e: MythicFocusEnt = ui->focus_cur->data[i];
-    if (e.flags != MYTHIC_FOCUS_ACTIVATE_SPACE) { continue; }
-    s->words->hit_for = e.id;
+fn close_setting(ui: MythicUi*, node: MythicNode*) {
+  var setting: Setting* = (Setting*)node->ext;
+
+  for i: int64 in setting->focus_at..ui->focus_cur->len {
+    var entry: MythicFocusEnt = ui->focus_cur->data[i];
+
+    if (entry.flags != MYTHIC_FOCUS_ACTIVATE_SPACE) {
+      continue;
+    }
+
+    setting->words->hit_for = entry.id;
+
     return;
   }
 }
@@ -76,13 +90,17 @@ export fn mythic_setting_section(ui: MythicUi*, title: string) {
 /// declare the control next, then close the row with mythic_end. the label is the row's ID scope,
 /// and a click on it reaches a switch or checkbox. note may be ""
 export fn mythic_setting_begin(ui: MythicUi*, label: string, note: string) {
-  var t: MythicTheme* = mythic_theme(ui);
-  var s: Setting* = (Setting*)mythic_arena_alloc_zero(ui->arena, sizeof(Setting));
-  s->focus_at = ui->focus_cur->len;
-  var d: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
+  var theme: MythicTheme* = mythic_theme(ui);
+  var setting: Setting* = (Setting*)mythic_arena_alloc_zero(ui->arena, sizeof(Setting));
+  setting->focus_at = ui->focus_cur->len;
+  var paint: RowPaint* = (RowPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(RowPaint));
   var above: MythicNode* = ui->cur->last;
-  if (above != 0 && above->paint == &paint_row) { d->line = t->colors.border_subtle; }
-  d->up = ui->cur->box.gap / 2.0;
+
+  if (above != 0 && above->paint == &paint_row) {
+    paint->line = theme->colors.border_subtle;
+  }
+
+  paint->up = ui->cur->box.gap / 2.0;
   mythic_row_begin(
     ui,
     {
@@ -93,91 +111,129 @@ export fn mythic_setting_begin(ui: MythicUi*, label: string, note: string) {
     }
   );
   ui->cur->stack_below = NARROW;
-  mythic_node_paint(ui, &paint_row, (rawptr)d);
+  mythic_node_paint(ui, &paint_row, (rawptr)paint);
   ui->cur->opacity = ui->opacity_base;
 
   mythic_column_begin(ui, { width: mythic_grow() });
   mythic_column_begin(ui, { gap: 4 });
-  s->words = ui->cur;
+  setting->words = ui->cur;
   mythic_row_begin(ui, { gap: 8 });
-  s->title = ui->cur;
-  var drop: float32 = mythic_ctx_text_drop(ui, t->type.label, t->ctrl.md.height);
+  setting->title = ui->cur;
+  var drop: float32 = mythic_ctx_text_drop(ui, theme->type.label, theme->ctrl.md.height);
   mythic_column_begin(ui, { pad: { t: drop } });
   var shown: string = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  words_text(ui, shown, t->type.label, t->colors.text_primary);
-  mythic_end(ui);
-  mythic_end(ui);
-  if (note.length > 0) { words_text(ui, note, t->type.caption, t->colors.text_secondary); }
+  words_text(ui, shown, theme->type.label, theme->colors.text_primary);
   mythic_end(ui);
   mythic_end(ui);
 
-  var b: MythicBox = {
+  if (note.length > 0) {
+    words_text(ui, note, theme->type.caption, theme->colors.text_secondary);
+  }
+
+  mythic_end(ui);
+  mythic_end(ui);
+
+  var box: MythicBox = {
     width: mythic_fixed(CONTROL_W),
     gap: 8,
     align_x: MYTHIC_ALIGN_END,
     align_y: MYTHIC_ALIGN_CENTER
   };
-  b.height.min = t->ctrl.md.height;
-  mythic_row_begin(ui, b);
-  ui->cur->ext = (rawptr)s;
+  box.height.min = theme->ctrl.md.height;
+  mythic_row_begin(ui, box);
+  ui->cur->ext = (rawptr)setting;
   ui->cur->end_cb = &close_setting;
   ui->cur->ends_parent = true;
 }
 
-fn paint_reset(ui: MythicUi*, p: MythicPainter*, r: MythicRect, data: rawptr) {
-  var d: ResetPaint* = (ResetPaint*)data;
-  var pad: MythicRect = { x: r.x, y: r.y + r.h - d->line_h, w: r.w, h: d->line_h };
-  mythic_paint_fill(p, pad, mythic_radius(d->radius), d->bg);
-  var base: float32 = mythic_paint_control_baseline(p, d->line_style, r.y, d->control_h);
-  mythic_paint_text_baseline(p, d->text, d->style, r.x + RESET_PAD, base, d->color);
-  mythic_paint_focus_ring(p, pad, d->radius, d->ring, d->focus);
+fn paint_reset(ui: MythicUi*, painter: MythicPainter*, rect: MythicRect, data: rawptr) {
+  var paint: ResetPaint* = (ResetPaint*)data;
+  var pad: MythicRect = {
+    x: rect.x,
+    y: rect.y + rect.h - paint->line_h,
+    w: rect.w,
+    h: paint->line_h
+  };
+  mythic_paint_fill(painter, pad, mythic_radius(paint->radius), paint->bg);
+  var base: float32 = mythic_paint_control_baseline(
+    painter,
+    paint->line_style,
+    rect.y,
+    paint->control_h
+  );
+  mythic_paint_text_baseline(
+    painter,
+    paint->text,
+    paint->style,
+    rect.x + RESET_PAD,
+    base,
+    paint->color
+  );
+  mythic_paint_focus_ring(painter, pad, paint->radius, paint->ring, paint->focus);
 }
 
 // it only takes width, so the row stays as high as it was
 fn reset_button(ui: MythicUi*, label: string) -> MythicResp {
-  var t: MythicTheme* = mythic_theme(ui);
-  var c: MythicColors* = &t->colors;
+  var theme: MythicTheme* = mythic_theme(ui);
+  var colors: MythicColors* = &theme->colors;
   var id: uint64 = mythic_id(ui, label);
-  var d: ResetPaint* = (ResetPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(ResetPaint));
-  d->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
-  d->style = t->type.caption_strong;
-  d->line_style = t->type.label;
-  d->line_h = t->type.label.line_height;
-  d->control_h = t->ctrl.md.height;
-  d->radius = t->radius.sm;
-  var wide: float32 = mythic_ceilf(mythic_text_size(ui, d->text, d->style).x) + 2.0 * RESET_PAD;
-  var high: float32 = mythic_ctx_text_drop(ui, d->line_style, d->control_h) + d->line_h;
+  var paint: ResetPaint* = (ResetPaint*)mythic_arena_alloc_zero(ui->arena, sizeof(ResetPaint));
+  paint->text = mythic_arena_strn(ui->arena, label, mythic_label_len(label));
+  paint->style = theme->type.caption_strong;
+  paint->line_style = theme->type.label;
+  paint->line_h = theme->type.label.line_height;
+  paint->control_h = theme->ctrl.md.height;
+  paint->radius = theme->radius.sm;
+  var wide: float32 = mythic_ceilf(mythic_text_size(
+    ui,
+    paint->text,
+    paint->style
+  ).x) + 2.0 * RESET_PAD;
+  var high: float32 = mythic_ctx_text_drop(ui, paint->line_style, paint->control_h) + paint->line_h;
   mythic_box_begin(ui, { id: id, width: mythic_fixed(wide), height: mythic_fixed(high) });
   var keys: int32 = MYTHIC_FOCUS_ACTIVATE_SPACE | MYTHIC_FOCUS_ACTIVATE_ENTER;
-  var r: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
+  var response: MythicResp = mythic_interact(ui, id, MYTHIC_SENSE_CLICK);
   mythic_focusable(ui, id, keys);
   mythic_end(ui);
-  var a: MythicStateAnim = mythic_anim_states(ui, id, r);
-  d->color = mythic_color_lerp(c->text_secondary, c->text_primary, a.hover);
-  var clear: uint32 = c->bg_hover & (uint32)0x00FFFFFF;
-  var lit: uint32 = mythic_color_lerp(clear, c->bg_hover, a.hover);
-  d->bg = mythic_color_lerp(lit, c->bg_pressed, a.press);
-  d->ring = c->focus_ring;
-  d->focus = a.focus;
-  mythic_node_paint(ui, &paint_reset, (rawptr)d);
-  return r;
+  var anim: MythicStateAnim = mythic_anim_states(ui, id, response);
+  paint->color = mythic_color_lerp(colors->text_secondary, colors->text_primary, anim.hover);
+  var clear: uint32 = colors->bg_hover & (uint32)0x00FFFFFF;
+  var lit: uint32 = mythic_color_lerp(clear, colors->bg_hover, anim.hover);
+  paint->bg = mythic_color_lerp(lit, colors->bg_pressed, anim.press);
+  paint->ring = colors->focus_ring;
+  paint->focus = anim.focus;
+  mythic_node_paint(ui, &paint_reset, (rawptr)paint);
+
+  return response;
 }
 
 /// goes in a row, after the control. while changed is true a small button with label stands behind
 /// the row's own label. true when it was clicked, and the app then puts the default back
 export fn mythic_setting_reset(ui: MythicUi*, label: string, changed: bool) -> bool {
   var here: MythicNode* = ui->cur;
-  var n: MythicNode* = here;
-  while (n != 0 && n->end_cb != &close_setting) { n = n->parent; }
-  if (!changed || n == 0) { return false; }
-  var s: Setting* = (Setting*)n->ext;
-  ui->cur = s->title;
-  var r: MythicResp = reset_button(ui, label);
-  ui->cur = here;
-  if (r.clicked) { ui->repass = true; }   // the control was declared before its value changed
-  // the button goes away with the change, so the keyboard moves on to the control
-  if (r.clicked && ui->focus_visible && s->focus_at < ui->focus_cur->len) {
-    mythic_focus_set(ui, ui->focus_cur->data[s->focus_at].id);
+  var node: MythicNode* = here;
+
+  while (node != 0 && node->end_cb != &close_setting) {
+    node = node->parent;
   }
-  return r.clicked;
+
+  if (!changed || node == 0) {
+    return false;
+  }
+
+  var setting: Setting* = (Setting*)node->ext;
+  ui->cur = setting->title;
+  var response: MythicResp = reset_button(ui, label);
+  ui->cur = here;
+
+  if (response.clicked) {  // the control was declared before its value changed
+    ui->repass = true;
+  }
+
+  // the button goes away with the change, so the keyboard moves on to the control
+  if (response.clicked && ui->focus_visible && setting->focus_at < ui->focus_cur->len) {
+    mythic_focus_set(ui, ui->focus_cur->data[setting->focus_at].id);
+  }
+
+  return response.clicked;
 }

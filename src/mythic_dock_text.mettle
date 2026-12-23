@@ -1,12 +1,13 @@
-// a dock's arrangement as one line of text, such as
-// dock1 (r 0 (t 240 *"files" -"outline") (m 0 *f"main.ves"))
-// r row, c column, t tabs, m tabs that stay. * in front, + open, - closed, f a file
+// a dock's arrangement as one line of text
 import "std/mem";
 import "mythic_base";
 import "mythic_types";
 import "mythic_ui";
 import "mythic_dock_types";
 import "mythic_dock_tree";
+
+// dock1 (r 0 (t 240 *"files" -"outline") (m 0 *f"main.ves")): r row, c column, t tabs, m tabs that
+// stay, * in front, + open, - closed, f a file
 
 const HEAD: string = "dock1 ";
 const DEPTH: int32 = 24;
@@ -19,69 +20,111 @@ struct Writer {
   n: int64;
 }
 
-fn put(w: Writer*, b: int32) {
-  if (w->out != 0) { w->out[w->n] = (uint8)b; }
-  w->n = w->n + 1;
+fn put(writer: Writer*, added_byte: int32) {
+  if (writer->out != 0) {
+    writer->out[writer->n] = (uint8)added_byte;
+  }
+
+  writer->n = writer->n + 1;
 }
 
-fn put_number(w: Writer*, v: int64) {
-  if (v >= 10) { put_number(w, v / 10); }
-  put(w, 48 + (int32)(v % 10));
+fn put_number(writer: Writer*, whole_number: int64) {
+  if (whole_number >= 10) {
+    put_number(writer, whole_number / 10);
+  }
+
+  put(writer, 48 + (int32)(whole_number % 10));
 }
 
-fn put_name(w: Writer*, t: MythicDockTab*, front: uint64) {
-  put(w, 32);
-  if (!t->open) { put(w, 45); }              // -
-  else if (t->key == front) { put(w, 42); }  // *
-  else { put(w, 43); }                       // +
-  if (t->file) { put(w, 102); }
-  put(w, 34);
-  for i: int64 in 0..t->len {
-    var b: int32 = (int32)t->name[i];
-    if (b == 34 || b == 92) { put(w, 92); }
-    if (b == 10) {
-      put(w, 92);
-      b = 110;
+fn put_name(writer: Writer*, tab: MythicDockTab*, front: uint64) {
+  put(writer, 32);
+
+  if (!tab->open) {  // -
+    put(writer, 45);
+  } else if (tab->key == front) {  // *
+    put(writer, 42);
+  } else {  // +
+    put(writer, 43);
+  }
+
+  if (tab->file) {
+    put(writer, 102);
+  }
+
+  put(writer, 34);
+
+  for i: int64 in 0..tab->len {
+    var letter: int32 = (int32)tab->name[i];
+
+    if (letter == 34 || letter == 92) {
+      put(writer, 92);
     }
-    put(w, b);
+
+    if (letter == 10) {
+      put(writer, 92);
+      letter = 110;
+    }
+
+    put(writer, letter);
   }
-  put(w, 34);
+
+  put(writer, 34);
 }
 
-fn put_pane(w: Writer*, i: int32) {
-  var p: MythicDockPane* = mythic_dock_tree_pane_at(w->d, i);
-  put(w, 40);
-  if (p->kind == MYTHIC_PANE_ROW) { put(w, 114); }
-  else if (p->kind == MYTHIC_PANE_COLUMN) { put(w, 99); }
-  else { put(w, if (p->stays) 109 else 116); }
-  put(w, 32);
-  put_number(w, (int64)mythic_iround(mythic_maxf(0.0, p->size)));
-  for k: int64 in 0..p->tabs.len { put_name(w, &p->tabs.data[k], p->front); }
-  var c: int32 = p->first;
-  while (c != 0) {
-    put(w, 32);
-    put_pane(w, c);
-    c = mythic_dock_tree_pane_at(w->d, c)->next;
+fn put_pane(writer: Writer*, pane_index: int32) {
+  var pane: MythicDockPane* = mythic_dock_tree_pane_at(writer->d, pane_index);
+  put(writer, 40);
+
+  if (pane->kind == MYTHIC_PANE_ROW) {
+    put(writer, 114);
+  } else if (pane->kind == MYTHIC_PANE_COLUMN) {
+    put(writer, 99);
+  } else {
+    put(writer, if (pane->stays) 109 else 116);
   }
-  put(w, 41);
+
+  put(writer, 32);
+  put_number(writer, (int64)mythic_iround(mythic_maxf(0.0, pane->size)));
+
+  for k: int64 in 0..pane->tabs.len {
+    put_name(writer, &pane->tabs.data[k], pane->front);
+  }
+
+  var child: int32 = pane->first;
+
+  while (child != 0) {
+    put(writer, 32);
+    put_pane(writer, child);
+    child = mythic_dock_tree_pane_at(writer->d, child)->next;
+  }
+
+  put(writer, 41);
 }
 
-fn put_all(w: Writer*) {
-  for i: int64 in 0..HEAD.length { put(w, (int32)(uint8)HEAD[i]); }
-  put_pane(w, w->d->root);
+fn put_all(writer: Writer*) {
+  for i: int64 in 0..HEAD.length {
+    put(writer, (int32)(uint8)HEAD[i]);
+  }
+
+  put_pane(writer, writer->d->root);
 }
 
 /// the arrangement as text, for mythic_dock_load. valid for this frame
-export fn mythic_dock_text(ui: MythicUi*, d: MythicDock*) -> string {
-  mythic_dock_tree_ready(d);
-  if (d->listed) { mythic_dock_tree_drop_lost_files(d); }
-  var w: Writer = { d: d };
-  put_all(&w);
-  w.out = (uint8*)mythic_arena_alloc(ui->arena, w.n + 1);
-  w.n = 0;
-  put_all(&w);
-  w.out[w.n] = (uint8)0;
-  return mythic_str_view(w.out, w.n);
+export fn mythic_dock_text(ui: MythicUi*, dock: MythicDock*) -> string {
+  mythic_dock_tree_ready(dock);
+
+  if (dock->listed) {
+    mythic_dock_tree_drop_lost_files(dock);
+  }
+
+  var writer: Writer = { d: dock };
+  put_all(&writer);
+  writer.out = (uint8*)mythic_arena_alloc(ui->arena, writer.n + 1);
+  writer.n = 0;
+  put_all(&writer);
+  writer.out[writer.n] = (uint8)0;
+
+  return mythic_str_view(writer.out, writer.n);
 }
 
 struct Reader {
@@ -94,122 +137,217 @@ struct Reader {
   middles: int32;
 }
 
-fn peek(r: Reader*) -> int32 {
-  while (r->at < r->n && (r->s[r->at] == (uint8)32 || r->s[r->at] == (uint8)10)) {
-    r->at = r->at + 1;
+fn peek(reader: Reader*) -> int32 {
+  while (reader->at < reader->n
+      && (reader->s[reader->at] == (uint8)32 || reader->s[reader->at] == (uint8)10)) {
+    reader->at = reader->at + 1;
   }
-  return if (r->at < r->n) (int32)r->s[r->at] else -1;
+
+  return if (reader->at < reader->n) (int32)reader->s[reader->at] else -1;
 }
 
-fn take(r: Reader*, b: int32) -> bool {
-  if (peek(r) != b) { return false; }
-  r->at = r->at + 1;
-  return true;
-}
-
-fn read_size(r: Reader*) -> float32 {
-  var v: int64 = 0;
-  if (peek(r) < 48 || peek(r) > 57) { return -1.0; }
-  while (r->at < r->n && r->s[r->at] >= (uint8)48 && r->s[r->at] <= (uint8)57) {
-    if (v < 100000) { v = v * 10 + (int64)(r->s[r->at] - (uint8)48); }
-    r->at = r->at + 1;
-  }
-  return (float32)v;
-}
-
-fn read_tab(r: Reader*, pane: int32, mark: int32) -> bool {
-  r->at = r->at + 1;
-  r->tabs = r->tabs + 1;
-  var file: bool = r->at < r->n && r->s[r->at] == (uint8)102;
-  if (file) { r->at = r->at + 1; }
-  if (r->tabs > TABS || r->at >= r->n || r->s[r->at] != (uint8)34) { return false; }
-  var from: int64 = r->at + 1;
-  var end: int64 = from;
-  while (end < r->n && r->s[end] != (uint8)34) {
-    end = end + (if (r->s[end] == (uint8)92) 2 else 1);
-  }
-  if (end >= r->n || end == from) { return false; }
-  var name: uint8* = (uint8*)mythic_malloc(end - from + 1);
-  var n: int64 = 0;
-  var i: int64 = from;
-  while (i < end) {
-    var escaped: bool = r->s[i] == (uint8)92;
-    if (escaped) { i = i + 1; }
-    name[n] = r->s[i];
-    if (escaped && r->s[i] == (uint8)110) { name[n] = (uint8)10; }
-    n = n + 1;
-    i = i + 1;
-  }
-  r->at = end + 1;
-  var t: MythicDockTab = mythic_dock_tree_make_tab(mythic_str_view(name, n));
-  free((rawptr)name);
-  if (mythic_dock_tree_find(r->d, t.key).pane != 0) {
-    free((rawptr)t.name);
+fn take(reader: Reader*, wanted_byte: int32) -> bool {
+  if (peek(reader) != wanted_byte) {
     return false;
   }
-  t.open = mark != 45;
-  t.file = file;
-  if (mark == 42) { mythic_dock_tree_pane_at(r->d, pane)->front = t.key; }
-  mythic_dock_tree_put_tab(r->d, pane, 0x7FFFFFFF, t);
+
+  reader->at = reader->at + 1;
+
   return true;
 }
 
-fn kind_of(b: int32) -> int32 {
-  if (b == 114) { return MYTHIC_PANE_ROW; }
-  if (b == 99) { return MYTHIC_PANE_COLUMN; }
-  return if (b == 116 || b == 109) MYTHIC_PANE_STACK else -1;
+fn read_size(reader: Reader*) -> float32 {
+  var size: int64 = 0;
+
+  if (peek(reader) < 48 || peek(reader) > 57) {
+    return -1.0;
+  }
+
+  while (reader->at < reader->n && reader->s[reader->at] >= (uint8)48
+      && reader->s[reader->at] <= (uint8)57) {
+    if (size < 100000) {
+      size = size * 10 + (int64)(reader->s[reader->at] - (uint8)48);
+    }
+
+    reader->at = reader->at + 1;
+  }
+
+  return (float32)size;
+}
+
+fn read_tab(reader: Reader*, pane: int32, mark: int32) -> bool {
+  reader->at = reader->at + 1;
+  reader->tabs = reader->tabs + 1;
+  var file: bool = reader->at < reader->n && reader->s[reader->at] == (uint8)102;
+
+  if (file) {
+    reader->at = reader->at + 1;
+  }
+
+  if (reader->tabs > TABS || reader->at >= reader->n || reader->s[reader->at] != (uint8)34) {
+    return false;
+  }
+
+  var from: int64 = reader->at + 1;
+  var end: int64 = from;
+
+  while (end < reader->n && reader->s[end] != (uint8)34) {
+    end = end + (if (reader->s[end] == (uint8)92) 2 else 1);
+  }
+
+  if (end >= reader->n || end == from) {
+    return false;
+  }
+
+  var name: uint8* = (uint8*)mythic_malloc(end - from + 1);
+  var count: int64 = 0;
+  var i: int64 = from;
+
+  while (i < end) {
+    var escaped: bool = reader->s[i] == (uint8)92;
+
+    if (escaped) {
+      i = i + 1;
+    }
+
+    name[count] = reader->s[i];
+
+    if (escaped && reader->s[i] == (uint8)110) {
+      name[count] = (uint8)10;
+    }
+
+    count = count + 1;
+    i = i + 1;
+  }
+
+  reader->at = end + 1;
+  var tab: MythicDockTab = mythic_dock_tree_make_tab(mythic_str_view(name, count));
+  free((rawptr)name);
+
+  if (mythic_dock_tree_find(reader->d, tab.key).pane != 0) {
+    free((rawptr)tab.name);
+
+    return false;
+  }
+
+  tab.open = mark != 45;
+  tab.file = file;
+
+  if (mark == 42) {
+    mythic_dock_tree_pane_at(reader->d, pane)->front = tab.key;
+  }
+
+  mythic_dock_tree_put_tab(reader->d, pane, 0x7FFFFFFF, tab);
+
+  return true;
+}
+
+fn kind_of(kind_byte: int32) -> int32 {
+  if (kind_byte == 114) {
+    return MYTHIC_PANE_ROW;
+  }
+
+  if (kind_byte == 99) {
+    return MYTHIC_PANE_COLUMN;
+  }
+
+  return if (kind_byte == 116 || kind_byte == 109) MYTHIC_PANE_STACK else -1;
 }
 
 // 0 when the text is damaged
-fn read_pane(r: Reader*, depth: int32) -> int32 {
-  r->panes = r->panes + 1;
-  if (depth > DEPTH || r->panes > PANES || !take(r, 40)) { return 0; }
-  var letter: int32 = peek(r);
-  var kind: int32 = kind_of(letter);
-  if (kind < 0) { return 0; }
-  r->at = r->at + 1;
-  var pane: int32 = mythic_dock_tree_new_pane(r->d, kind);
-  if (letter == 109) {
-    mythic_dock_tree_pane_at(r->d, pane)->stays = true;
-    r->middles = r->middles + 1;
+fn read_pane(reader: Reader*, depth: int32) -> int32 {
+  reader->panes = reader->panes + 1;
+
+  if (depth > DEPTH || reader->panes > PANES || !take(reader, 40)) {
+    return 0;
   }
-  var size: float32 = read_size(r);
-  if (size < 0.0) { return 0; }
-  mythic_dock_tree_pane_at(r->d, pane)->size = size;
+
+  var letter: int32 = peek(reader);
+  var kind: int32 = kind_of(letter);
+
+  if (kind < 0) {
+    return 0;
+  }
+
+  reader->at = reader->at + 1;
+  var pane: int32 = mythic_dock_tree_new_pane(reader->d, kind);
+
+  if (letter == 109) {
+    mythic_dock_tree_pane_at(reader->d, pane)->stays = true;
+    reader->middles = reader->middles + 1;
+  }
+
+  var size: float32 = read_size(reader);
+
+  if (size < 0.0) {
+    return 0;
+  }
+
+  mythic_dock_tree_pane_at(reader->d, pane)->size = size;
   var parts: int32 = 0;
-  while (peek(r) != 41) {
-    var mark: int32 = peek(r);
+
+  while (peek(reader) != 41) {
+    var mark: int32 = peek(reader);
+
     if (kind == MYTHIC_PANE_STACK) {
-      if ((mark != 42 && mark != 43 && mark != 45) || !read_tab(r, pane, mark)) { return 0; }
+      if ((mark != 42 && mark != 43 && mark != 45) || !read_tab(reader, pane, mark)) {
+        return 0;
+      }
     } else {
-      var child: int32 = read_pane(r, depth + 1);
-      if (child == 0) { return 0; }
-      mythic_dock_tree_add_child(r->d, pane, child);
+      var child: int32 = read_pane(reader, depth + 1);
+
+      if (child == 0) {
+        return 0;
+      }
+
+      mythic_dock_tree_add_child(reader->d, pane, child);
     }
+
     parts = parts + 1;
   }
-  r->at = r->at + 1;
-  if (parts < 2 && kind != MYTHIC_PANE_STACK) { return 0; }
-  if (parts == 0 && letter != 109) { return 0; }
+
+  reader->at = reader->at + 1;
+
+  if (parts < 2 && kind != MYTHIC_PANE_STACK) {
+    return 0;
+  }
+
+  if (parts == 0 && letter != 109) {
+    return 0;
+  }
+
   return pane;
 }
 
 /// takes over a saved arrangement. false when the text is damaged, and the dock stays as it was
-export fn mythic_dock_load(d: MythicDock*, text: string) -> bool {
+export fn mythic_dock_load(dock: MythicDock*, text: string) -> bool {
   var fresh: MythicDock;
   var none: MythicDockPane;
-  if (text.length < HEAD.length) { return false; }
-  for i: int64 in 0..HEAD.length { if (text[i] != HEAD[i]) { return false; } }
-  mythic_vec_push<MythicDockPane>(&fresh.panes, none);
-  var r: Reader = { d: &fresh, s: (uint8*)text.chars, n: (int64)text.length, at: HEAD.length };
-  fresh.root = read_pane(&r, 0);
-  if (fresh.root == 0 || r.middles != 1 || peek(&r) != -1) {
-    mythic_dock_tree_free_all(&fresh);
+
+  if (text.length < HEAD.length) {
     return false;
   }
-  fresh.changes = d->changes + 1;
-  fresh.told = d->told;
-  mythic_dock_tree_free_all(d);
-  *d = fresh;
+
+  for i: int64 in 0..HEAD.length {
+    if (text[i] != HEAD[i]) {
+      return false;
+    }
+  }
+
+  mythic_vec_push<MythicDockPane>(&fresh.panes, none);
+  var reader: Reader = { d: &fresh, s: (uint8*)text.chars, n: (int64)text.length, at: HEAD.length };
+  fresh.root = read_pane(&reader, 0);
+
+  if (fresh.root == 0 || reader.middles != 1 || peek(&reader) != -1) {
+    mythic_dock_tree_free_all(&fresh);
+
+    return false;
+  }
+
+  fresh.changes = dock->changes + 1;
+  fresh.told = dock->told;
+  mythic_dock_tree_free_all(dock);
+  *dock = fresh;
+
   return true;
 }

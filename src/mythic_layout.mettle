@@ -13,160 +13,221 @@ const STACK_GAP: float32 = 8.0;
 
 /// A nonzero b.id is the ID scope until mythic_end. With b.floating.attach set it floats: it is
 /// placed against its target after the main tree and drawn above it.
-export fn mythic_box_begin(ui: MythicUi*, b: MythicBox) {
-  var n: MythicNode* = 0;
-  if (b.floating.attach != MYTHIC_ATTACH_NONE) { n = mythic_ctx_float_add(ui); }
-  else { n = mythic_ctx_node_add(ui, MYTHIC_NODE_BOX); }
-  n->box = b;
-  if (b.id != 0) {
-    n->nid = b.id;
-    mythic_vec_push<uint64>(&ui->id_stack, b.id);
+export fn mythic_box_begin(ui: MythicUi*, box: MythicBox) {
+  var node: MythicNode* = 0;
+
+  if (box.floating.attach != MYTHIC_ATTACH_NONE) {
+    node = mythic_ctx_float_add(ui);
+  } else {
+    node = mythic_ctx_node_add(ui, MYTHIC_NODE_BOX);
   }
-  ui->cur = n;
+
+  node->box = box;
+
+  if (box.id != 0) {
+    node->nid = box.id;
+    mythic_vec_push<uint64>(&ui->id_stack, box.id);
+  }
+
+  ui->cur = node;
 }
 
 /// a box over the open one's children and outside its layout, placed in it by its own align_x and
 /// align_y and moved by shift px. close it with mythic_end
-export fn mythic_overlay_begin(ui: MythicUi*, b: MythicBox, shift: MythicVec2) {
-  var n: MythicNode* = mythic_ctx_overlay_add(ui);
-  n->box = b;
-  n->shift = shift;
-  if (b.id != 0) {
-    n->nid = b.id;
-    mythic_vec_push<uint64>(&ui->id_stack, b.id);
+export fn mythic_overlay_begin(ui: MythicUi*, box: MythicBox, shift: MythicVec2) {
+  var node: MythicNode* = mythic_ctx_overlay_add(ui);
+  node->box = box;
+  node->shift = shift;
+
+  if (box.id != 0) {
+    node->nid = box.id;
+    mythic_vec_push<uint64>(&ui->id_stack, box.id);
   }
-  ui->cur = n;
+
+  ui->cur = node;
 }
 
 /// closes the innermost box, card, scroll view or list
 export fn mythic_end(ui: MythicUi*) {
-  var n: MythicNode* = ui->cur;
-  if (n == 0 || n == ui->root) { return; }
-  var mythic_end_cb: fn(MythicUi*, MythicNode*) -> void = n->end_cb;
-  if (mythic_end_cb != 0) {
-    n->end_cb = 0;
-    mythic_end_cb(ui, n);
+  var node: MythicNode* = ui->cur;
+
+  if (node == 0 || node == ui->root) {
+    return;
   }
-  if (n->box.id != 0) { mythic_pop_id(ui); }
-  ui->last_node = if (n->last_before != 0) n->last_before else n;
-  ui->cur = n->parent;
-  if (n->ends_parent) { mythic_end(ui); }
+
+  var mythic_end_cb: fn(MythicUi*, MythicNode*) -> void = node->end_cb;
+
+  if (mythic_end_cb != 0) {
+    node->end_cb = 0;
+    mythic_end_cb(ui, node);
+  }
+
+  if (node->box.id != 0) {
+    mythic_pop_id(ui);
+  }
+
+  ui->last_node = if (node->last_before != 0) node->last_before else node;
+  ui->cur = node->parent;
+
+  if (node->ends_parent) {
+    mythic_end(ui);
+  }
 }
 
-export fn mythic_row_begin(ui: MythicUi*, b: MythicBox) {
-  var c: MythicBox = b;
-  c.dir = MYTHIC_DIR_ROW;
-  mythic_box_begin(ui, c);
+export fn mythic_row_begin(ui: MythicUi*, box: MythicBox) {
+  var laid: MythicBox = box;
+  laid.dir = MYTHIC_DIR_ROW;
+  mythic_box_begin(ui, laid);
 }
 
-export fn mythic_column_begin(ui: MythicUi*, b: MythicBox) {
-  var c: MythicBox = b;
-  c.dir = MYTHIC_DIR_COLUMN;
-  mythic_box_begin(ui, c);
+export fn mythic_column_begin(ui: MythicUi*, box: MythicBox) {
+  var laid: MythicBox = box;
+  laid.dir = MYTHIC_DIR_COLUMN;
+  mythic_box_begin(ui, laid);
 }
 
 /// grows along the parent's main axis
 export fn mythic_spacer(ui: MythicUi*) {
-  var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_SPACER);
+
   if (ui->cur->box.dir == MYTHIC_DIR_ROW) {
-    n->box.width.mode = MYTHIC_GROW;
+    node->box.width.mode = MYTHIC_GROW;
   } else {
-    n->box.height.mode = MYTHIC_GROW;
+    node->box.height.mode = MYTHIC_GROW;
   }
 }
 
 export fn mythic_fit() -> MythicSize {
-  var s: MythicSize = { mode: MYTHIC_FIT };
-  return s;
+  var size: MythicSize = { mode: MYTHIC_FIT };
+
+  return size;
 }
+
 export fn mythic_grow() -> MythicSize {
-  var s: MythicSize = { mode: MYTHIC_GROW, value: 1.0 };
-  return s;
+  var size: MythicSize = { mode: MYTHIC_GROW, value: 1.0 };
+
+  return size;
 }
+
 export fn mythic_grow_w(weight: float32) -> MythicSize {
-  var s: MythicSize = { mode: MYTHIC_GROW, value: weight };
-  return s;
+  var size: MythicSize = { mode: MYTHIC_GROW, value: weight };
+
+  return size;
 }
-export fn mythic_fixed(v: float32) -> MythicSize {
-  var s: MythicSize = { mode: MYTHIC_FIXED, value: v };
-  return s;
+
+export fn mythic_fixed(value: float32) -> MythicSize {
+  var size: MythicSize = { mode: MYTHIC_FIXED, value: value };
+
+  return size;
 }
-export fn mythic_pct(p: float32) -> MythicSize {
-  var s: MythicSize = { mode: MYTHIC_PERCENT, value: p };
-  return s;
+
+export fn mythic_pct(percent: float32) -> MythicSize {
+  var size: MythicSize = { mode: MYTHIC_PERCENT, value: percent };
+
+  return size;
 }
+
 export fn mythic_pad(all: float32) -> MythicInsets {
-  var i: MythicInsets = { l: all, t: all, r: all, b: all };
-  return i;
-}
-export fn mythic_pad_xy(x: float32, y: float32) -> MythicInsets {
-  var i: MythicInsets = { l: x, t: y, r: x, b: y };
-  return i;
-}
-export fn mythic_radius(r: float32) -> MythicCorners {
-  var c: MythicCorners = { tl: r, tr: r, br: r, bl: r };
-  return c;
+  var insets: MythicInsets = { l: all, t: all, r: all, b: all };
+
+  return insets;
 }
 
-/// copies s. Its min width is the longest word with MYTHIC_TEXT_WRAP, 0 with
+export fn mythic_pad_xy(across: float32, down: float32) -> MythicInsets {
+  var insets: MythicInsets = { l: across, t: down, r: across, b: down };
+
+  return insets;
+}
+
+export fn mythic_radius(radius: float32) -> MythicCorners {
+  var corners: MythicCorners = { tl: radius, tr: radius, br: radius, bl: radius };
+
+  return corners;
+}
+
+/// copies text. Its min width is the longest word with MYTHIC_TEXT_WRAP, 0 with
 /// MYTHIC_TEXT_ELLIPSIS, else the widest line.
-export fn mythic_text(ui: MythicUi*, s: string, style: MythicTextStyle, color: uint32) {
-  mythic_text_runs(ui, s, style, color, (MythicTextRun*)0, 0);
+export fn mythic_text(ui: MythicUi*, text: string, style: MythicTextStyle, color: uint32) {
+  mythic_text_runs(ui, text, style, color, (MythicTextRun*)0, 0);
 }
 
-/// mythic_text with colors, fonts and lines on parts of s. color covers the bytes outside every
-/// run. copies s and runs
+/// mythic_text with colors, fonts and lines on parts of text. color covers the bytes outside every
+/// run. copies text and runs
 export fn mythic_text_runs(
   ui: MythicUi*,
-  s: string,
+  text: string,
   style: MythicTextStyle,
   color: uint32,
   runs: MythicTextRun*,
   count: int32
 ) {
-  var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_TEXT);
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_TEXT);
+
   if (count > 0) {
     var bytes: int64 = (int64)count * sizeof(MythicTextRun);
-    n->runs = (MythicTextRun*)mythic_arena_alloc(ui->arena, bytes);
-    memcpy((rawptr)n->runs, (rawptr)runs, bytes);
-    n->run_count = count;
+    node->runs = (MythicTextRun*)mythic_arena_alloc(ui->arena, bytes);
+    memcpy((rawptr)node->runs, (rawptr)runs, bytes);
+    node->run_count = count;
   }
-  n->text = mythic_arena_str(ui->arena, s);
-  n->style = style;
-  n->color = color;
-  var w: float32 = 0.0;
+
+  node->text = mythic_arena_str(ui->arena, text);
+  node->style = style;
+  node->color = color;
+  var width: float32 = 0.0;
   var mw: float32 = 0.0;
-  if (ui->fonts != 0 && s.length > 0) {
+
+  if (ui->fonts != 0 && text.length > 0) {
     var sc: float32 = ui->scale;
-    if (sc <= 0.0) { sc = 1.0; }
+
+    if (sc <= 0.0) {
+      sc = 1.0;
+    }
+
     var sp: MythicTextSpec = mythic_paint_text_spec(sc, style);
-    var l: MythicTextLayout* = mythic_text_layout_runs(ui->fonts, sp, s, runs, count);
-    w = l->width / sc;
-    mw = w;
+    var layout: MythicTextLayout* = mythic_text_layout_runs(ui->fonts, sp, text, runs, count);
+    width = layout->width / sc;
+    mw = width;
+
     if ((style.flags & MYTHIC_TEXT_WRAP) != 0) {
-      mw = mythic_minf(w, l->min_width / sc);
+      mw = mythic_minf(width, layout->min_width / sc);
     } else if ((style.flags & MYTHIC_TEXT_ELLIPSIS) != 0) {
       mw = 0.0;
     }
   }
-  n->fit.x = w;
-  n->fit.y = style.line_height;
-  n->minc.x = mw;
-  n->minc.y = style.line_height;
+
+  node->fit.x = width;
+  node->fit.y = style.line_height;
+  node->minc.x = mw;
+  node->minc.y = style.line_height;
 }
 
-/// width and line height of s on one line, in logical px, measured as mythic_text draws it
-export fn mythic_text_size(ui: MythicUi*, s: string, style: MythicTextStyle) -> MythicVec2 {
-  var r: MythicVec2 = { x: 0.0, y: style.line_height };
-  if (ui->fonts == 0 || s.length == 0) { return r; }
+/// width and line height of text on one line, in logical px, measured as mythic_text draws it
+export fn mythic_text_size(ui: MythicUi*, text: string, style: MythicTextStyle) -> MythicVec2 {
+  var point: MythicVec2 = { x: 0.0, y: style.line_height };
+
+  if (ui->fonts == 0 || text.length == 0) {
+    return point;
+  }
+
   var sc: float32 = ui->scale;
-  if (sc <= 0.0) { sc = 1.0; }
-  r.x = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, style), s) / sc;
-  return r;
+
+  if (sc <= 0.0) {
+    sc = 1.0;
+  }
+
+  point.x = mythic_text_width(ui->fonts, mythic_paint_text_spec(sc, style), text) / sc;
+
+  return point;
 }
 
-export fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize, radius: float32) {
-  mythic_image_fit(ui, image, w, h, radius, MYTHIC_IMAGE_STRETCH);
+export fn mythic_image(
+  ui: MythicUi*,
+  image: int32,
+  width: MythicSize,
+  height: MythicSize,
+  radius: float32
+) {
+  mythic_image_fit(ui, image, width, height, radius, MYTHIC_IMAGE_STRETCH);
 }
 
 /// keeps the image's proportions: MYTHIC_IMAGE_INSIDE shows all of it in the middle of the box,
@@ -174,17 +235,17 @@ export fn mythic_image(ui: MythicUi*, image: int32, w: MythicSize, h: MythicSize
 export fn mythic_image_fit(
   ui: MythicUi*,
   image: int32,
-  w: MythicSize,
-  h: MythicSize,
+  width: MythicSize,
+  height: MythicSize,
   radius: float32,
   fit: int32
 ) {
-  var n: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_IMAGE);
-  n->image_fit = fit;
-  n->image = image;
-  n->box.width = w;
-  n->box.height = h;
-  n->box.radius = mythic_radius(radius);
+  var node: MythicNode* = mythic_ctx_node_add(ui, MYTHIC_NODE_IMAGE);
+  node->image_fit = fit;
+  node->image = image;
+  node->box.width = width;
+  node->box.height = height;
+  node->box.radius = mythic_radius(radius);
 }
 
 /// the callback gets the node's final rect
@@ -193,614 +254,913 @@ export fn mythic_node_paint(
   mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void,
   data: rawptr
 ) {
-  var n: MythicNode* = ui->last_node;
-  if (n == 0) { n = ui->cur; }
-  n->paint = mythic_paint_cb;
-  n->paint_data = data;
+  var node: MythicNode* = ui->last_node;
+
+  if (node == 0) {
+    node = ui->cur;
+  }
+
+  node->paint = mythic_paint_cb;
+  node->paint_data = data;
 }
 
-fn sz(n: MythicNode*, ax: int32) -> MythicSize {
+fn sz(node: MythicNode*, ax: int32) -> MythicSize {
   if (ax == 0) {
-    return n->box.width;
+    return node->box.width;
   }
-  return n->box.height;
+
+  return node->box.height;
 }
-fn fitv(n: MythicNode*, ax: int32) -> float32 {
+
+fn fitv(node: MythicNode*, ax: int32) -> float32 {
   if (ax == 0) {
-    return n->fit.x;
+    return node->fit.x;
   }
-  return n->fit.y;
+
+  return node->fit.y;
 }
-fn minv(n: MythicNode*, ax: int32) -> float32 {
+
+fn minv(node: MythicNode*, ax: int32) -> float32 {
   if (ax == 0) {
-    return n->minc.x;
+    return node->minc.x;
   }
-  return n->minc.y;
+
+  return node->minc.y;
 }
-fn set_fit(n: MythicNode*, ax: int32, v: float32, m: float32) {
+
+fn set_fit(node: MythicNode*, ax: int32, wanted: float32, least: float32) {
   if (ax == 0) {
-    n->fit.x = v;
-    n->minc.x = m;
+    node->fit.x = wanted;
+    node->minc.x = least;
   } else {
-    n->fit.y = v;
-    n->minc.y = m;
+    node->fit.y = wanted;
+    node->minc.y = least;
   }
 }
-fn len(n: MythicNode*, ax: int32) -> float32 {
+
+fn len(node: MythicNode*, ax: int32) -> float32 {
   if (ax == 0) {
-    return n->rect.w;
+    return node->rect.w;
   }
-  return n->rect.h;
+
+  return node->rect.h;
 }
-fn set_len(n: MythicNode*, ax: int32, v: float32) {
+
+fn set_len(node: MythicNode*, ax: int32, wanted: float32) {
   if (ax == 0) {
-    n->rect.w = v;
+    node->rect.w = wanted;
   } else {
-    n->rect.h = v;
+    node->rect.h = wanted;
   }
 }
-fn pad0(n: MythicNode*, ax: int32) -> float32 {
+
+fn pad0(node: MythicNode*, ax: int32) -> float32 {
   if (ax == 0) {
-    return n->box.pad.l;
+    return node->box.pad.l;
   }
-  return n->box.pad.t;
+
+  return node->box.pad.t;
 }
-fn pad1(n: MythicNode*, ax: int32) -> float32 {
+
+fn pad1(node: MythicNode*, ax: int32) -> float32 {
   if (ax == 0) {
-    return n->box.pad.r;
+    return node->box.pad.r;
   }
-  return n->box.pad.b;
+
+  return node->box.pad.b;
 }
-fn main_ax(n: MythicNode*) -> int32 {
-  if (n->box.dir == MYTHIC_DIR_ROW) {
+
+fn main_ax(node: MythicNode*) -> int32 {
+  if (node->box.dir == MYTHIC_DIR_ROW) {
     return 0;
   }
+
   return 1;
 }
 
-fn clamp_sz(s: MythicSize, v: float32) -> float32 {
-  var o: float32 = mythic_maxf(v, s.min);
-  if (s.max > 0.0) { o = mythic_minf(o, s.max); }
-  return o;
+fn clamp_sz(size: MythicSize, wanted: float32) -> float32 {
+  var clamped: float32 = mythic_maxf(wanted, size.min);
+
+  if (size.max > 0.0) {
+    clamped = mythic_minf(clamped, size.max);
+  }
+
+  return clamped;
 }
 
 // preferred outer size of a child along ax (what it contributes to a FIT parent)
-fn pref(n: MythicNode*, ax: int32) -> float32 {
-  var s: MythicSize = sz(n, ax);
-  if (s.mode == MYTHIC_FIXED) { return clamp_sz(s, s.value); }
-  if (s.mode == MYTHIC_PERCENT) { return clamp_sz(s, 0.0); }
-  return clamp_sz(s, fitv(n, ax));
+fn pref(node: MythicNode*, ax: int32) -> float32 {
+  var size: MythicSize = sz(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    return clamp_sz(size, size.value);
+  }
+
+  if (size.mode == MYTHIC_PERCENT) {
+    return clamp_sz(size, 0.0);
+  }
+
+  return clamp_sz(size, fitv(node, ax));
 }
 
 // smallest outer size a child can be shrunk to along ax
-fn cmin(n: MythicNode*, ax: int32) -> float32 {
-  var s: MythicSize = sz(n, ax);
-  if (s.mode == MYTHIC_FIXED) { return clamp_sz(s, s.value); }
-  if (s.mode == MYTHIC_PERCENT) { return clamp_sz(s, 0.0); }
-  return clamp_sz(s, mythic_minf(minv(n, ax), fitv(n, ax)));
+fn cmin(node: MythicNode*, ax: int32) -> float32 {
+  var size: MythicSize = sz(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    return clamp_sz(size, size.value);
+  }
+
+  if (size.mode == MYTHIC_PERCENT) {
+    return clamp_sz(size, 0.0);
+  }
+
+  return clamp_sz(size, mythic_minf(minv(node, ax), fitv(node, ax)));
 }
 
-fn scrolls(n: MythicNode*, ax: int32) -> bool {
+fn scrolls(node: MythicNode*, ax: int32) -> bool {
   if (ax == 0) {
-    return n->box.scroll_x;
+    return node->box.scroll_x;
   }
-  return n->box.scroll_y;
+
+  return node->box.scroll_y;
 }
 
-fn shrinkable(n: MythicNode*, ax: int32) -> bool {
-  var m: int32 = sz(n, ax).mode;
-  return m == MYTHIC_FIT || m == MYTHIC_GROW;
+fn shrinkable(node: MythicNode*, ax: int32) -> bool {
+  var mode: int32 = sz(node, ax).mode;
+
+  return mode == MYTHIC_FIT || mode == MYTHIC_GROW;
 }
 
-fn fit_pass(n: MythicNode*, ax: int32) {
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    fit_pass(c, ax);
-    c = c->next;
+fn fit_pass(node: MythicNode*, ax: int32) {
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    fit_pass(child, ax);
+    child = child->next;
   }
-  c = n->over;
-  while (c != 0) {
-    fit_pass(c, ax);
-    c = c->next;
+
+  child = node->over;
+
+  while (child != 0) {
+    fit_pass(child, ax);
+    child = child->next;
   }
-  if (n->kind == MYTHIC_NODE_TEXT) { return; }
-  if (n->kind != MYTHIC_NODE_BOX) {
-    set_fit(n, ax, 0.0, 0.0);
+
+  if (node->kind == MYTHIC_NODE_TEXT) {
     return;
   }
+
+  if (node->kind != MYTHIC_NODE_BOX) {
+    set_fit(node, ax, 0.0, 0.0);
+
+    return;
+  }
+
   var content: float32 = 0.0;
   var mn: float32 = 0.0;
-  var along: bool = main_ax(n) == ax;
-  var stacks: bool = ax == 0 && n->stack_below > 0.0;
-  var k: int32 = 0;
-  c = n->first;
-  while (c != 0) {
-    var p: float32 = pref(c, ax);
-    var m: float32 = cmin(c, ax);
+  var along: bool = main_ax(node) == ax;
+  var stacks: bool = ax == 0 && node->stack_below > 0.0;
+  var children: int32 = 0;
+  child = node->first;
+
+  while (child != 0) {
+    var preferred: float32 = pref(child, ax);
+    var least: float32 = cmin(child, ax);
+
     if (along) {
-      content = content + p;
-      mn = if (stacks) mythic_maxf(mn, m) else mn + m;
+      content = content + preferred;
+      mn = if (stacks) mythic_maxf(mn, least) else mn + least;
     } else {
-      content = mythic_maxf(content, p);
-      mn = mythic_maxf(mn, m);
+      content = mythic_maxf(content, preferred);
+      mn = mythic_maxf(mn, least);
     }
-    k = k + 1;
-    c = c->next;
+
+    children = children + 1;
+    child = child->next;
   }
-  if (along && k > 1) {
-    content = content + n->box.gap * (float32)(k - 1);
-    if (!stacks) { mn = mn + n->box.gap * (float32)(k - 1); }
+
+  if (along && children > 1) {
+    content = content + node->box.gap * (float32)(children - 1);
+
+    if (!stacks) {
+      mn = mn + node->box.gap * (float32)(children - 1);
+    }
   }
-  var pads: float32 = pad0(n, ax) + pad1(n, ax);
+
+  var pads: float32 = pad0(node, ax) + pad1(node, ax);
+
   // clipping containers can shrink below their content
-  if (n->box.clip || n->box.scroll_x || n->box.scroll_y) { mn = 0.0; }
-  set_fit(n, ax, content + pads, mn + pads);
+  if (node->box.clip || node->box.scroll_x || node->box.scroll_y) {
+    mn = 0.0;
+  }
+
+  set_fit(node, ax, content + pads, mn + pads);
 }
 
 // overlay children are sized against the whole node, outside the flow
-fn resolve_over(n: MythicNode*, ax: int32) {
-  var c: MythicNode* = n->over;
-  while (c != 0) {
-    var s: MythicSize = sz(c, ax);
-    var v: float32 = fitv(c, ax);
-    if (s.mode == MYTHIC_FIXED) { v = s.value; }
-    else if (s.mode == MYTHIC_PERCENT) { v = s.value * len(n, ax); }
-    else if (s.mode == MYTHIC_GROW) { v = len(n, ax); }
-    set_len(c, ax, clamp_sz(s, v));
-    resolve_pass(c, ax);
-    c = c->next;
+fn resolve_over(node: MythicNode*, ax: int32) {
+  var child: MythicNode* = node->over;
+
+  while (child != 0) {
+    var size: MythicSize = sz(child, ax);
+    var wanted: float32 = fitv(child, ax);
+
+    if (size.mode == MYTHIC_FIXED) {
+      wanted = size.value;
+    } else if (size.mode == MYTHIC_PERCENT) {
+      wanted = size.value * len(node, ax);
+    } else if (size.mode == MYTHIC_GROW) {
+      wanted = len(node, ax);
+    }
+
+    set_len(child, ax, clamp_sz(size, wanted));
+    resolve_pass(child, ax);
+    child = child->next;
   }
 }
 
 // the width is known here and the heights are not yet, so no second pass is needed
-fn stack_narrow(n: MythicNode*) {
-  if (n->box.dir != MYTHIC_DIR_ROW || n->rect.w >= n->stack_below) { return; }
-  n->box.dir = MYTHIC_DIR_COLUMN;
-  n->box.gap = STACK_GAP;
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    c->box.align_x = MYTHIC_ALIGN_START;
-    c = c->next;
+fn stack_narrow(node: MythicNode*) {
+  if (node->box.dir != MYTHIC_DIR_ROW || node->rect.w >= node->stack_below) {
+    return;
+  }
+
+  node->box.dir = MYTHIC_DIR_COLUMN;
+  node->box.gap = STACK_GAP;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    child->box.align_x = MYTHIC_ALIGN_START;
+    child = child->next;
   }
 }
 
-fn resolve_pass(n: MythicNode*, ax: int32) {
-  if (ax == 0) { stack_narrow(n); }
-  if (n->over != 0) { resolve_over(n, ax); }
-  if (n->first == 0) { return; }
-  var inner: float32 = mythic_maxf(0.0, len(n, ax) - pad0(n, ax) - pad1(n, ax));
+fn resolve_pass(node: MythicNode*, ax: int32) {
+  if (ax == 0) {
+    stack_narrow(node);
+  }
+
+  if (node->over != 0) {
+    resolve_over(node, ax);
+  }
+
+  if (node->first == 0) {
+    return;
+  }
+
+  var inner: float32 = mythic_maxf(0.0, len(node, ax) - pad0(node, ax) - pad1(node, ax));
+
   // a scroll axis lays the children out unconstrained: the content is at least its fit size
-  if (scrolls(n, ax)) { inner = mythic_maxf(inner, fitv(n, ax) - pad0(n, ax) - pad1(n, ax)); }
-  var along: bool = main_ax(n) == ax;
-  var c: MythicNode* = n->first;
+  if (scrolls(node, ax)) {
+    inner = mythic_maxf(inner, fitv(node, ax) - pad0(node, ax) - pad1(node, ax));
+  }
+
+  var along: bool = main_ax(node) == ax;
+  var child: MythicNode* = node->first;
+
   if (!along) {
     // cross axis: grow fills, fit takes its preferred size shrunk to the parent down to its min
-    while (c != 0) {
-      var s: MythicSize = sz(c, ax);
-      var v: float32 = fitv(c, ax);
-      if (s.mode == MYTHIC_FIXED) { v = s.value; }
-      else if (s.mode == MYTHIC_PERCENT) { v = s.value * inner; }
-      else if (s.mode == MYTHIC_GROW) { v = mythic_maxf(inner, cmin(c, ax)); }
-      else { v = mythic_maxf(mythic_minf(v, inner), cmin(c, ax)); }
-      set_len(c, ax, clamp_sz(s, v));
-      c = c->next;
+    while (child != 0) {
+      var size: MythicSize = sz(child, ax);
+      var wanted: float32 = fitv(child, ax);
+
+      if (size.mode == MYTHIC_FIXED) {
+        wanted = size.value;
+      } else if (size.mode == MYTHIC_PERCENT) {
+        wanted = size.value * inner;
+      } else if (size.mode == MYTHIC_GROW) {
+        wanted = mythic_maxf(inner, cmin(child, ax));
+      } else {
+        wanted = mythic_maxf(mythic_minf(wanted, inner), cmin(child, ax));
+      }
+
+      set_len(child, ax, clamp_sz(size, wanted));
+      child = child->next;
     }
   } else {
     var used: float32 = 0.0;
-    var k: int32 = 0;
+    var children: int32 = 0;
     var growers: int32 = 0;
-    while (c != 0) {
-      var s: MythicSize = sz(c, ax);
-      k = k + 1;
-      if (s.mode == MYTHIC_GROW) {
+
+    while (child != 0) {
+      var size: MythicSize = sz(child, ax);
+      children = children + 1;
+
+      if (size.mode == MYTHIC_GROW) {
         growers = growers + 1;
-        c->frozen = false;
+        child->frozen = false;
       } else {
-        var v: float32 = fitv(c, ax);
-        if (s.mode == MYTHIC_FIXED) { v = s.value; }
-        else if (s.mode == MYTHIC_PERCENT) { v = s.value * inner; }
-        v = clamp_sz(s, v);
-        set_len(c, ax, v);
-        used = used + v;
+        var wanted: float32 = fitv(child, ax);
+
+        if (size.mode == MYTHIC_FIXED) {
+          wanted = size.value;
+        } else if (size.mode == MYTHIC_PERCENT) {
+          wanted = size.value * inner;
+        }
+
+        wanted = clamp_sz(size, wanted);
+        set_len(child, ax, wanted);
+        used = used + wanted;
       }
-      c = c->next;
+
+      child = child->next;
     }
+
     var gaps: float32 = 0.0;
-    if (k > 1) { gaps = n->box.gap * (float32)(k - 1); }
+
+    if (children > 1) {
+      gaps = node->box.gap * (float32)(children - 1);
+    }
+
     used = used + gaps;
     // grow shares free space by weight, and a child that hits its min or max is frozen there
     // and the rest is shared again
     var free: float32 = inner - used;
     var iter: int32 = 0;
+
     while (growers > 0 && iter < 8) {
       var wsum: float32 = 0.0;
-      c = n->first;
-      while (c != 0) {
-        if (sz(c, ax).mode == MYTHIC_GROW && !c->frozen) { wsum = wsum + weight(c, ax); }
-        c = c->next;
-      }
-      if (wsum <= 0.0) { break; }
-      var froze: bool = false;
-      c = n->first;
-      while (c != 0) {
-        var s: MythicSize = sz(c, ax);
-        if (s.mode == MYTHIC_GROW && !c->frozen) {
-          var share: float32 = mythic_maxf(0.0, free) * weight(c, ax) / wsum;
-          var lo: float32 = mythic_maxf(fitv(c, ax), s.min);
-          if (share < lo) {
-            set_len(c, ax, lo);
-            c->frozen = true;
-            free = free - lo;
-            froze = true;
-          }
-          else if (s.max > 0.0 && share > s.max) {
-            set_len(c, ax, s.max);
-            c->frozen = true;
-            free = free - s.max;
-            froze = true;
-          }
+      child = node->first;
+
+      while (child != 0) {
+        if (sz(child, ax).mode == MYTHIC_GROW && !child->frozen) {
+          wsum = wsum + weight(child, ax);
         }
-        c = c->next;
+
+        child = child->next;
       }
-      if (!froze) {
-        c = n->first;
-        while (c != 0) {
-          if (sz(c, ax).mode == MYTHIC_GROW && !c->frozen) {
-            set_len(c, ax, mythic_maxf(0.0, free) * weight(c, ax) / wsum);
-          }
-          c = c->next;
-        }
+
+      if (wsum <= 0.0) {
         break;
       }
+
+      var froze: bool = false;
+      child = node->first;
+
+      while (child != 0) {
+        var size: MythicSize = sz(child, ax);
+
+        if (size.mode == MYTHIC_GROW && !child->frozen) {
+          var share: float32 = mythic_maxf(0.0, free) * weight(child, ax) / wsum;
+          var lo: float32 = mythic_maxf(fitv(child, ax), size.min);
+
+          if (share < lo) {
+            set_len(child, ax, lo);
+            child->frozen = true;
+            free = free - lo;
+            froze = true;
+          } else if (size.max > 0.0 && share > size.max) {
+            set_len(child, ax, size.max);
+            child->frozen = true;
+            free = free - size.max;
+            froze = true;
+          }
+        }
+
+        child = child->next;
+      }
+
+      if (!froze) {
+        child = node->first;
+
+        while (child != 0) {
+          if (sz(child, ax).mode == MYTHIC_GROW && !child->frozen) {
+            set_len(child, ax, mythic_maxf(0.0, free) * weight(child, ax) / wsum);
+          }
+
+          child = child->next;
+        }
+
+        break;
+      }
+
       iter = iter + 1;
     }
+
     // shrink takes the overflow from children in proportion to (size - min),
     // so no child passes its min and one pass is exact
     var total: float32 = gaps;
     var room: float32 = 0.0;
-    c = n->first;
-    while (c != 0) {
-      var l: float32 = len(c, ax);
-      total = total + l;
-      if (shrinkable(c, ax)) { room = room + mythic_maxf(0.0, l - cmin(c, ax)); }
-      c = c->next;
+    child = node->first;
+
+    while (child != 0) {
+      var length: float32 = len(child, ax);
+      total = total + length;
+
+      if (shrinkable(child, ax)) {
+        room = room + mythic_maxf(0.0, length - cmin(child, ax));
+      }
+
+      child = child->next;
     }
+
     var deficit: float32 = total - inner;
+
     if (deficit > 0.001 && room > 0.0) {
-      var f: float32 = mythic_minf(1.0, deficit / room);
-      c = n->first;
-      while (c != 0) {
-        if (shrinkable(c, ax)) {
-          var l2: float32 = len(c, ax);
-          var r2: float32 = mythic_maxf(0.0, l2 - cmin(c, ax));
-          set_len(c, ax, l2 - r2 * f);
+      var factor: float32 = mythic_minf(1.0, deficit / room);
+      child = node->first;
+
+      while (child != 0) {
+        if (shrinkable(child, ax)) {
+          var l2: float32 = len(child, ax);
+          var r2: float32 = mythic_maxf(0.0, l2 - cmin(child, ax));
+          set_len(child, ax, l2 - r2 * factor);
         }
-        c = c->next;
+
+        child = child->next;
       }
     }
   }
-  c = n->first;
-  while (c != 0) {
-    resolve_pass(c, ax);
-    c = c->next;
+
+  child = node->first;
+
+  while (child != 0) {
+    resolve_pass(child, ax);
+    child = child->next;
   }
 }
 
-fn weight(c: MythicNode*, ax: int32) -> float32 {
-  var w: float32 = sz(c, ax).value;
-  if (w <= 0.0) { return 1.0; }
-  return w;
+fn weight(node: MythicNode*, ax: int32) -> float32 {
+  var width: float32 = sz(node, ax).value;
+
+  if (width <= 0.0) {
+    return 1.0;
+  }
+
+  return width;
 }
 
-fn wrap_pass(n: MythicNode*, fonts: MythicFonts*, scale: float32) {
-  if (n->kind == MYTHIC_NODE_TEXT) {
-    if ((n->style.flags & MYTHIC_TEXT_WRAP) != 0 && fonts != 0 && n->text.length > 0
-        && n->rect.w < n->fit.x - 0.01) {
-      var sp: MythicTextSpec = mythic_paint_text_spec(scale, n->style);
-      sp.max_width = n->rect.w * scale + 0.5;
-      var l: MythicTextLayout* =
-          mythic_text_layout_runs(fonts, sp, n->text, n->runs, n->run_count);
-      if (l != 0) {
-        var lines: float32 = (float32)mythic_maxi(1, l->line_count);
-        n->fit.y = lines * n->style.line_height;
-        n->minc.y = n->fit.y;
+fn wrap_pass(node: MythicNode*, fonts: MythicFonts*, scale: float32) {
+  if (node->kind == MYTHIC_NODE_TEXT) {
+    if ((node->style.flags & MYTHIC_TEXT_WRAP) != 0 && fonts != 0 && node->text.length > 0
+        && node->rect.w < node->fit.x - 0.01) {
+      var sp: MythicTextSpec = mythic_paint_text_spec(scale, node->style);
+      sp.max_width = node->rect.w * scale + 0.5;
+      var layout: MythicTextLayout* =
+          mythic_text_layout_runs(fonts, sp, node->text, node->runs, node->run_count);
+
+      if (layout != 0) {
+        var lines: float32 = (float32)mythic_maxi(1, layout->line_count);
+        node->fit.y = lines * node->style.line_height;
+        node->minc.y = node->fit.y;
       }
     }
+
     return;
   }
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    wrap_pass(c, fonts, scale);
-    c = c->next;
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    wrap_pass(child, fonts, scale);
+    child = child->next;
   }
-  c = n->over;
-  while (c != 0) {
-    wrap_pass(c, fonts, scale);
-    c = c->next;
+
+  child = node->over;
+
+  while (child != 0) {
+    wrap_pass(child, fonts, scale);
+    child = child->next;
   }
 }
 
-fn isect(a: MythicRect, b: MythicRect) -> MythicRect {
-  var x0: float32 = mythic_maxf(a.x, b.x);
-  var y0: float32 = mythic_maxf(a.y, b.y);
-  var x1: float32 = mythic_minf(a.x + a.w, b.x + b.w);
-  var y1: float32 = mythic_minf(a.y + a.h, b.y + b.h);
-  var r: MythicRect = { x: x0, y: y0, w: mythic_maxf(0.0, x1 - x0), h: mythic_maxf(0.0, y1 - y0) };
-  return r;
+fn isect(first: MythicRect, second: MythicRect) -> MythicRect {
+  var x0: float32 = mythic_maxf(first.x, second.x);
+  var y0: float32 = mythic_maxf(first.y, second.y);
+  var x1: float32 = mythic_minf(first.x + first.w, second.x + second.w);
+  var y1: float32 = mythic_minf(first.y + first.h, second.y + second.h);
+  var shared: MythicRect = {
+    x: x0,
+    y: y0,
+    w: mythic_maxf(0.0, x1 - x0),
+    h: mythic_maxf(0.0, y1 - y0)
+  };
+
+  return shared;
 }
 
-// no axis helpers here: Mettle --release merged len(n, m) and len(n, x),
+// no axis helpers here: Mettle --release merged len(node, m) and len(node, x),
 // the same call with a different axis, into one value.
-fn position_over(n: MythicNode*, cc: MythicRect) {
-  var r: MythicRect = n->rect;
-  var c: MythicNode* = n->over;
-  while (c != 0) {
-    c->rect.x = r.x;
-    c->rect.y = r.y;
-    if (c->box.align_x == MYTHIC_ALIGN_CENTER) { c->rect.x = r.x + (r.w - c->rect.w) / 2.0; }
-    else if (c->box.align_x == MYTHIC_ALIGN_END) { c->rect.x = r.x + r.w - c->rect.w; }
-    if (c->box.align_y == MYTHIC_ALIGN_CENTER) { c->rect.y = r.y + (r.h - c->rect.h) / 2.0; }
-    else if (c->box.align_y == MYTHIC_ALIGN_END) { c->rect.y = r.y + r.h - c->rect.h; }
-    c->rect.x = c->rect.x + c->shift.x;
-    c->rect.y = c->rect.y + c->shift.y;
-    c->clip = cc;
-    position_pass(c);
-    c = c->next;
+fn position_over(node: MythicNode*, cc: MythicRect) {
+  var rect: MythicRect = node->rect;
+  var child: MythicNode* = node->over;
+
+  while (child != 0) {
+    child->rect.x = rect.x;
+    child->rect.y = rect.y;
+
+    if (child->box.align_x == MYTHIC_ALIGN_CENTER) {
+      child->rect.x = rect.x + (rect.w - child->rect.w) / 2.0;
+    } else if (child->box.align_x == MYTHIC_ALIGN_END) {
+      child->rect.x = rect.x + rect.w - child->rect.w;
+    }
+
+    if (child->box.align_y == MYTHIC_ALIGN_CENTER) {
+      child->rect.y = rect.y + (rect.h - child->rect.h) / 2.0;
+    } else if (child->box.align_y == MYTHIC_ALIGN_END) {
+      child->rect.y = rect.y + rect.h - child->rect.h;
+    }
+
+    child->rect.x = child->rect.x + child->shift.x;
+    child->rect.y = child->rect.y + child->shift.y;
+    child->clip = cc;
+    position_pass(child);
+    child = child->next;
   }
 }
 
 fn extent(lead: float64, fit: float32, trail: float64, view: float32) -> float64 {
   var all: float64 = lead + fit + trail;
+
   return if (all > view) all else (float64)view;
 }
 
-fn position_pass(n: MythicNode*) {
-  var cc: MythicRect = n->clip;
-  if (n->box.clip) { cc = isect(cc, n->rect); }
-  var r: MythicRect = n->rect;
-  if (n->box.scroll_x || n->box.scroll_y) {
-    n->content.x = r.w;
-    n->content.y = r.h;
-    if (n->box.scroll_x) { n->content.x = extent(n->lead.x, n->fit.x, n->trail.x, r.w); }
-    if (n->box.scroll_y) { n->content.y = extent(n->lead.y, n->fit.y, n->trail.y, r.h); }
+fn position_pass(node: MythicNode*) {
+  var cc: MythicRect = node->clip;
+
+  if (node->box.clip) {
+    cc = isect(cc, node->rect);
   }
-  if (n->over != 0) { position_over(n, cc); }
-  if (n->first == 0) { return; }
-  var row: bool = n->box.dir == MYTHIC_DIR_ROW;
-  var pd: MythicInsets = n->box.pad;
-  var m0: float32 = r.y + pd.t;
-  var m_inner: float32 = r.h - pd.t - pd.b;
-  var x0: float32 = r.x + pd.l;
-  var x_inner: float32 = r.w - pd.l - pd.r;
-  var am: int32 = n->box.align_y;
-  var ac: int32 = n->box.align_x;
-  if (row) {
-    m0 = r.x + pd.l;
-    m_inner = r.w - pd.l - pd.r;
-    x0 = r.y + pd.t;
-    x_inner = r.h - pd.t - pd.b;
-    am = n->box.align_x;
-    ac = n->box.align_y;
-  }
-  var total: float32 = 0.0;
-  var k: int32 = 0;
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    if (row) {
-      total = total + c->rect.w;
-    } else {
-      total = total + c->rect.h;
+
+  var rect: MythicRect = node->rect;
+
+  if (node->box.scroll_x || node->box.scroll_y) {
+    node->content.x = rect.w;
+    node->content.y = rect.h;
+
+    if (node->box.scroll_x) {
+      node->content.x = extent(node->lead.x, node->fit.x, node->trail.x, rect.w);
     }
-    k = k + 1;
-    c = c->next;
+
+    if (node->box.scroll_y) {
+      node->content.y = extent(node->lead.y, node->fit.y, node->trail.y, rect.h);
+    }
   }
-  if (k > 1) { total = total + n->box.gap * (float32)(k - 1); }
+
+  if (node->over != 0) {
+    position_over(node, cc);
+  }
+
+  if (node->first == 0) {
+    return;
+  }
+
+  var row: bool = node->box.dir == MYTHIC_DIR_ROW;
+  var pd: MythicInsets = node->box.pad;
+  var m0: float32 = rect.y + pd.t;
+  var m_inner: float32 = rect.h - pd.t - pd.b;
+  var x0: float32 = rect.x + pd.l;
+  var x_inner: float32 = rect.w - pd.l - pd.r;
+  var am: int32 = node->box.align_y;
+  var ac: int32 = node->box.align_x;
+
+  if (row) {
+    m0 = rect.x + pd.l;
+    m_inner = rect.w - pd.l - pd.r;
+    x0 = rect.y + pd.t;
+    x_inner = rect.h - pd.t - pd.b;
+    am = node->box.align_x;
+    ac = node->box.align_y;
+  }
+
+  var total: float32 = 0.0;
+  var children: int32 = 0;
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    if (row) {
+      total = total + child->rect.w;
+    } else {
+      total = total + child->rect.h;
+    }
+
+    children = children + 1;
+    child = child->next;
+  }
+
+  if (children > 1) {
+    total = total + node->box.gap * (float32)(children - 1);
+  }
+
   var left: float32 = m_inner - total;
   var at: float32 = m0;
+
   if (left > 0.0) {
-    if (am == MYTHIC_ALIGN_CENTER) { at = at + left / 2.0; }
-    else if (am == MYTHIC_ALIGN_END) { at = at + left; }
+    if (am == MYTHIC_ALIGN_CENTER) {
+      at = at + left / 2.0;
+    } else if (am == MYTHIC_ALIGN_END) {
+      at = at + left;
+    }
   }
-  c = n->first;
-  while (c != 0) {
-    var cm: float32 = c->rect.h;
-    var cx: float32 = c->rect.w;
+
+  child = node->first;
+
+  while (child != 0) {
+    var cm: float32 = child->rect.h;
+    var cx: float32 = child->rect.w;
+
     if (row) {
-      cm = c->rect.w;
-      cx = c->rect.h;
+      cm = child->rect.w;
+      cx = child->rect.h;
     }
+
     var off: float32 = 0.0;
-    if (ac == MYTHIC_ALIGN_CENTER) { off = (x_inner - cx) / 2.0; }
-    else if (ac == MYTHIC_ALIGN_END) { off = x_inner - cx; }
-    if (row) {
-      c->rect.x = at;
-      c->rect.y = x0 + off;
-    } else {
-      c->rect.y = at;
-      c->rect.x = x0 + off;
+
+    if (ac == MYTHIC_ALIGN_CENTER) {
+      off = (x_inner - cx) / 2.0;
+    } else if (ac == MYTHIC_ALIGN_END) {
+      off = x_inner - cx;
     }
-    c->rect.x = c->rect.x - n->scroll.x;
-    c->rect.y = c->rect.y - n->scroll.y;
-    c->clip = cc;
-    at = at + cm + n->box.gap;
-    position_pass(c);
-    c = c->next;
+
+    if (row) {
+      child->rect.x = at;
+      child->rect.y = x0 + off;
+    } else {
+      child->rect.y = at;
+      child->rect.x = x0 + off;
+    }
+
+    child->rect.x = child->rect.x - node->scroll.x;
+    child->rect.y = child->rect.y - node->scroll.y;
+    child->clip = cc;
+    at = at + cm + node->box.gap;
+    position_pass(child);
+    child = child->next;
   }
 }
 
-fn find_id(n: MythicNode*, id: uint64) -> MythicNode* {
-  if (n->box.id == id || n->hit_id == id) { return n; }
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    var f: MythicNode* = find_id(c, id);
-    if (f != 0) { return f; }
-    c = c->next;
+fn find_id(node: MythicNode*, id: uint64) -> MythicNode* {
+  if (node->box.id == id || node->hit_id == id) {
+    return node;
   }
-  c = n->over;
-  while (c != 0) {
-    var f2: MythicNode* = find_id(c, id);
-    if (f2 != 0) { return f2; }
-    c = c->next;
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    var found: MythicNode* = find_id(child, id);
+
+    if (found != 0) {
+      return found;
+    }
+
+    child = child->next;
   }
+
+  child = node->over;
+
+  while (child != 0) {
+    var f2: MythicNode* = find_id(child, id);
+
+    if (f2 != 0) {
+      return f2;
+    }
+
+    child = child->next;
+  }
+
   return 0;
 }
 
 // a floating root's size along ax, sized like an overlay child against the window less the margin
-fn float_size(n: MythicNode*, ax: int32, win: float32) {
-  var s: MythicSize = sz(n, ax);
-  var v: float32 = fitv(n, ax);
-  if (s.mode == MYTHIC_FIXED) { v = s.value; }
-  else if (s.mode == MYTHIC_PERCENT) { v = s.value * win; }
-  else if (s.mode == MYTHIC_GROW) { v = win; }
-  v = clamp_sz(s, v);
-  var room: float32 = win - 2.0 * mythic_maxf(0.0, n->box.floating.clamp_margin);
-  set_len(n, ax, mythic_maxf(0.0, mythic_minf(v, room)));
+fn float_size(node: MythicNode*, ax: int32, win: float32) {
+  var size: MythicSize = sz(node, ax);
+  var wanted: float32 = fitv(node, ax);
+
+  if (size.mode == MYTHIC_FIXED) {
+    wanted = size.value;
+  } else if (size.mode == MYTHIC_PERCENT) {
+    wanted = size.value * win;
+  } else if (size.mode == MYTHIC_GROW) {
+    wanted = win;
+  }
+
+  wanted = clamp_sz(size, wanted);
+  var room: float32 = win - 2.0 * mythic_maxf(0.0, node->box.floating.clamp_margin);
+  set_len(node, ax, mythic_maxf(0.0, mythic_minf(wanted, room)));
 }
 
 // anchor a of r (3x3 grid, 0 top left to 8 bottom right) as a fraction of its size
-fn anchor_fx(a: int32) -> float32 { return (float32)(a % 3) / 2.0; }
-fn anchor_fy(a: int32) -> float32 { return (float32)(a / 3) / 2.0; }
+fn anchor_fx(anchor_kind: int32) -> float32 {
+  return (float32)(anchor_kind % 3) / 2.0;
+}
 
-// top-left of a w x h box placed with its self anchor on the target anchor of t, plus d
+fn anchor_fy(anchor_kind: int32) -> float32 {
+  return (float32)(anchor_kind / 3) / 2.0;
+}
+
+// top-left of a width x height box placed with its self anchor on the target anchor of rect, plus d
 fn place(
-  t: MythicRect,
+  rect: MythicRect,
   ta: int32,
   sa: int32,
   dx: float32,
   dy: float32,
-  w: float32,
-  h: float32
+  width: float32,
+  height: float32
 ) -> MythicVec2 {
-  var o: MythicVec2 = {
-    x: t.x + t.w * anchor_fx(ta) - w * anchor_fx(sa) + dx,
-    y: t.y + t.h * anchor_fy(ta) - h * anchor_fy(sa) + dy
+  var point: MythicVec2 = {
+    x: rect.x + rect.w * anchor_fx(ta) - width * anchor_fx(sa) + dx,
+    y: rect.y + rect.h * anchor_fy(ta) - height * anchor_fy(sa) + dy
   };
-  return o;
+
+  return point;
 }
 
-fn flip_anchor(a: int32) -> int32 { return (2 - a / 3) * 3 + a % 3; }
-fn mirror_anchor(a: int32) -> int32 { return a / 3 * 3 + 2 - a % 3; }
-
-// how far [y, y + h] sticks out of [lo, hi]
-fn overflow(y: float32, h: float32, lo: float32, hi: float32) -> float32 {
-  return mythic_maxf(0.0, lo - y) + mythic_maxf(0.0, y + h - hi);
+fn flip_anchor(anchor_kind: int32) -> int32 {
+  return (2 - anchor_kind / 3) * 3 + anchor_kind % 3;
 }
 
-fn float_lay(ui: MythicUi*, n: MythicNode*, sc: float32) {
+fn mirror_anchor(anchor_kind: int32) -> int32 {
+  return anchor_kind / 3 * 3 + 2 - anchor_kind % 3;
+}
+
+// how far [down, down + height] sticks out of [lo, hi]
+fn overflow(down: float32, height: float32, lo: float32, hi: float32) -> float32 {
+  return mythic_maxf(0.0, lo - down) + mythic_maxf(0.0, down + height - hi);
+}
+
+fn float_lay(ui: MythicUi*, node: MythicNode*, sc: float32) {
   // a root declared inside a hidden root is hidden with it
-  var up: MythicNode* = n->parent;
+  var up: MythicNode* = node->parent;
+
   while (up != 0) {
     if (up->hidden) {
-      n->hidden = true;
+      node->hidden = true;
+
       return;
     }
+
     up = up->parent;
   }
-  var f: MythicFloat = n->box.floating;
+
+  var float: MythicFloat = node->box.floating;
   var win: MythicRect = ui->root->rect;
-  var t: MythicRect = win;
-  if (f.attach == MYTHIC_ATTACH_PARENT) { t = n->parent->rect; }
-  else if (f.attach == MYTHIC_ATTACH_RECT) { t = f.rect; }
-  else if (f.attach == MYTHIC_ATTACH_ELEMENT) {
+  var rect: MythicRect = win;
+
+  if (float.attach == MYTHIC_ATTACH_PARENT) {
+    rect = node->parent->rect;
+  } else if (float.attach == MYTHIC_ATTACH_RECT) {
+    rect = float.rect;
+  } else if (float.attach == MYTHIC_ATTACH_ELEMENT) {
     // the target's rect from this pass, in the main tree or an earlier floating root
     var tn: MythicNode* = 0;
-    if (f.target != 0) { tn = find_id(ui->root, f.target); }
+
+    if (float.target != 0) {
+      tn = find_id(ui->root, float.target);
+    }
+
     var i: int64 = 0;
-    while (tn == 0 && f.target != 0 && i < ui->floats.len && ui->floats.data[i] != n) {
-      if (!ui->floats.data[i]->hidden) { tn = find_id(ui->floats.data[i], f.target); }
+
+    while (tn == 0 && float.target != 0 && i < ui->floats.len && ui->floats.data[i] != node) {
+      if (!ui->floats.data[i]->hidden) {
+        tn = find_id(ui->floats.data[i], float.target);
+      }
+
       i = i + 1;
     }
+
     if (tn == 0) {
-      n->hidden = true;
+      node->hidden = true;
+
       return;
     }
-    t = tn->rect;
+
+    rect = tn->rect;
     // a target cut by a scroll view or clip: place against the part that shows
-    var vis: MythicRect = isect(t, tn->clip);
-    if (vis.w > 0.0 && vis.h > 0.0) { t = vis; }
+    var vis: MythicRect = isect(rect, tn->clip);
+
+    if (vis.w > 0.0 && vis.h > 0.0) {
+      rect = vis;
+    }
   }
-  if (f.match_width) { n->box.width.min = mythic_maxf(n->box.width.min, t.w); }
-  fit_pass(n, 0);
-  float_size(n, 0, win.w);
-  resolve_pass(n, 0);
-  wrap_pass(n, ui->fonts, sc);
-  fit_pass(n, 1);
-  float_size(n, 1, win.h);
-  resolve_pass(n, 1);
-  var w: float32 = n->rect.w;
-  var h: float32 = n->rect.h;
-  var m: float32 = mythic_maxf(0.0, f.clamp_margin);
-  var pos: MythicVec2 = place(t, f.target_anchor, f.self_anchor, f.dx, f.dy, w, h);
-  var shift: float32 = n->float_shift;
-  if (f.flip_y) {
+
+  if (float.match_width) {
+    node->box.width.min = mythic_maxf(node->box.width.min, rect.w);
+  }
+
+  fit_pass(node, 0);
+  float_size(node, 0, win.w);
+  resolve_pass(node, 0);
+  wrap_pass(node, ui->fonts, sc);
+  fit_pass(node, 1);
+  float_size(node, 1, win.h);
+  resolve_pass(node, 1);
+  var width: float32 = node->rect.w;
+  var height: float32 = node->rect.h;
+  var margin: float32 = mythic_maxf(0.0, float.clamp_margin);
+  var pos: MythicVec2 = place(
+    rect,
+    float.target_anchor,
+    float.self_anchor,
+    float.dx,
+    float.dy,
+    width,
+    height
+  );
+  var shift: float32 = node->float_shift;
+
+  if (float.flip_y) {
     // mirror vertically when that leaves less of it outside the window
-    var over0: float32 = overflow(pos.y, h, win.y + m, win.y + win.h - m);
+    var over0: float32 = overflow(pos.y, height, win.y + margin, win.y + win.h - margin);
+
     if (over0 > 0.0) {
-      var q: MythicVec2 =
-          place(t, flip_anchor(f.target_anchor), flip_anchor(f.self_anchor), f.dx, -f.dy, w, h);
-      if (overflow(q.y, h, win.y + m, win.y + win.h - m) < over0) {
-        pos = q;
+      var point: MythicVec2 =
+          place(
+            rect,
+            flip_anchor(float.target_anchor),
+            flip_anchor(float.self_anchor),
+            float.dx,
+            -float.dy,
+            width,
+            height
+          );
+
+      if (overflow(point.y, height, win.y + margin, win.y + win.h - margin) < over0) {
+        pos = point;
         shift = -shift;
       }
     }
   }
+
   pos.y = pos.y + shift;
-  if (f.flip_x) {
-    var out: float32 = overflow(pos.x, w, win.x + m, win.x + win.w - m);
+
+  if (float.flip_x) {
+    var out: float32 = overflow(pos.x, width, win.x + margin, win.x + win.w - margin);
     var left: float32 = place(
-      t,
-      mirror_anchor(f.target_anchor),
-      mirror_anchor(f.self_anchor),
-      -f.dx,
-      f.dy,
-      w,
-      h
+      rect,
+      mirror_anchor(float.target_anchor),
+      mirror_anchor(float.self_anchor),
+      -float.dx,
+      float.dy,
+      width,
+      height
     ).x;
-    if (overflow(left, w, win.x + m, win.x + win.w - m) < out) { pos.x = left; }
+
+    if (overflow(left, width, win.x + margin, win.x + win.w - margin) < out) {
+      pos.x = left;
+    }
   }
+
   // clamp inside the window less the margin, and a bigger box sticks to the near edge
-  pos.x = mythic_maxf(win.x + m, mythic_minf(pos.x, win.x + win.w - m - w));
-  pos.y = mythic_maxf(win.y + m, mythic_minf(pos.y, win.y + win.h - m - h));
-  n->rect.x = pos.x;
-  n->rect.y = pos.y;
-  n->clip = win;
-  position_pass(n);
+  pos.x = mythic_maxf(win.x + margin, mythic_minf(pos.x, win.x + win.w - margin - width));
+  pos.y = mythic_maxf(win.y + margin, mythic_minf(pos.y, win.y + win.h - margin - height));
+  node->rect.x = pos.x;
+  node->rect.y = pos.y;
+  node->clip = win;
+  position_pass(node);
 }
 
 // floating roots by z, then declaration order, by insertion sort since lists are short
 fn float_sort(ui: MythicUi*) {
-  var k: int64 = ui->floats.len;
-  if (k == 0) { return; }
-  var o: MythicNode** = (MythicNode**)mythic_arena_alloc(ui->arena, k * 8);
-  for i: int64 in 0..k {
-    var n: MythicNode* = ui->floats.data[i];
+  var count: int64 = ui->floats.len;
+
+  if (count == 0) {
+    return;
+  }
+
+  var node: MythicNode** = (MythicNode**)mythic_arena_alloc(ui->arena, count * 8);
+
+  for i: int64 in 0..count {
+    var moved: MythicNode* = ui->floats.data[i];
     var j: int64 = i;
-    while (j > 0 && o[j - 1]->box.floating.z > n->box.floating.z) {
-      o[j] = o[j - 1];
+
+    while (j > 0 && node[j - 1]->box.floating.z > moved->box.floating.z) {
+      node[j] = node[j - 1];
       j = j - 1;
     }
-    o[j] = n;
+
+    node[j] = moved;
   }
-  ui->float_order = o;
+
+  ui->float_order = node;
 }
 
 export fn mythic_lay_run(ui: MythicUi*) {
-  var r: MythicNode* = ui->root;
-  r->rect.x = 0.0;
-  r->rect.y = 0.0;
-  r->rect.w = ui->size.x;
-  r->rect.h = ui->size.y;
-  r->clip = r->rect;
-  fit_pass(r, 0);
-  resolve_pass(r, 0);
+  var node: MythicNode* = ui->root;
+  node->rect.x = 0.0;
+  node->rect.y = 0.0;
+  node->rect.w = ui->size.x;
+  node->rect.h = ui->size.y;
+  node->clip = node->rect;
+  fit_pass(node, 0);
+  resolve_pass(node, 0);
   var sc: float32 = ui->scale;
-  if (sc <= 0.0) { sc = 1.0; }
-  wrap_pass(r, ui->fonts, sc);
-  fit_pass(r, 1);
-  resolve_pass(r, 1);
-  position_pass(r);
+
+  if (sc <= 0.0) {
+    sc = 1.0;
+  }
+
+  wrap_pass(node, ui->fonts, sc);
+  fit_pass(node, 1);
+  resolve_pass(node, 1);
+  position_pass(node);
+
   // in declaration order, so a nested floating root finds its target already placed
-  for i: int64 in 0..ui->floats.len { float_lay(ui, ui->floats.data[i], sc); }
+  for i: int64 in 0..ui->floats.len {
+    float_lay(ui, ui->floats.data[i], sc);
+  }
+
   float_sort(ui);
 }
 
@@ -815,22 +1175,24 @@ export fn mythic_lay_tree(root: MythicNode*, avail: MythicRect) {
   position_pass(root);
 }
 
-fn paint_image(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
-  var r: MythicRect = mythic_paint_dev_rect(p, n->rect);
+fn paint_image(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  var rect: MythicRect = mythic_paint_dev_rect(painter, node->rect);
   var part: MythicRect = { w: 1.0, h: 1.0 };
-  var img: MythicImage* = mythic_images_get(ui->images, n->image);
-  if (img != 0 && img->px != 0 && r.w > 0.0 && r.h > 0.0) {
-    var across: float32 = r.w / (float32)img->w;
-    var down: float32 = r.h / (float32)img->h;
-    if (n->image_fit == MYTHIC_IMAGE_INSIDE) {
+  var img: MythicImage* = mythic_images_get(ui->images, node->image);
+
+  if (img != 0 && img->px != 0 && rect.w > 0.0 && rect.h > 0.0) {
+    var across: float32 = rect.w / (float32)img->w;
+    var down: float32 = rect.h / (float32)img->h;
+
+    if (node->image_fit == MYTHIC_IMAGE_INSIDE) {
       var size: float32 = mythic_minf(across, down);
-      var w: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->w * size));
-      var h: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->h * size));
-      r.x = r.x + mythic_floorf((r.w - w) / 2.0);
-      r.y = r.y + mythic_floorf((r.h - h) / 2.0);
-      r.w = w;
-      r.h = h;
-    } else if (n->image_fit == MYTHIC_IMAGE_COVER) {
+      var width: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->w * size));
+      var height: float32 = mythic_maxf(1.0, mythic_roundf((float32)img->h * size));
+      rect.x = rect.x + mythic_floorf((rect.w - width) / 2.0);
+      rect.y = rect.y + mythic_floorf((rect.h - height) / 2.0);
+      rect.w = width;
+      rect.h = height;
+    } else if (node->image_fit == MYTHIC_IMAGE_COVER) {
       var size: float32 = mythic_maxf(across, down);
       part.w = across / size;
       part.h = down / size;
@@ -838,76 +1200,119 @@ fn paint_image(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
       part.y = (1.0 - part.h) / 2.0;
     }
   }
-  mythic_dl_image_part(p->dl, r, n->box.radius, n->image, p->opacity, part);
+
+  mythic_dl_image_part(painter->dl, rect, node->box.radius, node->image, painter->opacity, part);
 }
 
-fn paint_node(ui: MythicUi*, p: MythicPainter*, n: MythicNode*) {
-  var b: MythicBox* = &n->box;
-  var saved: float32 = p->opacity;
-  p->opacity = n->opacity;
-  if (n->kind == MYTHIC_NODE_BOX) {
-    if ((b->shadow.color >> 24) != (uint32)0) {
-      mythic_paint_shadow(p, n->rect, b->radius, b->shadow);
+fn paint_node(ui: MythicUi*, painter: MythicPainter*, node: MythicNode*) {
+  var box: MythicBox* = &node->box;
+  var saved: float32 = painter->opacity;
+  painter->opacity = node->opacity;
+
+  if (node->kind == MYTHIC_NODE_BOX) {
+    if ((box->shadow.color >> 24) != (uint32)0) {
+      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow);
     }
-    if ((b->shadow2.color >> 24) != (uint32)0) {
-      mythic_paint_shadow(p, n->rect, b->radius, b->shadow2);
+
+    if ((box->shadow2.color >> 24) != (uint32)0) {
+      mythic_paint_shadow(painter, node->rect, box->radius, box->shadow2);
     }
-    mythic_paint_fill(p, n->rect, b->radius, b->bg);
-    if (b->border_width > 0.0) {
-      mythic_paint_stroke(p, n->rect, b->radius, b->border_width, b->border_color);
+
+    mythic_paint_fill(painter, node->rect, box->radius, box->bg);
+
+    if (box->border_width > 0.0) {
+      mythic_paint_stroke(painter, node->rect, box->radius, box->border_width, box->border_color);
     }
-  } else if (n->kind == MYTHIC_NODE_TEXT && n->runs != 0) {
-    mythic_paint_text_runs_box(p, n->rect, n->text, n->style, n->color, n->runs, n->run_count);
-  } else if (n->kind == MYTHIC_NODE_TEXT) {
-    if ((n->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
-      mythic_paint_text_box(p, n->text, n->style, n->rect, n->color);
+  } else if (node->kind == MYTHIC_NODE_TEXT && node->runs != 0) {
+    mythic_paint_text_runs_box(
+      painter,
+      node->rect,
+      node->text,
+      node->style,
+      node->color,
+      node->runs,
+      node->run_count
+    );
+  } else if (node->kind == MYTHIC_NODE_TEXT) {
+    if ((node->style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
+      mythic_paint_text_box(painter, node->text, node->style, node->rect, node->color);
     } else {
-      var tp: MythicVec2 = { x: n->rect.x, y: n->rect.y };
-      mythic_paint_text(p, n->text, n->style, tp, n->color);
+      var tp: MythicVec2 = { x: node->rect.x, y: node->rect.y };
+      mythic_paint_text(painter, node->text, node->style, tp, node->color);
     }
-  } else if (n->kind == MYTHIC_NODE_IMAGE) {
-    paint_image(ui, p, n);
+  } else if (node->kind == MYTHIC_NODE_IMAGE) {
+    paint_image(ui, painter, node);
   }
-  var mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void = n->paint;
-  if (mythic_paint_cb != 0) { mythic_paint_cb(ui, p, n->rect, n->paint_data); }
-  p->opacity = saved;
-  if (n->first == 0 && n->over == 0) { return; }
-  var clip: bool = b->clip && n->kind == MYTHIC_NODE_BOX;
+
+  var mythic_paint_cb: fn(MythicUi*, MythicPainter*, MythicRect, rawptr) -> void = node->paint;
+
+  if (mythic_paint_cb != 0) {
+    mythic_paint_cb(ui, painter, node->rect, node->paint_data);
+  }
+
+  painter->opacity = saved;
+
+  if (node->first == 0 && node->over == 0) {
+    return;
+  }
+
+  var clip: bool = box->clip && node->kind == MYTHIC_NODE_BOX;
+
   if (clip) {
-    mythic_dl_push_clip(p->dl, mythic_paint_dev_rect(p, n->rect), b->radius.tl * p->scale);
+    mythic_dl_push_clip(
+      painter->dl,
+      mythic_paint_dev_rect(painter, node->rect),
+      box->radius.tl * painter->scale
+    );
   }
-  var c: MythicNode* = n->first;
-  while (c != 0) {
-    paint_node(ui, p, c);
-    c = c->next;
+
+  var child: MythicNode* = node->first;
+
+  while (child != 0) {
+    paint_node(ui, painter, child);
+    child = child->next;
   }
-  c = n->over;
-  while (c != 0) {
-    paint_node(ui, p, c);
-    c = c->next;
+
+  child = node->over;
+
+  while (child != 0) {
+    paint_node(ui, painter, child);
+    child = child->next;
   }
-  if (clip) { mythic_dl_pop_clip(p->dl); }
+
+  if (clip) {
+    mythic_dl_pop_clip(painter->dl);
+  }
 }
 
 /// background, then the tree in declaration order, then floating roots by z, unclipped
-export fn mythic_lay_paint(ui: MythicUi*, p: MythicPainter*) {
-  var z: MythicCorners;
-  var bg: uint32 = mythic_paint_color(p, mythic_theme(ui)->colors.bg_window);
-  var d: MythicRect = {
+export fn mythic_lay_paint(ui: MythicUi*, painter: MythicPainter*) {
+  var corners: MythicCorners;
+  var bg: uint32 = mythic_paint_color(painter, mythic_theme(ui)->colors.bg_window);
+  var rect: MythicRect = {
     x: 0.0,
     y: 0.0,
-    w: mythic_ceilf(ui->size.x * p->scale),
-    h: mythic_ceilf(ui->size.y * p->scale)
+    w: mythic_ceilf(ui->size.x * painter->scale),
+    h: mythic_ceilf(ui->size.y * painter->scale)
   };
+
   if (ui->dev_w > 0) {
-    d.w = (float32)ui->dev_w;
-    d.h = (float32)ui->dev_h;
+    rect.w = (float32)ui->dev_w;
+    rect.h = (float32)ui->dev_h;
   }
-  mythic_dl_fill(p->dl, d, z, bg);
-  paint_node(ui, p, ui->root);
-  if (ui->float_order == 0) { return; }
+
+  mythic_dl_fill(painter->dl, rect, corners, bg);
+  paint_node(ui, painter, ui->root);
+
+  if (ui->float_order == 0) {
+    return;
+  }
+
   for i: int64 in 0..ui->floats.len {
-    var n: MythicNode* = ui->float_order[i];
-    if (!n->hidden) { paint_node(ui, p, n); }
+    var node: MythicNode* = ui->float_order[i];
+
+    if (!node->hidden) {
+      paint_node(ui, painter, node);
+    }
   }
 }

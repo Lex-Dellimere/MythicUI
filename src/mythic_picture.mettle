@@ -13,29 +13,52 @@ import "mythic_jpeg_read";
 
 const FILE_MAX: int64 = 268435456;
 
-/// RGBA bytes, w * h * 4, of a PNG or JPEG picture, for the caller to free. 0 when it is neither or
-/// damaged. does not touch the window, so another thread may call it
-export fn mythic_picture_read(data: uint8*, len: int64, w: int32*, h: int32*) -> uint8* {
-  if (mythic_png_is_png(data, len)) { return mythic_png_read(data, len, w, h); }
-  return mythic_jpeg_read(data, len, w, h);
+///  RGBA bytes, out_width * out_height * 4, of a PNG or JPEG picture, for the caller to free. 0
+/// when it is neither or  damaged. does not touch the window, so another thread may call it
+export fn mythic_picture_read(
+  data: uint8*,
+  len: int64,
+  out_width: int32*,
+  out_height: int32*
+) -> uint8* {
+  if (mythic_png_is_png(data, len)) {
+    return mythic_png_read(data, len, out_width, out_height);
+  }
+
+  return mythic_jpeg_read(data, len, out_width, out_height);
 }
 
 fn read_file(path: string, len: int64*) -> uint8* {
   var fp: cstring = mythic_path_open(path);
-  if (fp == 0) { return (uint8*)0; }
+
+  if (fp == 0) {
+    return (uint8*)0;
+  }
+
   var cap: int64 = 262144;
-  var n: int64 = 0;
+  var count: int64 = 0;
   var data: uint8* = (uint8*)mythic_malloc(cap);
-  while (n < FILE_MAX) {
-    var got: int64 = fread((cstring)(data + n), 1, cap - n, fp);
-    if (got <= 0) { break; }
-    n = n + got;
-    if (n < cap) { continue; }
+
+  while (count < FILE_MAX) {
+    var got: int64 = fread((cstring)(data + count), 1, cap - count, fp);
+
+    if (got <= 0) {
+      break;
+    }
+
+    count = count + got;
+
+    if (count < cap) {
+      continue;
+    }
+
     cap = cap * 2;
     data = (uint8*)mythic_realloc((rawptr)data, cap);
   }
+
   fclose(fp);
-  *len = n;
+  *len = count;
+
   return data;
 }
 
@@ -43,14 +66,23 @@ fn read_file(path: string, len: int64*) -> uint8* {
 export fn mythic_image_load(ui: MythicUi*, path: string) -> int32 {
   var len: int64 = 0;
   var data: uint8* = read_file(path, &len);
-  if (data == 0) { return -1; }
-  var w: int32 = 0;
-  var h: int32 = 0;
-  var rgba: uint8* = mythic_picture_read(data, len, &w, &h);
+
+  if (data == 0) {
+    return -1;
+  }
+
+  var width: int32 = 0;
+  var height: int32 = 0;
+  var rgba: uint8* = mythic_picture_read(data, len, &width, &height);
   free((rawptr)data);
-  if (rgba == 0) { return -1; }
-  var id: int32 = mythic_image_create(ui, w, h, rgba);
+
+  if (rgba == 0) {
+    return -1;
+  }
+
+  var id: int32 = mythic_image_create(ui, width, height, rgba);
   free((rawptr)rgba);
+
   return id;
 }
 
@@ -58,8 +90,13 @@ export fn mythic_image_load(ui: MythicUi*, path: string) -> int32 {
 export fn mythic_image_size(ui: MythicUi*, image: int32) -> MythicVec2 {
   var size: MythicVec2;
   var img: MythicImage* = mythic_images_get(ui->images, image);
-  if (img == 0 || img->px == 0) { return size; }
+
+  if (img == 0 || img->px == 0) {
+    return size;
+  }
+
   size.x = (float32)img->w;
   size.y = (float32)img->h;
+
   return size;
 }

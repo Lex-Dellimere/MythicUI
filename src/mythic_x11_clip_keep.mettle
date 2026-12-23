@@ -16,98 +16,142 @@ const STATE: int64 = 4;
 const LAST_READER_US: int64 = 10000000;   // for a copy under way when the clipboard is lost
 
 // events wait for the process that will answer them
-fn leave_it(x: MythicX11*, e: uint8*) -> bool { return false; }
-
-fn make_window(y: MythicX11*) {
-  y->win = mythic_x11_new_id(y);
-  var r: uint8[32];
-  mythic_x11_zero(&r[0], 32);
-  mythic_x11_wr8(&r[0], 0, 1);                  // CreateWindow
-  mythic_x11_wr16(&r[0], 2, 8);
-  mythic_x11_wr32(&r[0], 4, y->win);
-  mythic_x11_wr32(&r[0], 8, y->root);
-  mythic_x11_wr16(&r[0], 16, 1);
-  mythic_x11_wr16(&r[0], 18, 1);
-  mythic_x11_wr16(&r[0], 22, 2);                // InputOnly
-  mythic_x11_send_req(y, &r[0], 32);
+fn leave_it(x11: MythicX11*, event: uint8*) -> bool {
+  return false;
 }
 
-fn share_atoms(y: MythicX11*, x: MythicX11*) {
-  y->a_utf8 = x->a_utf8;
-  y->a_clipboard = x->a_clipboard;
-  y->a_targets = x->a_targets;
-  y->a_timestamp = x->a_timestamp;
-  y->a_text = x->a_text;
-  y->a_incr = x->a_incr;
-  y->a_multiple = x->a_multiple;
-  y->a_save_targets = x->a_save_targets;
+fn make_window(keeper: MythicX11*) {
+  keeper->win = mythic_x11_new_id(keeper);
+  var request: uint8[32];
+  mythic_x11_zero(&request[0], 32);
+  mythic_x11_wr8(&request[0], 0, 1);                  // CreateWindow
+  mythic_x11_wr16(&request[0], 2, 8);
+  mythic_x11_wr32(&request[0], 4, keeper->win);
+  mythic_x11_wr32(&request[0], 8, keeper->root);
+  mythic_x11_wr16(&request[0], 16, 1);
+  mythic_x11_wr16(&request[0], 18, 1);
+  mythic_x11_wr16(&request[0], 22, 2);                // InputOnly
+  mythic_x11_send_req(keeper, &request[0], 32);
 }
 
-// takes the selections over from x, so that they are never without an owner
-fn take_over(y: MythicX11*, x: MythicX11*) -> bool {
-  make_window(y);
-  share_atoms(y, x);
-  y->own_time = x->own_time;
-  y->clip_len = x->clip_len;
-  if (mythic_x11_clip_get_owner(x, x->a_clipboard) != x->win) { return false; }
-  y->own_clip = mythic_x11_clip_take(y, y->a_clipboard, y->own_time);
-  // text that is only chosen goes with its window
-  if (y->own_clip && x->picked.own && x->picked.text == 0) {
-    y->picked.time = y->own_time;
-    y->picked.own = mythic_x11_clip_take(y, MYTHIC_X11_PRIMARY, y->picked.time);
+fn share_atoms(keeper: MythicX11*, x11: MythicX11*) {
+  keeper->a_utf8 = x11->a_utf8;
+  keeper->a_clipboard = x11->a_clipboard;
+  keeper->a_targets = x11->a_targets;
+  keeper->a_timestamp = x11->a_timestamp;
+  keeper->a_text = x11->a_text;
+  keeper->a_incr = x11->a_incr;
+  keeper->a_multiple = x11->a_multiple;
+  keeper->a_save_targets = x11->a_save_targets;
+}
+
+// takes the selections over from x11, so that they are never without an owner
+fn take_over(keeper: MythicX11*, x11: MythicX11*) -> bool {
+  make_window(keeper);
+  share_atoms(keeper, x11);
+  keeper->own_time = x11->own_time;
+  keeper->clip_len = x11->clip_len;
+
+  if (mythic_x11_clip_get_owner(x11, x11->a_clipboard) != x11->win) {
+    return false;
   }
-  return y->own_clip;
+
+  keeper->own_clip = mythic_x11_clip_take(keeper, keeper->a_clipboard, keeper->own_time);
+
+  // text that is only chosen goes with its window
+  if (keeper->own_clip && x11->picked.own && x11->picked.text == 0) {
+    keeper->picked.time = keeper->own_time;
+    keeper->picked.own = mythic_x11_clip_take(keeper, MYTHIC_X11_PRIMARY, keeper->picked.time);
+  }
+
+  return keeper->own_clip;
 }
 
-fn put(fd: int64, p: uint8*, n: int64) -> bool {
+fn put(fd: int64, bytes: uint8*, byte_count: int64) -> bool {
   var done: int64 = 0;
-  while (done < n) {
-    var sent: int64 = syscall(1, fd, &p[done], n - done);
-    if (sent <= 0) { return false; }
+
+  while (done < byte_count) {
+    var sent: int64 = syscall(1, fd, &bytes[done], byte_count - done);
+
+    if (sent <= 0) {
+      return false;
+    }
+
     done = done + sent;
   }
+
   return true;
 }
 
 // the connection, the text, then the events that came in meanwhile, oldest first
-fn write_state(fd: int64, y: MythicX11*, text: uint8*) -> bool {
-  var parked: int64 = (y->rq_tail - y->rq_head) * 32;
-  var unread: int64 = y->rlen - y->rpos;
-  if (parked + unread > MYTHIC_X11_RBUF) { return false; }
-  var out: MythicX11 = *y;
+fn write_state(fd: int64, keeper: MythicX11*, text: uint8*) -> bool {
+  var parked: int64 = (keeper->rq_tail - keeper->rq_head) * 32;
+  var unread: int64 = keeper->rlen - keeper->rpos;
+
+  if (parked + unread > MYTHIC_X11_RBUF) {
+    return false;
+  }
+
+  var out: MythicX11 = *keeper;
   out.fd = SOCKET;
   out.rpos = 0;
   out.rlen = parked + unread;
-  if (!put(fd, (uint8*)&out, sizeof(MythicX11)) || !put(fd, text, y->clip_len)) { return false; }
-  var e: uint8[32];
-  while (mythic_x11_rq_pop(y, &e[0])) { if (!put(fd, &e[0], 32)) { return false; } }
-  return put(fd, &y->rbuf[y->rpos], unread);
+
+  if (!put(fd, (uint8*)&out, sizeof(MythicX11)) || !put(fd, text, keeper->clip_len)) {
+    return false;
+  }
+
+  var event: uint8[32];
+
+  while (mythic_x11_rq_pop(keeper, &event[0])) {
+    if (!put(fd, &event[0], 32)) {
+      return false;
+    }
+  }
+
+  return put(fd, &keeper->rbuf[keeper->rpos], unread);
 }
 
 fn read_state() -> MythicX11* {
-  var n: int64 = syscall(8, STATE, 0, 2);
-  var at: int64 = syscall(9, 0, n, 3, 2, STATE, 0);   // mmap, private
-  if (n <= 0 || at < 0) { return 0; }
+  var size: int64 = syscall(8, STATE, 0, 2);
+  var at: int64 = syscall(9, 0, size, 3, 2, STATE, 0);   // mmap, private
+
+  if (size <= 0 || at < 0) {
+    return 0;
+  }
+
   syscall(3, STATE);
-  var y: MythicX11* = (MythicX11*)at;
-  y->clip = (uint8*)at + sizeof(MythicX11);
-  y->rbuf = (uint8*)mythic_malloc(MYTHIC_X11_RBUF);
-  y->rq = (uint8*)mythic_malloc(MYTHIC_X11_RQCAP * 32);
-  for i: int64 in 0..y->rlen { y->rbuf[i] = y->clip[y->clip_len + i]; }
-  y->take_packet_cb = &mythic_x11_clip_take_packet;
-  return y;
+  var keeper: MythicX11* = (MythicX11*)at;
+  keeper->clip = (uint8*)at + sizeof(MythicX11);
+  keeper->rbuf = (uint8*)mythic_malloc(MYTHIC_X11_RBUF);
+  keeper->rq = (uint8*)mythic_malloc(MYTHIC_X11_RQCAP * 32);
+
+  for i: int64 in 0..keeper->rlen {
+    keeper->rbuf[i] = keeper->clip[keeper->clip_len + i];
+  }
+
+  keeper->take_packet_cb = &mythic_x11_clip_take_packet;
+
+  return keeper;
 }
 
 fn serve(stack: int64*) {
   mettle_rt_startup(stack[0], (rawptr)&stack[1]);
   syscall(157, 15, NAME.chars);                       // the name ps shows
-  var y: MythicX11* = read_state();
-  var e: uint8[32];
-  while (y != 0 && (y->own_clip || mythic_x11_clip_is_sending(y))) {
-    var until: int64 = if (y->own_clip) (int64)-1 else mythic_x11_now_mono_us() + LAST_READER_US;
-    if (!mythic_x11_clip_next_event(y, until, &e[0])) { break; }
-    mythic_x11_clip_answer(y, &e[0]);
+  var keeper: MythicX11* = read_state();
+  var event: uint8[32];
+
+  while (keeper != 0 && (keeper->own_clip || mythic_x11_clip_is_sending(keeper))) {
+    var until: int64 = if (keeper->own_clip) (int64)-1 else mythic_x11_now_mono_us()
+        + LAST_READER_US;
+
+    if (!mythic_x11_clip_next_event(keeper, until, &event[0])) {
+      break;
+    }
+
+    mythic_x11_clip_answer(keeper, &event[0]);
   }
+
   syscall(231, 0);
 }
 
@@ -120,19 +164,26 @@ fn serve(stack: int64*) {
 }
 
 /// call it before the window goes. without a copy of ours that may stay it does nothing
-export fn mythic_x11_keep_stay(x: MythicX11*) {
-  if (x->dead || !x->own_clip || !x->clip_stays || x->clip_len == 0) { return; }
-  var y: MythicX11* = new MythicX11;
-  y->take_packet_cb = &leave_it;
-  if (mythic_x11_link_open(y)) {
+export fn mythic_x11_keep_stay(x11: MythicX11*) {
+  if (x11->dead || !x11->own_clip || !x11->clip_stays || x11->clip_len == 0) {
+    return;
+  }
+
+  var keeper: MythicX11* = new MythicX11;
+  keeper->take_packet_cb = &leave_it;
+
+  if (mythic_x11_link_open(keeper)) {
     var state: int64 = mythic_x11_detach_memory_file(NAME, false);
+
     if (state >= 0) {
-      if (take_over(y, x) && write_state(state, y, x->clip)) {
-        mythic_x11_detach_start((rawptr)&entry, NAME, (int64)y->fd, state);
+      if (take_over(keeper, x11) && write_state(state, keeper, x11->clip)) {
+        mythic_x11_detach_start((rawptr)&entry, NAME, (int64)keeper->fd, state);
       }
+
       syscall(3, state);
     }
   }
-  mythic_x11_link_shut(y);
-  free((rawptr)y);
+
+  mythic_x11_link_shut(keeper);
+  free((rawptr)keeper);
 }

@@ -13,126 +13,178 @@ export struct MythicPainter {
   arena: MythicArena*;
 }
 
-export fn mythic_paint_snap(p: MythicPainter*, v: float32) -> float32 {
-  return mythic_roundf(v * p->scale);
+export fn mythic_paint_snap(painter: MythicPainter*, value: float32) -> float32 {
+  return mythic_roundf(value * painter->scale);
 }
 
-export fn mythic_paint_dev_rect(p: MythicPainter*, r: MythicRect) -> MythicRect {
-  var x0: float32 = mythic_roundf(r.x * p->scale);
-  var y0: float32 = mythic_roundf(r.y * p->scale);
-  var x1: float32 = mythic_roundf((r.x + r.w) * p->scale);
-  var y1: float32 = mythic_roundf((r.y + r.h) * p->scale);
-  var o: MythicRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  return o;
+export fn mythic_paint_dev_rect(painter: MythicPainter*, rect: MythicRect) -> MythicRect {
+  var x0: float32 = mythic_roundf(rect.x * painter->scale);
+  var y0: float32 = mythic_roundf(rect.y * painter->scale);
+  var x1: float32 = mythic_roundf((rect.x + rect.w) * painter->scale);
+  var y1: float32 = mythic_roundf((rect.y + rect.h) * painter->scale);
+  var snapped: MythicRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+
+  return snapped;
 }
 
-fn dev_radii(p: MythicPainter*, c: MythicCorners) -> MythicCorners {
-  var s: float32 = p->scale;
-  var o: MythicCorners = { tl: c.tl * s, tr: c.tr * s, br: c.br * s, bl: c.bl * s };
-  return o;
+fn dev_radii(painter: MythicPainter*, radii: MythicCorners) -> MythicCorners {
+  var scale: float32 = painter->scale;
+  var scaled: MythicCorners = {
+    tl: radii.tl * scale,
+    tr: radii.tr * scale,
+    br: radii.br * scale,
+    bl: radii.bl * scale
+  };
+
+  return scaled;
 }
 
 /// device px: max(1, round(width * scale))
-export fn mythic_paint_line_w(p: MythicPainter*, width: float32) -> float32 {
-  return mythic_maxf(1.0, mythic_roundf(width * p->scale));
+export fn mythic_paint_line_w(painter: MythicPainter*, width: float32) -> float32 {
+  return mythic_maxf(1.0, mythic_roundf(width * painter->scale));
 }
 
-export fn mythic_paint_color(p: MythicPainter*, color: uint32) -> uint32 {
-  if (p->opacity >= 1.0) { return color; }
-  var a: float32 = (float32)(color >> 24) * mythic_clampf(p->opacity, 0.0, 1.0);
-  return ((uint32)mythic_iround(a) << 24) | (color & (uint32)0x00FFFFFF);
+export fn mythic_paint_color(painter: MythicPainter*, color: uint32) -> uint32 {
+  if (painter->opacity >= 1.0) {
+    return color;
+  }
+
+  var alpha: float32 = (float32)(color >> 24) * mythic_clampf(painter->opacity, 0.0, 1.0);
+
+  return ((uint32)mythic_iround(alpha) << 24) | (color & (uint32)0x00FFFFFF);
 }
 
-export fn mythic_color_lerp(a: uint32, b: uint32, t: float32) -> uint32 {
-  if (t <= 0.0) { return a; }
-  if (t >= 1.0) { return b; }
-  var o: uint32 = 0;
+export fn mythic_color_lerp(from_color: uint32, to_color: uint32, share: float32) -> uint32 {
+  if (share <= 0.0) {
+    return from_color;
+  }
+
+  if (share >= 1.0) {
+    return to_color;
+  }
+
+  var mixed: uint32 = 0;
+
   for i: int32 in 0..4 {
     var sh: uint32 = (uint32)(i * 8);
-    var ca: float32 = (float32)((a >> sh) & (uint32)255);
-    var cb: float32 = (float32)((b >> sh) & (uint32)255);
-    o = o | ((uint32)mythic_iround(ca + (cb - ca) * t) << sh);
+    var ca: float32 = (float32)((from_color >> sh) & (uint32)255);
+    var cb: float32 = (float32)((to_color >> sh) & (uint32)255);
+    mixed = mixed | ((uint32)mythic_iround(ca + (cb - ca) * share) << sh);
   }
-  return o;
+
+  return mixed;
 }
 
 /// over (straight alpha) composited onto base in sRGB, keeping base alpha
 export fn mythic_color_over(base: uint32, over: uint32) -> uint32 {
-  var a: float32 = (float32)(over >> 24) / 255.0;
-  var o: uint32 = base & (uint32)0xFF000000;
+  var alpha: float32 = (float32)(over >> 24) / 255.0;
+  var mixed: uint32 = base & (uint32)0xFF000000;
+
   for i: int32 in 0..3 {
     var sh: uint32 = (uint32)(i * 8);
     var cb: float32 = (float32)((base >> sh) & (uint32)255);
     var co: float32 = (float32)((over >> sh) & (uint32)255);
-    o = o | ((uint32)mythic_iround(cb + (co - cb) * a) << sh);
+    mixed = mixed | ((uint32)mythic_iround(cb + (co - cb) * alpha) << sh);
   }
-  return o;
+
+  return mixed;
 }
 
-export fn mythic_paint_fill(p: MythicPainter*, r: MythicRect, radii: MythicCorners, color: uint32) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0) { return; }
-  var d: MythicRect = mythic_paint_dev_rect(p, r);
-  if (d.w <= 0.0 || d.h <= 0.0) { return; }
-  mythic_dl_fill(p->dl, d, dev_radii(p, radii), c);
+export fn mythic_paint_fill(
+  painter: MythicPainter*,
+  rect: MythicRect,
+  radii: MythicCorners,
+  color: uint32
+) {
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0) {
+    return;
+  }
+
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+
+  if (area.w <= 0.0 || area.h <= 0.0) {
+    return;
+  }
+
+  mythic_dl_fill(painter->dl, area, dev_radii(painter, radii), shown);
 }
 
 /// width in logical px, drawn as whole device px
 export fn mythic_paint_stroke(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
   width: float32,
   color: uint32
 ) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || width <= 0.0) { return; }
-  var d: MythicRect = mythic_paint_dev_rect(p, r);
-  if (d.w <= 0.0 || d.h <= 0.0) { return; }
-  mythic_dl_stroke(p->dl, d, dev_radii(p, radii), mythic_paint_line_w(p, width), c);
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0 || width <= 0.0) {
+    return;
+  }
+
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+
+  if (area.w <= 0.0 || area.h <= 0.0) {
+    return;
+  }
+
+  mythic_dl_stroke(
+    painter->dl,
+    area,
+    dev_radii(painter, radii),
+    mythic_paint_line_w(painter, width),
+    shown
+  );
 }
 
 export fn mythic_paint_shadow(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
-  s: MythicShadow
+  shadow: MythicShadow
 ) {
-  var c: uint32 = mythic_paint_color(p, s.color);
-  if ((c >> 24) == (uint32)0) { return; }
-  var d: MythicRect = mythic_paint_dev_rect(p, r);
-  var k: float32 = p->scale;
+  var color: uint32 = mythic_paint_color(painter, shadow.color);
+
+  if ((color >> 24) == (uint32)0) {
+    return;
+  }
+
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+  var factor: float32 = painter->scale;
   var ds: MythicShadow = {
-    dx: s.dx * k,
-    dy: s.dy * k,
-    blur: s.blur * k,
-    spread: s.spread * k,
-    color: c
+    dx: shadow.dx * factor,
+    dy: shadow.dy * factor,
+    blur: shadow.blur * factor,
+    spread: shadow.spread * factor,
+    color: color
   };
-  mythic_dl_shadow(p->dl, d, dev_radii(p, radii), ds);
+  mythic_dl_shadow(painter->dl, area, dev_radii(painter, radii), ds);
 }
 
 export fn mythic_paint_gradient(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
   p0: MythicVec2,
   p1: MythicVec2,
   c0: uint32,
   c1: uint32
 ) {
-  var d: MythicRect = mythic_paint_dev_rect(p, r);
-  var k: float32 = p->scale;
-  var q0: MythicVec2 = { x: p0.x * k, y: p0.y * k };
-  var q1: MythicVec2 = { x: p1.x * k, y: p1.y * k };
+  var area: MythicRect = mythic_paint_dev_rect(painter, rect);
+  var factor: float32 = painter->scale;
+  var q0: MythicVec2 = { x: p0.x * factor, y: p0.y * factor };
+  var q1: MythicVec2 = { x: p1.x * factor, y: p1.y * factor };
   mythic_dl_gradient(
-    p->dl,
-    d,
-    dev_radii(p, radii),
+    painter->dl,
+    area,
+    dev_radii(painter, radii),
     q0,
     q1,
-    mythic_paint_color(p, c0),
-    mythic_paint_color(p, c1)
+    mythic_paint_color(painter, c0),
+    mythic_paint_color(painter, c1)
   );
 }
 
@@ -146,14 +198,16 @@ export fn mythic_paint_text_spec(scale: float32, style: MythicTextStyle) -> Myth
     flags: style.flags,
     tab: style.tab
   };
+
   return sp;
 }
 
-fn luminance(c: uint32) -> float32 {
-  var r: float32 = (float32)((c >> 16) & (uint32)255);
-  var g: float32 = (float32)((c >> 8) & (uint32)255);
-  var b: float32 = (float32)(c & (uint32)255);
-  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+fn luminance(paint_color: uint32) -> float32 {
+  var red: float32 = (float32)((paint_color >> 16) & (uint32)255);
+  var green: float32 = (float32)((paint_color >> 8) & (uint32)255);
+  var blue: float32 = (float32)(paint_color & (uint32)255);
+
+  return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0;
 }
 
 /// whether text this small and dark takes the darker gamma
@@ -161,233 +215,346 @@ export fn mythic_paint_darkens(style: MythicTextStyle, color: uint32) -> bool {
   return style.size <= 15.0 && luminance(color) < 0.5;
 }
 
-/// baseline_dev is in whole device px and x in logical px. Small dark text gets darkened.
+/// baseline_dev is in whole device px and across in logical px. Small dark text gets darkened.
 export fn mythic_paint_text_baseline(
-  p: MythicPainter*,
-  s: string,
+  painter: MythicPainter*,
+  text: string,
   style: MythicTextStyle,
-  x: float32,
+  across: float32,
   baseline_dev: float32,
   color: uint32
 ) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || s.length == 0 || p->fonts == 0) { return; }
-  var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
-  var l: MythicTextLayout* = mythic_text_layout(p->fonts, sp, s);
-  if (l == 0) { return; }
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0 || text.length == 0 || painter->fonts == 0) {
+    return;
+  }
+
+  var sp: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
+  var layout: MythicTextLayout* = mythic_text_layout(painter->fonts, sp, text);
+
+  if (layout == 0) {
+    return;
+  }
+
   var lb0: float32 = 0.0;
-  if (l->line_count > 0 && l->line_baseline != 0) { lb0 = l->line_baseline[0]; }
-  var origin: MythicVec2 = { x: x * p->scale, y: baseline_dev - lb0 };
+
+  if (layout->line_count > 0 && layout->line_baseline != 0) {
+    lb0 = layout->line_baseline[0];
+  }
+
+  var origin: MythicVec2 = { x: across * painter->scale, y: baseline_dev - lb0 };
   var darken: bool = mythic_paint_darkens(style, color);
-  mythic_text_emit(p->dl, p->fonts, l, sp, origin, c, darken);
+  mythic_text_emit(painter->dl, painter->fonts, layout, sp, origin, shown, darken);
 }
 
 /// device px, for a line box with its top at top (logical px):
 /// top + round_dpx((line_height - (asc + desc)) / 2 + asc)
 export fn mythic_paint_line_baseline(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   style: MythicTextStyle,
   top: float32
 ) -> float32 {
-  var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
+  var sp: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
   var asc: float32 = sp.size_px * 0.96875;
   var desc: float32 = sp.size_px * 0.2412;
-  if (p->fonts != 0) {
-    var m: MythicFontMetrics = mythic_fonts_metrics(p->fonts, style.font, sp.size_px);
-    if (m.ascent > 0.0) {
-      asc = m.ascent;
-      desc = mythic_absf(m.descent);
+
+  if (painter->fonts != 0) {
+    var metrics: MythicFontMetrics = mythic_fonts_metrics(painter->fonts, style.font, sp.size_px);
+
+    if (metrics.ascent > 0.0) {
+      asc = metrics.ascent;
+      desc = mythic_absf(metrics.descent);
     }
   }
-  return mythic_roundf(top * p->scale) +
+
+  return mythic_roundf(top * painter->scale) +
       mythic_roundf((sp.line_height_px - (asc + desc)) / 2.0 + asc);
 }
 
-/// device px, for one line centered in a control of height h, top in logical px:
-/// top + round_dpx((h + cap) / 2)
+/// device px, for one line centered in a control of height height, top in logical px:
+/// top + round_dpx((height + cap) / 2)
 export fn mythic_paint_control_baseline(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   style: MythicTextStyle,
   top: float32,
-  h: float32
+  height: float32
 ) -> float32 {
-  var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
+  var sp: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
   var cap: float32 = sp.size_px * 0.7275;
-  if (p->fonts != 0) {
-    var m: MythicFontMetrics = mythic_fonts_metrics(p->fonts, style.font, sp.size_px);
-    if (m.cap_height > 0.0) { cap = m.cap_height; }
+
+  if (painter->fonts != 0) {
+    var metrics: MythicFontMetrics = mythic_fonts_metrics(painter->fonts, style.font, sp.size_px);
+
+    if (metrics.cap_height > 0.0) {
+      cap = metrics.cap_height;
+    }
   }
-  return mythic_roundf(top * p->scale) + mythic_roundf((h * p->scale + cap) / 2.0);
+
+  return mythic_roundf(top * painter->scale) + mythic_roundf((height * painter->scale + cap) / 2.0);
 }
 
-/// one line centered in a control of rect r, cut with an ellipsis where it does not fit
+/// one line centered in a control at rect, cut with an ellipsis where it does not fit
 export fn mythic_paint_text_row(
-  p: MythicPainter*,
-  s: string,
+  painter: MythicPainter*,
+  text: string,
   style: MythicTextStyle,
-  r: MythicRect,
+  rect: MythicRect,
   color: uint32
 ) {
-  var down: float32 = mythic_paint_control_baseline(p, style, r.y, r.h)
-      - mythic_paint_line_baseline(p, style, r.y);
-  var line: MythicRect = { x: r.x, y: r.y + down / p->scale, w: r.w, h: style.line_height };
+  var down: float32 = mythic_paint_control_baseline(painter, style, rect.y, rect.h)
+      - mythic_paint_line_baseline(painter, style, rect.y);
+  var line: MythicRect = {
+    x: rect.x,
+    y: rect.y + down / painter->scale,
+    w: rect.w,
+    h: style.line_height
+  };
   var st: MythicTextStyle = style;
   st.flags = MYTHIC_TEXT_ELLIPSIS;
-  if (r.w > 0.0) { mythic_paint_text_box(p, s, st, line, color); }
+
+  if (rect.w > 0.0) {
+    mythic_paint_text_box(painter, text, st, line, color);
+  }
 }
 
 export fn mythic_paint_text(
-  p: MythicPainter*,
-  s: string,
+  painter: MythicPainter*,
+  text: string,
   style: MythicTextStyle,
   pos: MythicVec2,
   color: uint32
 ) {
   mythic_paint_text_baseline(
-    p,
-    s,
+    painter,
+    text,
     style,
     pos.x,
-    mythic_paint_line_baseline(p, style, pos.y),
+    mythic_paint_line_baseline(painter, style, pos.y),
     color
   );
 }
 
-fn dev_points(p: MythicPainter*, pts: MythicVec2*, n: int32) -> MythicVec2* {
-  var o: MythicVec2* = (MythicVec2*)mythic_arena_alloc(p->arena, (int64)n * 8);
-  for i: int32 in 0..n {
-    o[i].x = pts[i].x * p->scale;
-    o[i].y = pts[i].y * p->scale;
+fn dev_points(painter: MythicPainter*, pts: MythicVec2*, point_count: int32) -> MythicVec2* {
+  var points: MythicVec2* = (MythicVec2*)mythic_arena_alloc(painter->arena, (int64)point_count * 8);
+
+  for i: int32 in 0..point_count {
+    points[i].x = pts[i].x * painter->scale;
+    points[i].y = pts[i].y * painter->scale;
   }
-  return o;
+
+  return points;
 }
 
-export fn mythic_paint_path_fill(p: MythicPainter*, pts: MythicVec2*, n: int32, color: uint32) {
-  if (n < 3 || p->arena == 0) { return; }
-  mythic_dl_path_fill(p->dl, dev_points(p, pts, n), n, mythic_paint_color(p, color));
+export fn mythic_paint_path_fill(
+  painter: MythicPainter*,
+  pts: MythicVec2*,
+  point_count: int32,
+  color: uint32
+) {
+  if (point_count < 3 || painter->arena == 0) {
+    return;
+  }
+
+  mythic_dl_path_fill(
+    painter->dl,
+    dev_points(painter, pts, point_count),
+    point_count,
+    mythic_paint_color(painter, color)
+  );
 }
 
 /// width and draw_len in logical px, width not snapped, draw_len 0 draws all
 export fn mythic_paint_path_stroke(
-  p: MythicPainter*,
+  painter: MythicPainter*,
   pts: MythicVec2*,
-  n: int32,
+  point_count: int32,
   width: float32,
   color: uint32,
   closed: bool,
   draw_len: float32
 ) {
-  if (n < 2 || p->arena == 0) { return; }
+  if (point_count < 2 || painter->arena == 0) {
+    return;
+  }
+
   mythic_dl_path_stroke(
-    p->dl,
-    dev_points(p, pts, n),
-    n,
-    width * p->scale,
-    mythic_paint_color(p, color),
+    painter->dl,
+    dev_points(painter, pts, point_count),
+    point_count,
+    width * painter->scale,
+    mythic_paint_color(painter, color),
     closed,
-    draw_len * p->scale
+    draw_len * painter->scale
   );
 }
 
-/// 2 px stroke 2 px outside r, so the gap shows what is beneath. radius is the control's,
+/// 2 px stroke 2 px outside rect, so the gap shows what is beneath. radius is the control's,
 /// alpha the ring's animated visibility.
 export fn mythic_paint_focus_ring(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radius: float32,
   color: uint32,
   alpha: float32
 ) {
-  if (alpha <= 0.0) { return; }
-  var a: float32 = (float32)(color >> 24) * mythic_clampf(alpha, 0.0, 1.0);
-  var c: uint32 = ((uint32)mythic_iround(a) << 24) | (color & (uint32)0x00FFFFFF);
-  var fr: MythicRect = { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 };
+  if (alpha <= 0.0) {
+    return;
+  }
+
+  var strength: float32 = (float32)(color >> 24) * mythic_clampf(alpha, 0.0, 1.0);
+  var shown: uint32 = ((uint32)mythic_iround(strength) << 24) | (color & (uint32)0x00FFFFFF);
+  var fr: MythicRect = { x: rect.x - 4.0, y: rect.y - 4.0, w: rect.w + 8.0, h: rect.h + 8.0 };
   var rr: float32 = radius + 4.0;
   var rad: MythicCorners = { tl: rr, tr: rr, br: rr, bl: rr };
-  mythic_paint_stroke(p, fr, rad, 2.0, c);
+  mythic_paint_stroke(painter, fr, rad, 2.0, shown);
 }
 
-export fn mythic_paint_circle(p: MythicPainter*, c: MythicVec2, r: float32, color: uint32) {
-  var col: uint32 = mythic_paint_color(p, color);
-  if ((col >> 24) == (uint32)0 || r <= 0.0) { return; }
-  var k: float32 = p->scale;
-  var d: MythicRect = { x: (c.x - r) * k, y: (c.y - r) * k, w: 2.0 * r * k, h: 2.0 * r * k };
-  var rr: float32 = r * k;
+export fn mythic_paint_circle(
+  painter: MythicPainter*,
+  point: MythicVec2,
+  radius: float32,
+  color: uint32
+) {
+  var col: uint32 = mythic_paint_color(painter, color);
+
+  if ((col >> 24) == (uint32)0 || radius <= 0.0) {
+    return;
+  }
+
+  var factor: float32 = painter->scale;
+  var rect: MythicRect = {
+    x: (point.x - radius) * factor,
+    y: (point.y - radius) * factor,
+    w: 2.0 * radius * factor,
+    h: 2.0 * radius * factor
+  };
+  var rr: float32 = radius * factor;
   var rad: MythicCorners = { tl: rr, tr: rr, br: rr, bl: rr };
-  mythic_dl_fill(p->dl, d, rad, col);
+  mythic_dl_fill(painter->dl, rect, rad, col);
 }
 
 /// for animated geometry such as a knob stretch or press scale
 export fn mythic_paint_fill_exact(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
   color: uint32
 ) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || r.w <= 0.0 || r.h <= 0.0) { return; }
-  var k: float32 = p->scale;
-  var d: MythicRect = { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
-  mythic_dl_fill(p->dl, d, dev_radii(p, radii), c);
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0 || rect.w <= 0.0 || rect.h <= 0.0) {
+    return;
+  }
+
+  var factor: float32 = painter->scale;
+  var area: MythicRect = {
+    x: rect.x * factor,
+    y: rect.y * factor,
+    w: rect.w * factor,
+    h: rect.h * factor
+  };
+  mythic_dl_fill(painter->dl, area, dev_radii(painter, radii), shown);
 }
 
 /// width in logical px, drawn as whole device px
 export fn mythic_paint_stroke_exact(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
   width: float32,
   color: uint32
 ) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || r.w <= 0.0 || r.h <= 0.0) { return; }
-  var k: float32 = p->scale;
-  var d: MythicRect = { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
-  mythic_dl_stroke(p->dl, d, dev_radii(p, radii), mythic_paint_line_w(p, width), c);
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0 || rect.w <= 0.0 || rect.h <= 0.0) {
+    return;
+  }
+
+  var factor: float32 = painter->scale;
+  var area: MythicRect = {
+    x: rect.x * factor,
+    y: rect.y * factor,
+    w: rect.w * factor,
+    h: rect.h * factor
+  };
+  mythic_dl_stroke(
+    painter->dl,
+    area,
+    dev_radii(painter, radii),
+    mythic_paint_line_w(painter, width),
+    shown
+  );
 }
 
 export fn mythic_paint_shadow_exact(
-  p: MythicPainter*,
-  r: MythicRect,
+  painter: MythicPainter*,
+  rect: MythicRect,
   radii: MythicCorners,
-  s: MythicShadow
+  shadow: MythicShadow
 ) {
-  var c: uint32 = mythic_paint_color(p, s.color);
-  if ((c >> 24) == (uint32)0) { return; }
-  var k: float32 = p->scale;
-  var d: MythicRect = { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k };
-  var ds: MythicShadow = {
-    dx: s.dx * k,
-    dy: s.dy * k,
-    blur: s.blur * k,
-    spread: s.spread * k,
-    color: c
+  var color: uint32 = mythic_paint_color(painter, shadow.color);
+
+  if ((color >> 24) == (uint32)0) {
+    return;
+  }
+
+  var factor: float32 = painter->scale;
+  var area: MythicRect = {
+    x: rect.x * factor,
+    y: rect.y * factor,
+    w: rect.w * factor,
+    h: rect.h * factor
   };
-  mythic_dl_shadow(p->dl, d, dev_radii(p, radii), ds);
+  var ds: MythicShadow = {
+    dx: shadow.dx * factor,
+    dy: shadow.dy * factor,
+    blur: shadow.blur * factor,
+    spread: shadow.spread * factor,
+    color: color
+  };
+  mythic_dl_shadow(painter->dl, area, dev_radii(painter, radii), ds);
 }
 
 /// wraps with MYTHIC_TEXT_WRAP or ellipsizes with MYTHIC_TEXT_ELLIPSIS at r.w,
 /// and the first line box starts at r.y
 export fn mythic_paint_text_box(
-  p: MythicPainter*,
-  s: string,
+  painter: MythicPainter*,
+  text: string,
   style: MythicTextStyle,
-  r: MythicRect,
+  rect: MythicRect,
   color: uint32
 ) {
-  var c: uint32 = mythic_paint_color(p, color);
-  if ((c >> 24) == (uint32)0 || s.length == 0 || p->fonts == 0) { return; }
-  var sp: MythicTextSpec = mythic_paint_text_spec(p->scale, style);
-  if ((style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
-    sp.max_width = r.w * p->scale + 0.5;
-    if ((style.flags & MYTHIC_TEXT_WRAP) == 0) { sp.max_lines = 1; }
+  var shown: uint32 = mythic_paint_color(painter, color);
+
+  if ((shown >> 24) == (uint32)0 || text.length == 0 || painter->fonts == 0) {
+    return;
   }
-  var l: MythicTextLayout* = mythic_text_layout(p->fonts, sp, s);
-  if (l == 0) { return; }
+
+  var sp: MythicTextSpec = mythic_paint_text_spec(painter->scale, style);
+
+  if ((style.flags & (MYTHIC_TEXT_WRAP | MYTHIC_TEXT_ELLIPSIS)) != 0) {
+    sp.max_width = rect.w * painter->scale + 0.5;
+
+    if ((style.flags & MYTHIC_TEXT_WRAP) == 0) {
+      sp.max_lines = 1;
+    }
+  }
+
+  var layout: MythicTextLayout* = mythic_text_layout(painter->fonts, sp, text);
+
+  if (layout == 0) {
+    return;
+  }
+
   var lb0: float32 = 0.0;
-  if (l->line_count > 0 && l->line_baseline != 0) { lb0 = l->line_baseline[0]; }
-  var base: float32 = mythic_paint_line_baseline(p, style, r.y);
-  var origin: MythicVec2 = { x: r.x * p->scale, y: base - lb0 };
+
+  if (layout->line_count > 0 && layout->line_baseline != 0) {
+    lb0 = layout->line_baseline[0];
+  }
+
+  var base: float32 = mythic_paint_line_baseline(painter, style, rect.y);
+  var origin: MythicVec2 = { x: rect.x * painter->scale, y: base - lb0 };
   var darken: bool = mythic_paint_darkens(style, color);
-  mythic_text_emit(p->dl, p->fonts, l, sp, origin, c, darken);
+  mythic_text_emit(painter->dl, painter->fonts, layout, sp, origin, shown, darken);
 }

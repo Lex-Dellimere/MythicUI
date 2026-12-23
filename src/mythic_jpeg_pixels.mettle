@@ -10,23 +10,23 @@ export struct MythicJpegPlane {
 }
 
 // eight values, step apart. shift takes the scale of the constants away again
-fn turn_eight(v: int32*, step: int32, shift: int32) {
+fn turn_eight(line: int32*, step: int32, shift: int32) {
   var half: int32 = 1 << (shift - 1);
-  var a: int32 = v[2 * step];
-  var b: int32 = v[6 * step];
-  var both: int32 = (a + b) * 4433;
-  var e2: int32 = both - b * 15137;
-  var e3: int32 = both + a * 6270;
-  var e0: int32 = (v[0] + v[4 * step]) * 8192;
-  var e1: int32 = (v[0] - v[4 * step]) * 8192;
+  var even: int32 = line[2 * step];
+  var odd: int32 = line[6 * step];
+  var both: int32 = (even + odd) * 4433;
+  var e2: int32 = both - odd * 15137;
+  var e3: int32 = both + even * 6270;
+  var e0: int32 = (line[0] + line[4 * step]) * 8192;
+  var e1: int32 = (line[0] - line[4 * step]) * 8192;
   var t0: int32 = e0 + e3 + half;
   var t3: int32 = e0 - e3 + half;
   var t1: int32 = e1 + e2 + half;
   var t2: int32 = e1 - e2 + half;
-  var o0: int32 = v[7 * step];
-  var o1: int32 = v[5 * step];
-  var o2: int32 = v[3 * step];
-  var o3: int32 = v[step];
+  var o0: int32 = line[7 * step];
+  var o1: int32 = line[5 * step];
+  var o2: int32 = line[3 * step];
+  var o3: int32 = line[step];
   var z5: int32 = (o0 + o2 + o1 + o3) * 9633;
   var z1: int32 = (o0 + o3) * -7373;
   var z2: int32 = (o1 + o2) * -20995;
@@ -36,95 +36,128 @@ fn turn_eight(v: int32*, step: int32, shift: int32) {
   o1 = o1 * 16819 + z2 + z4;
   o2 = o2 * 25172 + z2 + z3;
   o3 = o3 * 12299 + z1 + z4;
-  v[0] = (t0 + o3) >> shift;
-  v[7 * step] = (t0 - o3) >> shift;
-  v[step] = (t1 + o2) >> shift;
-  v[6 * step] = (t1 - o2) >> shift;
-  v[2 * step] = (t2 + o1) >> shift;
-  v[5 * step] = (t2 - o1) >> shift;
-  v[3 * step] = (t3 + o0) >> shift;
-  v[4 * step] = (t3 - o0) >> shift;
+  line[0] = (t0 + o3) >> shift;
+  line[7 * step] = (t0 - o3) >> shift;
+  line[step] = (t1 + o2) >> shift;
+  line[6 * step] = (t1 - o2) >> shift;
+  line[2 * step] = (t2 + o1) >> shift;
+  line[5 * step] = (t2 - o1) >> shift;
+  line[3 * step] = (t3 + o0) >> shift;
+  line[4 * step] = (t3 - o0) >> shift;
 }
 
-fn limit(v: int32) -> uint8 { return (uint8)mythic_clampi(v, 0, 255); }
+fn limit(raw_level: int32) -> uint8 {
+  return (uint8)mythic_clampi(raw_level, 0, 255);
+}
 
 /// writes the 64 samples of one block
 export fn mythic_jpeg_draw_block(from: int16*, table: uint16*, out: uint8*, stride: int64) {
-  var v: int32[64];
+  var levels: int32[64];
   var flat: bool = true;
+
   for i: int32 in 0..64 {
-    v[i] = (int32)from[i] * (int32)table[i];
-    if (i > 0 && v[i] != 0) { flat = false; }
+    levels[i] = (int32)from[i] * (int32)table[i];
+
+    if (i > 0 && levels[i] != 0) {
+      flat = false;
+    }
   }
+
   if (flat) {
-    var same: uint8 = limit(((v[0] * 4 + 16) >> 5) + 128);
-    for i: int64 in 0..64 { out[(i / 8) * stride + i % 8] = same; }
+    var same: uint8 = limit(((levels[0] * 4 + 16) >> 5) + 128);
+
+    for i: int64 in 0..64 {
+      out[(i / 8) * stride + i % 8] = same;
+    }
+
     return;
   }
-  for i: int32 in 0..8 { turn_eight(&v[i], 8, 11); }
+
   for i: int32 in 0..8 {
-    turn_eight(&v[i * 8], 1, 18);
-    for k: int32 in 0..8 { out[(int64)i * stride + (int64)k] = limit(v[i * 8 + k] + 128); }
+    turn_eight(&levels[i], 8, 11);
+  }
+
+  for i: int32 in 0..8 {
+    turn_eight(&levels[i * 8], 1, 18);
+
+    for k: int32 in 0..8 {
+      out[(int64)i * stride + (int64)k] = limit(levels[i * 8 + k] + 128);
+    }
   }
 }
 
 // a row at half the width, weighed 3 to 1 with the nearest neighbours. a holds sums of one or
 // four parts, given by unit
-fn widen(a: int32*, n: int64, unit: int32, out: uint8*, w: int64) {
+fn widen(source: int32*, source_count: int64, unit: int32, out: uint8*, pixel_width: int64) {
   var low: int32 = if (unit == 1) 1 else 8;
   var high: int32 = if (unit == 1) 2 else 7;
   var shift: int32 = if (unit == 1) 2 else 4;
-  for x: int64 in 0..w {
-    var i: int64 = x / 2;
-    var left: bool = x % 2 == 0;
-    var other: int64 = if (left) i - 1 else i + 1;
-    if (other < 0 || other >= n) { other = i; }
-    out[x] = (uint8)((a[i] * 3 + a[other] + (if (left) low else high)) >> shift);
+
+  for column: int64 in 0..pixel_width {
+    var source_column: int64 = column / 2;
+    var left: bool = column % 2 == 0;
+    var other: int64 = if (left) source_column - 1 else source_column + 1;
+
+    if (other < 0 || other >= source_count) {
+      other = source_column;
+    }
+
+    out[column] =
+        (uint8)((source[source_column] * 3 + source[other] + (if (left) low else high)) >> shift);
   }
 }
 
-/// row y of a plane, brought to the full width w. across and down say how often each sample repeats
+/// one row of a plane, brought to pixel_width. across and down say how often each sample repeats
 export fn mythic_jpeg_full_row(
-  p: MythicJpegPlane*,
-  y: int64,
-  w: int64,
+  plane: MythicJpegPlane*,
+  pixel_row: int64,
+  pixel_width: int64,
   across: int32,
   down: int32,
   sums: int32*,
   out: uint8*
 ) {
-  var at: int64 = y / (int64)down;
-  var near: uint8* = p->px + row_in(p, at) * p->stride;
+  var at: int64 = pixel_row / (int64)down;
+  var near: uint8* = plane->px + row_in(plane, at) * plane->stride;
   var smooth_down: bool = down == 2 && across <= 2;
-  var next: int64 = if (y % 2 == 0) at - 1 else at + 1;
-  var far: uint8* = p->px + row_in(p, next) * p->stride;
-  if (across == 2 && down <= 2 && p->w > 2) {
-    for i: int64 in 0..p->w {
+  var next: int64 = if (pixel_row % 2 == 0) at - 1 else at + 1;
+  var far: uint8* = plane->px + row_in(plane, next) * plane->stride;
+
+  if (across == 2 && down <= 2 && plane->w > 2) {
+    for i: int64 in 0..plane->w {
       sums[i] = if (smooth_down) (int32)near[i] * 3 + (int32)far[i] else (int32)near[i];
     }
-    widen(sums, p->w, if (smooth_down) 4 else 1, out, w);
+
+    widen(sums, plane->w, if (smooth_down) 4 else 1, out, pixel_width);
+
     return;
   }
-  for x: int64 in 0..w {
-    var i: int64 = x / (int64)across;
-    out[x] = near[i];
+
+  for column: int64 in 0..pixel_width {
+    var source_column: int64 = column / (int64)across;
+    out[column] = near[source_column];
+
     if (smooth_down && across == 1) {
-      var round: int32 = if (y % 2 == 0) 1 else 2;
-      out[x] = (uint8)(((int32)near[i] * 3 + (int32)far[i] + round) >> 2);
+      var round: int32 = if (pixel_row % 2 == 0) 1 else 2;
+      out[column] =
+          (uint8)(((int32)near[source_column] * 3 + (int32)far[source_column] + round) >> 2);
     }
   }
 }
 
-fn row_in(p: MythicJpegPlane*, y: int64) -> int64 {
-  if (y < 0) { return 0; }
-  return if (y >= p->h) p->h - 1 else y;
+fn row_in(plane: MythicJpegPlane*, pixel_row: int64) -> int64 {
+  if (pixel_row < 0) {
+    return 0;
+  }
+
+  return if (pixel_row >= plane->h) plane->h - 1 else pixel_row;
 }
 
 /// brightness and two color differences to red, green and blue
-export fn mythic_jpeg_to_rgb(y: int32, blue: int32, red: int32, out: uint8*) {
+export fn mythic_jpeg_to_rgb(pixel_row: int32, blue: int32, red: int32, out: uint8*) {
   var cb: int32 = blue - 128;
   var cr: int32 = red - 128;
-  out[0] = limit(y + ((91881 * cr + 32768) >> 16));
-  out[1] = limit(y + ((-22554 * cb - 46802 * cr + 32768) >> 16));
-  out[2] = limit(y + ((116130 * cb + 32768) >> 16));
+  out[0] = limit(pixel_row + ((91881 * cr + 32768) >> 16));
+  out[1] = limit(pixel_row + ((-22554 * cb - 46802 * cr + 32768) >> 16));
+  out[2] = limit(pixel_row + ((116130 * cb + 32768) >> 16));
 }

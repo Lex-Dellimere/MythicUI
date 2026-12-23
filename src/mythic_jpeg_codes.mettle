@@ -36,203 +36,309 @@ const PLACE: uint8[64] = [
   45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
 ];
 
-/// the place in a block of coefficient k in file order
-export fn mythic_jpeg_place_of(k: int32) -> int32 { return (int32)PLACE[k]; }
+/// the place in a block of coefficient zigzag_index in file order
+export fn mythic_jpeg_place_of(zigzag_index: int32) -> int32 {
+  return (int32)PLACE[zigzag_index];
+}
 
 /// counts are 16 bytes, one per code length, with the values behind them. false when they are wrong
-export fn mythic_jpeg_make_codes(c: MythicJpegCodes*, counts: uint8*, total: int32) -> bool {
+export fn mythic_jpeg_make_codes(codes: MythicJpegCodes*, counts: uint8*, total: int32) -> bool {
   var code: int32 = 0;
-  var k: int32 = 0;
-  for i: int32 in 0..FAST_SIZE { c->fast[i] = (uint16)0; }
-  for i: int32 in 0..total { c->value[i] = counts[16 + i]; }
+  var code_index: int32 = 0;
+
+  for i: int32 in 0..FAST_SIZE {
+    codes->fast[i] = (uint16)0;
+  }
+
+  for i: int32 in 0..total {
+    codes->value[i] = counts[16 + i];
+  }
+
   for long: int32 in 1..17 {
-    c->count[long] = (int32)counts[long - 1];
-    if (code + c->count[long] > (1 << long)) { return false; }
-    for i: int32 in 0..c->count[long] {
+    codes->count[long] = (int32)counts[long - 1];
+
+    if (code + codes->count[long] > (1 << long)) {
+      return false;
+    }
+
+    for i: int32 in 0..codes->count[long] {
       if (long <= FAST) {
         var from: int32 = code << (FAST - long);
+
         for one: int32 in from..from + (1 << (FAST - long)) {
-          c->fast[one] = (uint16)((long << 8) | (int32)c->value[k]);
+          codes->fast[one] = (uint16)((long << 8) | (int32)codes->value[code_index]);
         }
       }
+
       code = code + 1;
-      k = k + 1;
+      code_index = code_index + 1;
     }
+
     code = code * 2;
   }
-  c->set = true;
+
+  codes->set = true;
+
   return true;
 }
 
-fn fill(b: MythicJpegBits*) {
-  while (b->have <= 24) {
+fn fill(bits: MythicJpegBits*) {
+  while (bits->have <= 24) {
     var one: uint32 = 0;
-    if (!b->marker && b->at < b->n) {
-      one = (uint32)b->p[b->at];
+
+    if (!bits->marker && bits->at < bits->n) {
+      one = (uint32)bits->p[bits->at];
+
       if (one == (uint32)0xFF) {
-        if (b->at + 1 < b->n && b->p[b->at + 1] == (uint8)0) { b->at = b->at + 1; }
-        else {
-          b->marker = true;
+        if (bits->at + 1 < bits->n && bits->p[bits->at + 1] == (uint8)0) {
+          bits->at = bits->at + 1;
+        } else {
+          bits->marker = true;
           one = 0;
         }
       }
-      if (!b->marker) { b->at = b->at + 1; }
+
+      if (!bits->marker) {
+        bits->at = bits->at + 1;
+      }
     }
-    b->hold = b->hold | (one << (uint32)(24 - b->have));
-    b->have = b->have + 8;
+
+    bits->hold = bits->hold | (one << (uint32)(24 - bits->have));
+    bits->have = bits->have + 8;
   }
 }
 
-fn bits(b: MythicJpegBits*, n: int32) -> int32 {
-  if (n == 0) { return 0; }
-  if (b->have < n) { fill(b); }
-  var v: int32 = (int32)(b->hold >> (uint32)(32 - n));
-  b->hold = b->hold << (uint32)n;
-  b->have = b->have - n;
-  return v;
+fn bits(source: MythicJpegBits*, bit_count: int32) -> int32 {
+  if (bit_count == 0) {
+    return 0;
+  }
+
+  if (source->have < bit_count) {
+    fill(source);
+  }
+
+  var value: int32 = (int32)(source->hold >> (uint32)(32 - bit_count));
+  source->hold = source->hold << (uint32)bit_count;
+  source->have = source->have - bit_count;
+
+  return value;
 }
 
-fn symbol(b: MythicJpegBits*, c: MythicJpegCodes*) -> int32 {
-  if (b->have < 16) { fill(b); }
-  var e: int32 = (int32)c->fast[(int32)(b->hold >> (uint32)(32 - FAST))];
-  if (e != 0) {
-    b->hold = b->hold << (uint32)(e >> 8);
-    b->have = b->have - (e >> 8);
-    return e & 255;
+fn symbol(source: MythicJpegBits*, codes: MythicJpegCodes*) -> int32 {
+  if (source->have < 16) {
+    fill(source);
   }
+
+  var entry: int32 = (int32)codes->fast[(int32)(source->hold >> (uint32)(32 - FAST))];
+
+  if (entry != 0) {
+    source->hold = source->hold << (uint32)(entry >> 8);
+    source->have = source->have - (entry >> 8);
+
+    return entry & 255;
+  }
+
   var code: int32 = 0;
   var first: int32 = 0;
   var index: int32 = 0;
+
   for long: int32 in 1..17 {
-    code = (code << 1) | bits(b, 1);
-    if (code - first < c->count[long]) { return (int32)c->value[(index + code - first) & 255]; }
-    index = index + c->count[long];
-    first = (first + c->count[long]) << 1;
+    code = (code << 1) | bits(source, 1);
+
+    if (code - first < codes->count[long]) {
+      return (int32)codes->value[(index + code - first) & 255];
+    }
+
+    index = index + codes->count[long];
+    first = (first + codes->count[long]) << 1;
   }
+
   return 0;
 }
 
-// a value of n bits, where a leading 0 means negative
-fn signed_bits(b: MythicJpegBits*, n: int32) -> int32 {
-  if (n == 0) { return 0; }
-  var v: int32 = bits(b, n);
-  return if (v < (1 << (n - 1))) v - (1 << n) + 1 else v;
+// a value of bit_count bits, where a leading 0 means negative
+fn signed_bits(source: MythicJpegBits*, bit_count: int32) -> int32 {
+  if (bit_count == 0) {
+    return 0;
+  }
+
+  var value: int32 = bits(source, bit_count);
+
+  return if (value < (1 << (bit_count - 1))) value - (1 << bit_count) + 1 else value;
 }
 
 fn first_values(
-  b: MythicJpegBits*,
-  s: MythicJpegScan*,
+  source: MythicJpegBits*,
+  scan: MythicJpegScan*,
   ac: MythicJpegCodes*,
   to: int16*,
   start: int32
 ) {
-  if (s->rest > 0) {
-    s->rest = s->rest - 1;
+  if (scan->rest > 0) {
+    scan->rest = scan->rest - 1;
+
     return;
   }
+
   var k: int32 = start;
-  while (k <= s->end) {
-    var one: int32 = symbol(b, ac);
+
+  while (k <= scan->end) {
+    var one: int32 = symbol(source, ac);
     var skip: int32 = one >> 4;
-    var n: int32 = one & 15;
-    if (n == 0) {
+    var count: int32 = one & 15;
+
+    if (count == 0) {
       if (skip == 15) {
         k = k + 16;
         continue;
       }
-      if (s->progressive) { s->rest = (1 << skip) - 1 + bits(b, skip); }
+
+      if (scan->progressive) {
+        scan->rest = (1 << skip) - 1 + bits(source, skip);
+      }
+
       return;
     }
+
     k = k + skip;
-    if (k > 63) { return; }
-    to[mythic_jpeg_place_of(k)] = (int16)(signed_bits(b, n) * (1 << s->low));
+
+    if (k > 63) {
+      return;
+    }
+
+    to[mythic_jpeg_place_of(k)] = (int16)(signed_bits(source, count) * (1 << scan->low));
     k = k + 1;
   }
 }
 
-fn sharpen(b: MythicJpegBits*, s: MythicJpegScan*, at: int16*) {
-  if (bits(b, 1) == 0) { return; }
-  var step: int32 = 1 << s->low;
-  var v: int32 = (int32)*at;
-  if ((v & step) != 0) { return; }
-  *at = (int16)(if (v > 0) v + step else v - step);
+fn sharpen(source: MythicJpegBits*, scan: MythicJpegScan*, at: int16*) {
+  if (bits(source, 1) == 0) {
+    return;
+  }
+
+  var step: int32 = 1 << scan->low;
+  var value: int32 = (int32)*at;
+
+  if ((value & step) != 0) {
+    return;
+  }
+
+  *at = (int16)(if (value > 0) value + step else value - step);
 }
 
 // one more bit for coefficients an earlier scan has begun
-fn more_values(b: MythicJpegBits*, s: MythicJpegScan*, ac: MythicJpegCodes*, to: int16*) {
-  var k: int32 = s->from;
-  while (s->rest == 0 && k <= s->end) {
-    var one: int32 = symbol(b, ac);
+fn more_values(source: MythicJpegBits*, scan: MythicJpegScan*, ac: MythicJpegCodes*, to: int16*) {
+  var k: int32 = scan->from;
+
+  while (scan->rest == 0 && k <= scan->end) {
+    var one: int32 = symbol(source, ac);
     var skip: int32 = one >> 4;
     var fresh: int32 = 0;
+
     if ((one & 15) != 0) {
-      fresh = if (bits(b, 1) != 0) 1 << s->low else -(1 << s->low);
+      fresh = if (bits(source, 1) != 0) 1 << scan->low else -(1 << scan->low);
     } else if (skip < 15) {
-      s->rest = (1 << skip) + bits(b, skip);
+      scan->rest = (1 << skip) + bits(source, skip);
       break;
     }
-    while (k <= s->end) {
+
+    while (k <= scan->end) {
       var at: int16* = to + mythic_jpeg_place_of(k);
-      if (*at != (int16)0) { sharpen(b, s, at); }
-      else {
+
+      if (*at != (int16)0) {
+        sharpen(source, scan, at);
+      } else {
         if (skip == 0) {
-          if (fresh != 0) { *at = (int16)fresh; }
+          if (fresh != 0) {
+            *at = (int16)fresh;
+          }
+
           k = k + 1;
           break;
         }
+
         skip = skip - 1;
       }
+
       k = k + 1;
     }
   }
-  if (s->rest == 0) { return; }
-  while (k <= s->end) {
+
+  if (scan->rest == 0) {
+    return;
+  }
+
+  while (k <= scan->end) {
     var at: int16* = to + mythic_jpeg_place_of(k);
-    if (*at != (int16)0) { sharpen(b, s, at); }
+
+    if (*at != (int16)0) {
+      sharpen(source, scan, at);
+    }
+
     k = k + 1;
   }
-  s->rest = s->rest - 1;
+
+  scan->rest = scan->rest - 1;
 }
 
 /// reads one block. last is the first coefficient of the block before
 export fn mythic_jpeg_read_block(
-  b: MythicJpegBits*,
-  s: MythicJpegScan*,
+  source: MythicJpegBits*,
+  scan: MythicJpegScan*,
   dc: MythicJpegCodes*,
   ac: MythicJpegCodes*,
   last: int32*,
   to: int16*
 ) {
-  if (s->from == 0) {
-    if (s->high != 0) {
-      if (bits(b, 1) != 0) { to[0] = (int16)((int32)to[0] | (1 << s->low)); }
+  if (scan->from == 0) {
+    if (scan->high != 0) {
+      if (bits(source, 1) != 0) {
+        to[0] = (int16)((int32)to[0] | (1 << scan->low));
+      }
     } else {
-      *last = *last + signed_bits(b, symbol(b, dc) & 15);
-      to[0] = (int16)(*last * (1 << s->low));
+      *last = *last + signed_bits(source, symbol(source, dc) & 15);
+      to[0] = (int16)(*last * (1 << scan->low));
     }
-    if (s->progressive) { return; }
-    first_values(b, s, ac, to, 1);
+
+    if (scan->progressive) {
+      return;
+    }
+
+    first_values(source, scan, ac, to, 1);
+
     return;
   }
-  if (s->high == 0) { first_values(b, s, ac, to, s->from); }
-  else { more_values(b, s, ac, to); }
+
+  if (scan->high == 0) {
+    first_values(source, scan, ac, to, scan->from);
+  } else {
+    more_values(source, scan, ac, to);
+  }
 }
 
 /// goes to the next marker of kind RST and starts afresh. false when another one comes
-export fn mythic_jpeg_restart(b: MythicJpegBits*, s: MythicJpegScan*) -> bool {
-  b->hold = 0;
-  b->have = 0;
-  b->marker = false;
-  s->rest = 0;
-  while (b->at + 1 < b->n) {
-    var kind: int32 = (int32)b->p[b->at + 1];
-    if (b->p[b->at] != (uint8)0xFF || kind == 0 || kind == 0xFF) {
-      b->at = b->at + 1;
+export fn mythic_jpeg_restart(bits: MythicJpegBits*, scan: MythicJpegScan*) -> bool {
+  bits->hold = 0;
+  bits->have = 0;
+  bits->marker = false;
+  scan->rest = 0;
+
+  while (bits->at + 1 < bits->n) {
+    var kind: int32 = (int32)bits->p[bits->at + 1];
+
+    if (bits->p[bits->at] != (uint8)0xFF || kind == 0 || kind == 0xFF) {
+      bits->at = bits->at + 1;
       continue;
     }
-    if (kind < 0xD0 || kind > 0xD7) { return false; }
-    b->at = b->at + 2;
+
+    if (kind < 0xD0 || kind > 0xD7) {
+      return false;
+    }
+
+    bits->at = bits->at + 2;
+
     return true;
   }
+
   return false;
 }
