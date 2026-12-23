@@ -100,6 +100,11 @@ fn x11_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   mythic_x11_create_window(x11);
   mythic_x11_set_properties(x11, desc);
   mythic_x11_create_context(x11);
+
+  if (desc->marker) {
+    mythic_x11_place_free(x11);
+  }
+
   mythic_x11_map_window(x11);
   mythic_x11_keymap_load_keymap(x11);
   find_shared_memory(x11);
@@ -398,6 +403,14 @@ fn x11_position(self: rawptr, across: int32*, down: int32*) -> bool {
   return x11->opened && mythic_x11_mon_window_place(x11, across, down);
 }
 
+fn x11_move(self: rawptr, across: int32, down: int32) {
+  var x11: MythicX11* = (MythicX11*)self;
+
+  if (x11->opened && !x11->dead) {
+    mythic_x11_place_move(x11, across, down);
+  }
+}
+
 fn x11_handle(self: rawptr) -> int64 {
   return ((MythicX11*)self)->win;
 }
@@ -450,6 +463,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->source = &x11_source;
   platform->hidden = &x11_hidden;
   platform->hold = &x11_hold;
+  platform->move = &x11_move;
 
   return platform;
 }

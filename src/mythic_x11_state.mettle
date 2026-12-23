@@ -79,6 +79,7 @@ export struct MythicX11Place {
   wanted: bool;
   due: bool;           // the window has just come up and may stand somewhere else
   checked: bool;       // the user may have moved it since
+  marker: bool;        // the program moves it, and the window manager leaves it alone
   across: int32;
   down: int32;
 }

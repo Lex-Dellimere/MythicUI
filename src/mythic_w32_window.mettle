@@ -60,6 +60,8 @@ const CS_OWNDC: uint32 = 32;             // GL keeps one DC for the window's lif
 const WS_SIZING: uint32 = 0x50000;       // THICKFRAME and MAXIMIZEBOX
 const WS_CLIP: uint32 = 0x06000000;      // CLIPCHILDREN and CLIPSIBLINGS
 const USE_DEFAULT: int32 = (int32)0x80000000;
+const WS_POPUP: uint32 = 0x80000000;    // no frame
+const WS_EX_MARKER: uint32 = 0x08000088;    // never active, not in the taskbar, above all
 
 var g_registered: bool = false;    // a program has one class for all its windows
 
@@ -102,13 +104,17 @@ export fn mythic_w32_create_window(
     window->style = window->style | WS_CLIP;
   }
 
+  if (desc->marker) {
+    window->style = WS_POPUP;
+  }
+
   var width: int32 = 0;
   var height: int32 = 0;
   wanted_size(window, desc, &width, &height);
   var title: uint16* = mythic_utf16_from_utf8(desc->title, desc->title_len);
   window->opened = true;
   window->hwnd = mythic_w32_CreateWindowExW(
-    0,
+    if (desc->marker) WS_EX_MARKER else 0,
     class_name,
     title,
     window->style,
@@ -202,6 +208,11 @@ fn fit_frame(frame: MythicW32Rect*) -> MythicRectI {
   return mythic_window_room_fit(wanted, room);
 }
 
+/// the corner of its frame, without a change of size, order or focus
+export fn mythic_w32_move_window(window: MythicW32*, across: int32, down: int32) {
+  mythic_w32_SetWindowPos(window->hwnd, 0, across, down, 0, 0, 0x15);
+}
+
 /// moves the window so that the corner of what it shows is at the place asked for, or as near as
 /// its monitor allows
 export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
@@ -219,16 +230,32 @@ export fn mythic_w32_place_window(window: MythicW32*, desc: MythicWindowDesc*) {
   frame.right = frame.right + across;
   frame.top = frame.top + down;
   frame.bottom = frame.bottom + down;
+
+  if (desc->marker) {
+    mythic_w32_move_window(window, frame.left, frame.top);
+
+    return;
+  }
+
   var place: MythicRectI = fit_frame(&frame);
   mythic_w32_SetWindowPos(window->hwnd, 0, place.x, place.y, place.w, place.h, 0x14);
 }
 
-export fn mythic_w32_show_window(window: MythicW32*) {
-  var client: MythicW32Rect;
-  mythic_w32_ShowWindow(window->hwnd, 5);
-  mythic_w32_UpdateWindow(window->hwnd);
+fn take_keyboard(window: MythicW32*) {
   mythic_w32_SetForegroundWindow(window->hwnd);
   mythic_w32_SetFocus(window->hwnd);
+}
+
+export fn mythic_w32_show_window(window: MythicW32*, desc: MythicWindowDesc*) {
+  var client: MythicW32Rect;
+  // 4 shows it without the focus
+  mythic_w32_ShowWindow(window->hwnd, if (desc->marker) 4 else 5);
+  mythic_w32_UpdateWindow(window->hwnd);
+
+  if (!desc->marker) {
+    take_keyboard(window);
+  }
+
   mythic_w32_GetClientRect(window->hwnd, &client);
   window->win_w = mythic_maxi(1, client.right - client.left);
   window->win_h = mythic_maxi(1, client.bottom - client.top);

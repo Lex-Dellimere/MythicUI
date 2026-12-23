@@ -1,0 +1,144 @@
+// the name of the dragged panel beside the pointer, in a window and outside of all
+import "mythic_base";
+import "mythic_types";
+import "mythic_theme";
+import "mythic_ctx";
+import "mythic_layout";
+import "mythic_w_window";
+import "mythic_dock_types";
+import "mythic_dock_tree";
+import "mythic_dock_run";
+
+const HEIGHT: float32 = 28.0;
+const PAD: float32 = 10.0;
+const GAP: float32 = 6.0;
+const OFF: float32 = 12.0;    // from the pointer
+
+struct Held {
+  title: string;
+  others: int32;    // panels of its stack that go along
+}
+
+fn count_others(dock: MythicDock*, pane: int32) -> int32 {
+  var tabs: MythicVec<MythicDockTab>* = &mythic_dock_tree_pane_at(dock, pane)->tabs;
+  var count: int32 = -1;
+
+  if (!dock->drags_all) {
+    return 0;
+  }
+
+  for i: int64 in 0..tabs->len {
+    if (mythic_dock_tree_is_shown(&tabs->data[i])) {
+      count = count + 1;
+    }
+  }
+
+  return count;
+}
+
+// false when the panel is gone
+fn find_held(run: MythicDockRun*, held: Held*) -> bool {
+  var at: MythicDockPlace = mythic_dock_tree_find(run->d, run->d->dragged);
+
+  if (at.pane == 0 || mythic_dock_tree_tab_at(run->d, at)->listed <= 0) {
+    return false;
+  }
+
+  var listed: int32 = mythic_dock_tree_tab_at(run->d, at)->listed;
+  held->title = mythic_dock_run_title(&run->panels[listed - 1]);
+  held->others = count_others(run->d, at.pane);
+
+  return true;
+}
+
+fn text_width(ui: MythicUi*, text: string) -> float32 {
+  return mythic_ceilf(mythic_text_size(ui, text, mythic_theme(ui)->type.label).x);
+}
+
+fn width_of(ui: MythicUi*, held: Held*) -> float32 {
+  var width: float32 = text_width(ui, held->title) + 2.0 * PAD;
+
+  if (held->others > 0) {
+    width = width + GAP + text_width(ui, "+{held->others}");
+  }
+
+  return width;
+}
+
+fn new_box(ui: MythicUi*, width: float32) -> MythicBox {
+  var colors: MythicColors* = &mythic_theme(ui)->colors;
+  var box: MythicBox = {
+    width: mythic_fixed(width),
+    height: mythic_fixed(HEIGHT),
+    pad: mythic_pad_xy(PAD, 0.0),
+    bg: colors->bg_surface_raised,
+    border_color: colors->border_strong,
+    border_width: 1.0
+  };
+
+  return box;
+}
+
+fn add_names(ui: MythicUi*, held: Held*) {
+  var theme: MythicTheme* = mythic_theme(ui);
+  mythic_row_begin(ui, { height: mythic_grow(), gap: GAP, align_y: MYTHIC_ALIGN_CENTER });
+  mythic_text(ui, held->title, theme->type.label, theme->colors.text_primary);
+
+  if (held->others > 0) {
+    mythic_text(ui, "+{held->others}", theme->type.label, theme->colors.text_secondary);
+  }
+
+  mythic_end(ui);
+}
+
+/// point is in the open part, and the label stays in it
+export fn mythic_dock_held_inside(ui: MythicUi*, run: MythicDockRun*, point: MythicVec2) {
+  var held: Held;
+
+  if (!find_held(run, &held)) {
+    return;
+  }
+
+  var room: MythicRect = run->parts[run->part].rect;
+  var width: float32 = width_of(ui, &held);
+  var place: MythicVec2 = { x: point.x + OFF, y: point.y + OFF };
+
+  if (place.x + width > room.w) {
+    place.x = point.x - OFF - width;
+  }
+
+  if (place.y + HEIGHT > room.h) {
+    place.y = point.y - OFF - HEIGHT;
+  }
+
+  var box: MythicBox = new_box(ui, width);
+  box.radius = mythic_radius(mythic_theme(ui)->radius.sm);
+  mythic_overlay_begin(ui, box, place);
+  add_names(ui, &held);
+  mythic_end(ui);
+}
+
+/// in a small window of its own. pointer is in px of the screen
+export fn mythic_dock_held_outside(ui: MythicUi*, run: MythicDockRun*, pointer: MythicVec2) {
+  var held: Held;
+
+  if (!find_held(run, &held)) {
+    return;
+  }
+
+  var width: float32 = width_of(ui, &held);
+  var options: MythicWindowOpts = {
+    title: held.title,
+    width: width,
+    height: HEIGHT,
+    min_width: 1.0,
+    min_height: 1.0,
+    marker: true,
+    x: pointer.x + OFF * ui->scale,
+    y: pointer.y + OFF * ui->scale,
+    box: new_box(ui, width)
+  };
+  mythic_ctx_window_begin(ui, run->id ^ (uint64)0x68656C64, options);
+  add_names(ui, &held);
+  mythic_end(ui);
+}

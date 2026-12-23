@@ -22,8 +22,8 @@ export struct MythicSurface {
   height: int32;
   cursor_sent: int32;
   title_sent: uint64;
-  corner_x: int32;         // on the screen, while something is dragged across windows
-  corner_y: int32;
+  corner_x: int32;         // on the screen, while something is dragged across windows. for a marker
+  corner_y: int32;         // where it was sent last
 }
 
 export struct MythicSurfaces {
@@ -47,7 +47,8 @@ fn describe(ui: MythicUi*, window: MythicWindow*, main: MythicPlatform*) -> Myth
     scale: ui->scale,
     placed: window->placed,
     x: mythic_iround(window->place.x),
-    y: mythic_iround(window->place.y)
+    y: mythic_iround(window->place.y),
+    marker: window->marker
   };
 
   if (main->handle != 0) {
@@ -86,6 +87,8 @@ fn open_surface(surfaces: MythicSurfaces*, ui: MythicUi*, window: MythicWindow*)
   surface->renderer = mythic_renderer_create(ui->fonts, ui->images);
   surface->force_full = true;
   surface->title_sent = window->title_hash;
+  surface->corner_x = desc.x;
+  surface->corner_y = desc.y;
   window->plat = plat;
   plat->refresh = surfaces->main->refresh;
   plat->refresh_ud = surfaces->main->refresh_ud;
@@ -163,7 +166,10 @@ fn find_corners(surfaces: MythicSurfaces*) {
 
   for i: int64 in 0..surfaces->list.len {
     var surface: MythicSurface* = surfaces->list.data[i];
-    corner_of(surface->plat, &surface->corner_x, &surface->corner_y);
+
+    if (!surface->window->marker) {
+      corner_of(surface->plat, &surface->corner_x, &surface->corner_y);
+    }
   }
 }
 
@@ -171,8 +177,8 @@ fn covers(surface: MythicSurface*, across: float32, down: float32) -> bool {
   var left: float32 = across - (float32)surface->corner_x;
   var top: float32 = down - (float32)surface->corner_y;
 
-  return left >= 0.0 && top >= 0.0 && left < (float32)surface->width
-      && top < (float32)surface->height;
+  return !surface->window->marker && left >= 0.0 && top >= 0.0
+      && left < (float32)surface->width && top < (float32)surface->height;
 }
 
 // the window at a place on the screen, 0 for none beside the main one. the one with the keyboard
@@ -314,9 +320,26 @@ fn draw_surface(surface: MythicSurface*, ui: MythicUi*, painter: MythicPainter) 
   }
 }
 
+fn move_marker(surface: MythicSurface*) {
+  var across: int32 = mythic_iround(surface->window->place.x);
+  var down: int32 = mythic_iround(surface->window->place.y);
+
+  if (surface->plat->move == 0 || (surface->corner_x == across && surface->corner_y == down)) {
+    return;
+  }
+
+  surface->corner_x = across;
+  surface->corner_y = down;
+  surface->plat->move(surface->plat->self, across, down);
+}
+
 fn tell_platform(surface: MythicSurface*, ui: MythicUi*) {
   var plat: MythicPlatform* = surface->plat;
   var window: MythicWindow* = surface->window;
+
+  if (window->marker) {
+    move_marker(surface);
+  }
 
   if (surface->title_sent != window->title_hash) {
     plat->set_title(plat->self, window->title.data, window->title.len);

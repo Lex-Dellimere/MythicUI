@@ -17,6 +17,7 @@ import "mythic_dock_corners";
 import "mythic_dock_drop";
 import "mythic_dock_run";
 import "mythic_dock_marks";
+import "mythic_dock_held";
 
 // panes are sized from the last layout, so a new size needs another pass
 fn settle(ui: MythicUi*, run: MythicDockRun*, rect: MythicRect) {
@@ -386,16 +387,25 @@ fn is_outside(ui: MythicUi*) -> bool {
 const TAB_ACROSS: float32 = 60.0;    // from the corner of a new window to the pointer
 const TAB_DOWN: float32 = 16.0;
 
+// in px of the screen
+fn pointer_on_screen(ui: MythicUi*) -> MythicVec2 {
+  var origin: MythicRect = mythic_ctx_window_rect(ui, ui->pointer_window);
+  var place: MythicVec2;
+  mythic_ctx_window_corner(ui, ui->pointer_window, &place);
+  place.x = place.x + (ui->in.mouse.x - origin.x) * ui->scale;
+  place.y = place.y + ui->in.mouse.y * ui->scale;
+
+  return place;
+}
+
 // a window for the panel in the user's hand, with its tab under the pointer
 fn window_at_pointer(ui: MythicUi*, run: MythicDockRun*) -> MythicDockWindow {
   var from: MythicDockPlace = mythic_dock_tree_find(run->d, run->held);
   var had: MythicRect = mythic_dock_tree_pane_at(run->d, from.pane)->rect;
-  var origin: MythicRect = mythic_ctx_window_rect(ui, ui->pointer_window);
-  var corner: MythicVec2;
-  mythic_ctx_window_corner(ui, ui->pointer_window, &corner);
+  var pointer: MythicVec2 = pointer_on_screen(ui);
   var window: MythicDockWindow = { placed: true };
-  window.rect.x = corner.x + (ui->in.mouse.x - origin.x - TAB_ACROSS) * ui->scale;
-  window.rect.y = corner.y + (ui->in.mouse.y - TAB_DOWN) * ui->scale;
+  window.rect.x = pointer.x - TAB_ACROSS * ui->scale;
+  window.rect.y = pointer.y - TAB_DOWN * ui->scale;
   window.rect.w = mythic_maxf(had.w, 320.0);
   window.rect.h = mythic_maxf(had.h, 240.0);
 
@@ -441,6 +451,10 @@ fn drag(ui: MythicUi*, run: MythicDockRun*) {
   if (ui->in.mouse_down[1]) {
     mythic_set_cursor(ui, MYTHIC_CURSOR_MOVE);
     ui->drag_across = !dock->one_window;
+
+    if (is_outside(ui) && !dock->one_window) {
+      mythic_dock_held_outside(ui, run, pointer_on_screen(ui));
+    }
 
     return;
   }

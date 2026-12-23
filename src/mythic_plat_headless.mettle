@@ -287,6 +287,12 @@ fn hl_position(self: rawptr, across: int32*, down: int32*) -> bool {
   return true;
 }
 
+fn hl_move(self: rawptr, across: int32, down: int32) {
+  var hl: MythicHeadless* = (MythicHeadless*)self;
+  hl->corner_x = across;
+  hl->corner_y = down;
+}
+
 /// pixel_width x pixel_height device px, with the clock at 0
 export fn mythic_plat_headless_create(
   pixel_width: int32,
@@ -321,6 +327,7 @@ export fn mythic_plat_headless_create(
   platform->set_scale = &hl_set_scale;
   platform->position = &hl_position;
   platform->hold = &hl_hold;
+  platform->move = &hl_move;
 
   return platform;
 }

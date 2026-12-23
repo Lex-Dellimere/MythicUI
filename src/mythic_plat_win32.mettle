@@ -37,7 +37,7 @@ fn w32_open(self: rawptr, desc: MythicWindowDesc*) -> int32 {
   g_mythic_w32_opening = (MythicW32*)0;
   mythic_w32_fit_monitor(window, desc);
   mythic_w32_place_window(window, desc);
-  mythic_w32_show_window(window);
+  mythic_w32_show_window(window, desc);
   mythic_w32_push_first_events(window);
 
   return 0;
@@ -302,6 +302,10 @@ fn w32_getenv(self: rawptr, name: uint8*, byte_count: int64, out: MythicBytes*) 
   return true;
 }
 
+fn w32_move(self: rawptr, across: int32, down: int32) {
+  mythic_w32_move_window((MythicW32*)self, across, down);
+}
+
 fn w32_position(self: rawptr, across: int32*, down: int32*) -> bool {
   var window: MythicW32* = (MythicW32*)self;
   var corner: MythicW32Point;
@@ -365,6 +369,7 @@ export fn mythic_plat_native_create() -> MythicPlatform* {
   platform->handle = &w32_handle;
   platform->hidden = &w32_hidden;
   platform->hold = &w32_hold;
+  platform->move = &w32_move;
 
   return platform;
 }

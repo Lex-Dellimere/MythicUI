@@ -16,6 +16,7 @@ export struct MythicWindowOpts {
   placed: bool;          // opens at x and y, else where the system puts it
   x: float32;            // px of the screen, of the corner of what it shows
   y: float32;
+  marker: bool;          // beside the pointer: no frame, no input, and it goes along with x and y
   box: MythicBox;        // how its content is laid out. width and height do not count
 }
 
@@ -42,12 +43,12 @@ fn or_default(value: float32, fallback: float32) -> float32 {
 }
 
 fn new_window(ui: MythicUi*, id: uint64, options: MythicWindowOpts*) -> MythicWindow* {
-  var window: MythicWindow* = mythic_ctx_window_add(ui, id);
+  var window: MythicWindow* = mythic_ctx_window_add(ui, id, options->marker);
   window->size.x = or_default(options->width, 480.0);
   window->size.y = or_default(options->height, 320.0);
   window->least.x = or_default(options->min_width, 160.0);
   window->least.y = or_default(options->min_height, 120.0);
-  window->placed = options->placed;
+  window->placed = options->placed || options->marker;
   window->place.x = options->x;
   window->place.y = options->y;
 
@@ -73,6 +74,11 @@ export fn mythic_ctx_window_begin(ui: MythicUi*, id: uint64, options: MythicWind
 
   if (window == 0) {
     window = new_window(ui, id, &options);
+  }
+
+  if (window->marker) {
+    window->place.x = options.x;
+    window->place.y = options.y;
   }
 
   set_title(window, options.title);

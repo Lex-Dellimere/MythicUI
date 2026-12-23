@@ -61,6 +61,7 @@ export struct MythicWindow {
   least: MythicVec2;
   placed: bool;           // it opens at place
   place: MythicVec2;      // on the screen, in its px, of the corner of what the window shows
+  marker: bool;           // beside the pointer, and place is where it goes
   close_asked: bool;      // by the user
   focus_id: uint64;       // widget that gets the keyboard back with the window
   edit: MythicEditState;  // and the caret in it

@@ -307,6 +307,7 @@ export struct MythicWindowDesc {
   placed: bool;         // x and y count
   x: int32;             // px of the screen, of the corner of what the window shows
   y: int32;
+  marker: bool;         // beside the pointer: no frame, never the keyboard, and it can move
 }
 
 export struct MythicPlatform {
@@ -348,4 +349,5 @@ export struct MythicPlatform {
   // keeps the pointer in the window and sends TURN for its motion. ends with the keyboard focus.
   // true while it is held, may be 0
   hold: fn(rawptr, bool) -> bool;
+  move: fn(rawptr, int32, int32) -> void;                   // a marker, to px of the screen
 }

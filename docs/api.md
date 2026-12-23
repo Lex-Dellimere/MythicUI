@@ -358,7 +358,7 @@ fn mythic_dock_next(ui: MythicUi*, index: int32*) -> bool
 fn mythic_dock_end(ui: MythicUi*) -> MythicDockEvent
 ```
 
-A dock arranges panels in splits and stacks of tabs. The user drags a tab to an edge of another panel, to the rim of the dock or into another row of tabs, moves the lines between panels, and double-clicks a tab to let it fill the dock. Dragging the empty part of a row of tabs moves the whole stack. Escape stops a drag. A tab dropped outside of the window gets a window of its own, which can be split and take more tabs like the main one. Closing it closes its panels and sends its files back to the main window. Set `one_window` in the dock to do without.
+A dock arranges panels in splits and stacks of tabs. The user drags a tab to an edge of another panel, to the rim of the dock or into another row of tabs, moves the lines between panels, and double-clicks a tab to let it fill the dock. Dragging the empty part of a row of tabs moves the whole stack. Escape stops a drag. Outside of the windows the name of the panel follows the pointer, and a tab dropped there gets a window of its own, which can be split and take more tabs like the main one. Closing it closes its panels and sends its files back to the main window. Set `one_window` in the dock to do without.
 
 Your app owns the `MythicDock` and hands over every panel that exists, each frame. A `MythicPanel` has a `name`, which tells it from the others and is what a saved arrangement keeps, and a `title` for its tab. `side` is where it goes the first time it is shown. With `hidden` it takes no room for a while and keeps its place. `min_width` and `min_height` are its least size.
 
@@ -422,7 +422,7 @@ if (app->shows_log) {
 }
 ```
 
-`MythicWindowOpts` also has `min_width`, `min_height`, `box` for the layout of the content, and `placed` with `x` and `y` to open it at a place on the screen. A window that would reach past its monitor moves in, and becomes smaller when the monitor is. One that lies across two monitors stays there. The window stays above the main one and goes with it. All windows share the state, the scale and the frame function, and each keeps its own widget with the keyboard. The CPU renderer draws the extra ones. Each window remembers which widget had the keyboard. A widget that moves to another window, as in a dock panel, takes the keyboard and its caret along.
+`MythicWindowOpts` also has `min_width`, `min_height`, `box` for the layout of the content, and `placed` with `x` and `y` to open it at a place on the screen. A window that would reach past its monitor moves in, and becomes smaller when the monitor is. One that lies across two monitors stays there. With `marker` set it has no frame, never takes the keyboard and goes along with `x` and `y`, for a name or a picture beside the pointer during a drag. The window stays above the main one and goes with it. All windows share the state, the scale and the frame function, and each keeps its own widget with the keyboard. The CPU renderer draws the extra ones. Each window remembers which widget had the keyboard. A widget that moves to another window, as in a dock panel, takes the keyboard and its caret along.
 
 `mythic_window_size` is the size of the window you are declaring in.
 

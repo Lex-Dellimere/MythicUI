@@ -5,6 +5,7 @@ import "mythic_types";
 import "mythic_ui";
 
 const PLANE_STEP: int32 = 32768;    // device px along x from one window's place to the next
+const MARKER_SLOT: int32 = 8;       // the first for markers, which take no place from a window
 
 /// left edge of a window's place in the plane, in device px, 0 for the main window
 export fn mythic_ctx_window_left(window_slot: int32) -> int32 {
@@ -33,8 +34,8 @@ export fn mythic_ctx_window_find(ui: MythicUi*, id: uint64) -> MythicWindow* {
 }
 
 /// a window with the first free slot. it lives until mythic_ctx_window_drop
-export fn mythic_ctx_window_add(ui: MythicUi*, id: uint64) -> MythicWindow* {
-  var window_slot: int32 = 1;
+export fn mythic_ctx_window_add(ui: MythicUi*, id: uint64, marker: bool) -> MythicWindow* {
+  var window_slot: int32 = if (marker) MARKER_SLOT else 1;
 
   while (mythic_ctx_window_at(ui, window_slot) != 0) {
     window_slot = window_slot + 1;
@@ -43,6 +44,7 @@ export fn mythic_ctx_window_add(ui: MythicUi*, id: uint64) -> MythicWindow* {
   var window: MythicWindow* = new MythicWindow;
   window->id = id;
   window->slot = window_slot;
+  window->marker = marker;
   mythic_vec_push<MythicWindow*>(&ui->windows, window);
 
   return window;
